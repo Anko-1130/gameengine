@@ -30,6 +30,8 @@ export default function App() {
   const [quality, setQuality] = useState<RenderQuality>('balanced');
   const [toolMode, setToolMode] = useState<TransformMode>('translate');
   const [bloom, setBloom] = useState(true);
+  const [adaptiveResolution, setAdaptiveResolution] = useState(false);
+  const [renderScale, setRenderScale] = useState(100);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [objects, setObjects] = useState<HierarchyItem[]>([]);
   const [running, setRunning] = useState(true);
@@ -91,14 +93,16 @@ export default function App() {
 
     let lastUiUpdate = 0;
     const frame = (delta: number) => {
+      renderer.updateAdaptiveResolution(delta);
       renderer.sync(engine.scene);
-      renderer.render();
+      renderer.render(delta);
       const now = performance.now();
       if (now - lastUiUpdate > 250) {
         lastUiUpdate = now;
         setFps(Math.round(1 / Math.max(delta, 0.001)));
         setDrawCalls(renderer.statistics.drawCalls);
         setTriangles(renderer.statistics.triangles);
+        setRenderScale(Math.round(renderer.currentRenderScale * 100));
       }
     };
     engine.start(frame);
@@ -155,13 +159,22 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     if (!running) engine.stop();
-    else if (!engine.isRunning) engine.start(() => {
-      const renderer = rendererRef.current;
-      const currentEngine = engineRef.current;
-      if (!renderer || !currentEngine) return;
-      renderer.sync(currentEngine.scene);
-      renderer.render();
-    });
+    else if (!engine.isRunning) {
+      let lastUiUpdate = 0;
+      engine.start((delta) => {
+        const renderer = rendererRef.current;
+        const currentEngine = engineRef.current;
+        if (!renderer || !currentEngine) return;
+        renderer.updateAdaptiveResolution(delta);
+        renderer.sync(currentEngine.scene);
+        renderer.render(delta);
+        const now = performance.now();
+        if (now - lastUiUpdate > 250) {
+          lastUiUpdate = now;
+          setRenderScale(Math.round(renderer.currentRenderScale * 100));
+        }
+      });
+    }
   }, [running]);
 
   useEffect(() => { rendererRef.current?.setQuality(quality); }, [quality]);
@@ -171,6 +184,10 @@ export default function App() {
     rendererRef.current?.selectEntity(selected);
   }, [selectedId, objects]);
   useEffect(() => { rendererRef.current?.setBloomEnabled(bloom); }, [bloom]);
+  useEffect(() => {
+    rendererRef.current?.setAdaptiveResolution(adaptiveResolution, 60);
+    if (!adaptiveResolution) setRenderScale(100);
+  }, [adaptiveResolution]);
 
   const selectedEntity = selectedId === null ? undefined : engineRef.current?.scene.entities.get(selectedId);
   const selectedTransform = selectedEntity?.get(Transform);
@@ -325,6 +342,7 @@ export default function App() {
         <div className="tool-group right-tools">
           <label className="quality-control">QUALITY<select value={quality} onChange={e => setQuality(e.target.value as RenderQuality)}><option value="mobile">MOBILE</option><option value="balanced">BALANCED</option><option value="high">HIGH</option></select></label>
           <label className="bloom-control"><input type="checkbox" checked={bloom} onChange={e => setBloom(e.target.checked)} /> BLOOM</label>
+          <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
           <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
         </div>
       </nav>
@@ -377,7 +395,7 @@ export default function App() {
             </>}
           </div>
           <div className="viewport-footer">
-            <span><i className="live-dot" /> REALTIME</span><span>FPS <b>{fps}</b></span><span>DRAW <b>{drawCalls}</b></span><span>TRIS <b>{triangles.toLocaleString()}</b></span><span className="footer-spacer" />
+            <span><i className="live-dot" /> REALTIME</span><span>FPS <b>{fps}</b></span><span>DRAW <b>{drawCalls}</b></span><span>TRIS <b>{triangles.toLocaleString()}</b></span><span>RES <b>{renderScale}%</b></span><span className="footer-spacer" />
             <button onClick={exportScene}><Download size={13} /> SAVE SCENE</button>
           </div>
         </section>
