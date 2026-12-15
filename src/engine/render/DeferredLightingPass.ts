@@ -261,13 +261,19 @@ export class DeferredLightingPass extends Pass {
       };
 
       if (light.isAmbientLight) {
-        ambient.addScaledVector(light.color, light.intensity);
+        ambient.x += light.color.r * light.intensity;
+        ambient.y += light.color.g * light.intensity;
+        ambient.z += light.color.b * light.intensity;
         return;
       }
 
       if (light.isHemisphereLight && light.groundColor) {
-        hemisphereSky.addScaledVector(light.color, light.intensity);
-        hemisphereGround.addScaledVector(light.groundColor, light.intensity);
+        hemisphereSky.x += light.color.r * light.intensity;
+        hemisphereSky.y += light.color.g * light.intensity;
+        hemisphereSky.z += light.color.b * light.intensity;
+        hemisphereGround.x += light.groundColor.r * light.intensity;
+        hemisphereGround.y += light.groundColor.g * light.intensity;
+        hemisphereGround.z += light.groundColor.b * light.intensity;
         hemisphereIntensity += light.intensity;
         return;
       }
