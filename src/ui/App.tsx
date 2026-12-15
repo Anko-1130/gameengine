@@ -1,39 +1,422 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, Box, ChevronDown, CircleHelp, Code2, Download, FolderOpen, Grid2X2, Layers3, Maximize2, Monitor, Play, Plus, Settings2, Sun, Upload, WandSparkles } from 'lucide-react';
+import { Activity, Box, ChevronDown, Code2, Download, FolderOpen, Grid2X2, Layers3, Maximize2, Monitor, Play, Plus, Settings2, Sun, Upload, WandSparkles, Trash2, Pause, Smartphone } from 'lucide-react';
 import * as THREE from 'three';
 import { Engine } from '../engine/core/Engine';
 import { Transform } from '../engine/components/Transform';
-import { EngineRenderer, MeshComponent, Object3DComponent } from '../engine/render/Renderer';
+import { AnimatorComponent } from '../engine/components/AnimatorComponent';
+import { MaterialFactory } from '../engine/components/MaterialFactory';
+import { MeshComponent, Object3DComponent } from '../engine/components/RenderComponents';
+import { EngineRenderer, RENDER_PROFILES, type RenderQuality } from '../engine/render/Renderer';
 import { SceneSerializer } from '../engine/serialization/SceneSerializer';
-type Tab='scene'|'game'|'assets';
-export default function App(){
- const canvasRef=useRef<HTMLCanvasElement>(null), rendererRef=useRef<EngineRenderer|null>(null), engineRef=useRef<Engine|null>(null);
- const [tab,setTab]=useState<Tab>('scene'),[selection,setSelection]=useState('Environment'),[running,setRunning]=useState(true),[fps,setFps]=useState(60),[objects,setObjects]=useState(['Environment','Directional Light','Camera','Hero Character','Ground']),[drawer,setDrawer]=useState(false),[toast,setToast]=useState('');
- useEffect(()=>{const canvas=canvasRef.current;if(!canvas)return;const engine=new Engine(),renderer=new EngineRenderer(canvas);engineRef.current=engine;rendererRef.current=renderer;engine.scene.name='Aether Demo';const add=(name:string,geo:THREE.BufferGeometry,mat:THREE.Material,pos:THREE.Vector3)=>{const e=engine.scene.createEntity(name);const t=e.add(new Transform());t.position.copy(pos);e.add(new MeshComponent(geo,mat));};
- add('Ground',new THREE.BoxGeometry(18,.25,18),new THREE.MeshStandardMaterial({color:'#777b80',roughness:.88}),new THREE.Vector3(0,-.18,0));
- add('Hero Character',new THREE.CapsuleGeometry(.55,1.15,8,16),new THREE.MeshStandardMaterial({color:'#b8c0c9',roughness:.42,metalness:.12}),new THREE.Vector3(0,1,0));
- add('Environment',new THREE.BoxGeometry(2.2,2.2,2.2),new THREE.MeshStandardMaterial({color:'#d7dce2',roughness:.28,metalness:.24}),new THREE.Vector3(-3,1,0));
- add('Environment',new THREE.SphereGeometry(1,48,32),new THREE.MeshStandardMaterial({color:'#c18d70',roughness:.5}),new THREE.Vector3(3,1,0));
- const grid=new THREE.GridHelper(18,36,0x68717b,0x89919a);grid.position.y=-.04;renderer.world.add(grid);
- const resize=()=>renderer.resize();window.addEventListener('resize',resize);engine.start((dt)=>{renderer.sync(engine.scene);renderer.render();setFps(Math.round(1/Math.max(dt,.001)));});
- return()=>{window.removeEventListener('resize',resize);engine.stop();renderer.dispose();engineRef.current=null;rendererRef.current=null;};
- },[]);
- useEffect(()=>{if(!running){engineRef.current?.stop();return;}if(engineRef.current&&!engineRef.current.isRunning)engineRef.current.start((dt)=>{rendererRef.current?.sync(engineRef.current!.scene);rendererRef.current?.render();setFps(Math.round(1/Math.max(dt,.001)));});},[running]);
- const notify=(s:string)=>{setToast(s);window.setTimeout(()=>setToast(''),2200);};
- const addObject=()=>{const name='Cube '+(objects.length-3);const e=engineRef.current?.scene.createEntity(name);if(e){const t=e.add(new Transform());t.position.set((Math.random()-.5)*5,1,(Math.random()-.5)*5);e.add(new MeshComponent(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({color:'#aeb8c4',roughness:.45})));setObjects(v=>[...v,name]);setSelection(name);notify('Object created');}};
- const exportScene=()=>{const json=engineRef.current?SceneSerializer.stringify(engineRef.current.scene):'{}';const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='aether-scene.json';a.click();URL.revokeObjectURL(url);notify('Scene exported');};
- const importModel=(file?:File)=>{if(!file)return;const url=URL.createObjectURL(file);import('../engine/assets/GltfLoader').then(({ModelLoader})=>new ModelLoader().load(url).then(obj=>{const e=engineRef.current?.scene.createEntity(file.name);if(e){const t=e.add(new Transform());t.position.set(0,0,0);e.add(new Object3DComponent(obj));setObjects(v=>[...v,file.name]);notify('Model loaded into viewport');}URL.revokeObjectURL(url);}).catch(()=>{URL.revokeObjectURL(url);notify('Model import failed');}));}
- return <main className="app-shell">
- <header className="topbar"><div className="brand"><div className="brand-mark"><Layers3 size={19}/></div><span>AETHER<span className="brand-light"> ENGINE</span></span><span className="version">0.1.0</span></div><div className="project-name">UNTITLED PROJECT <ChevronDown size={13}/></div><div className="top-actions"><span className="save-state"><i/> ALL CHANGES SAVED</span><button className="icon-btn" aria-label="Settings"><Settings2 size={17}/></button><button className="publish" onClick={exportScene}><Download size={15}/> EXPORT</button></div></header>
- <nav className="toolbar"><div className="tool-group"><button className="tool active"><MouseIcon/> SELECT</button><button className="tool"><MoveIcon/> MOVE</button><button className="tool"><RotateIcon/> ROTATE</button><button className="tool"><ScaleIcon/> SCALE</button></div><div className="toolbar-center"><button className="view-btn active" onClick={()=>setTab('scene')}><Grid2X2 size={14}/> SCENE</button><button className="view-btn" onClick={()=>setTab('game')}><Play size={13}/> GAME</button></div><div className="tool-group right-tools"><button className="tool"><Sun size={15}/> LIGHTING</button><button className="tool"><WandSparkles size={15}/> LOOK DEV</button></div></nav>
- <section className="workspace">
- <aside className="left-panel"><div className="panel-heading"><span>HIERARCHY</span><button className="small-icon" onClick={addObject}><Plus size={15}/></button></div><div className="scene-label"><ChevronDown size={13}/> <FolderOpen size={14}/> Aether Demo</div><div className="tree">{objects.map((o,i)=><button key={o+i} className={'tree-item '+(selection===o?'selected':'')} style={{paddingLeft:18+(i===0?0:14)}} onClick={()=>setSelection(o)}><Box size={14}/><span>{o}</span></button>)}</div><div className="panel-bottom"><span>5 OBJECTS</span><span>1 SCENE</span></div></aside>
- <section className="viewport"><div className="viewport-head"><div className="breadcrumbs">AETHER DEMO <span>/</span> {tab.toUpperCase()} <span>/</span> PERSPECTIVE</div><div className="viewport-controls"><button className="tiny-btn"><Monitor size={14}/></button><button className="tiny-btn"><Maximize2 size={14}/></button><button className="tiny-btn"><CircleHelp size={14}/></button></div></div><div className="canvas-wrap"><canvas ref={canvasRef} onPointerDown={e=>{const picked=rendererRef.current?.pick(e.clientX,e.clientY);if(picked)setSelection(picked);}}/><div className="axis-gizmo"><span className="axis-y">Y</span><span className="axis-x">X</span><span className="axis-z">Z</span></div><div className="viewport-label">PERSPECTIVE <span>·</span> LIT</div><div className="selection-tag"><span/> {selection.toUpperCase()}</div>{tab==='game'&&<div className="game-overlay">GAME PREVIEW</div>}</div><div className="viewport-footer"><span><i className="live-dot"/> REALTIME</span><span>FPS <b>{fps}</b></span><span>WEBGL 2.0</span><span>DRAW CALLS <b>04</b></span><span className="footer-spacer"/><button onClick={exportScene}><Download size={13}/> SAVE SCENE</button></div></section>
- <aside className={'right-panel '+(drawer?'drawer-open':'')}><div className="panel-heading"><span>INSPECTOR</span><button className="small-icon" onClick={()=>setDrawer(false)}>×</button></div><div className="inspector-object"><div className="object-icon"><Box size={19}/></div><div><strong>{selection}</strong><small>STATIC MESH · ENTITY</small></div><button className="dots">•••</button></div><div className="component"><div className="component-title"><ChevronDown size={13}/> <Grid2X2 size={14}/> TRANSFORM <span>•••</span></div>{[['POSITION','0.00','1.00','0.00'],['ROTATION','0.00','0.00','0.00'],['SCALE','1.00','1.00','1.00']].map(row=><div className="property" key={row[0]}><label>{row[0]}</label><div className="xyz">{row.slice(1).map((v,i)=><div key={i}><em>{'XYZ'[i]}</em>{v}</div>)}</div></div>)}</div><div className="component collapsed"><div className="component-title"><ChevronDown size={13}/> <Box size={14}/> MESH RENDERER <span>•••</span></div><div className="component-content"><label>SHARED MATERIAL</label><div className="material-slot"><div/> M_SemiReal_Default</div><label>SHADOWS</label><div className="toggle-row">Cast <b>ON</b><span>Receive <b>ON</b></span></div></div></div><button className="add-component" onClick={()=>notify('Component browser coming next') }><Plus size={14}/> ADD COMPONENT</button></aside>
- </section>
- <footer className="bottom-panel"><div className="bottom-tabs"><button className={tab==='assets'?'selected':''} onClick={()=>setTab('assets')}><FolderOpen size={14}/> PROJECT</button><button><Activity size={14}/> CONSOLE <span className="count">0</span></button><button><Code2 size={14}/> PROFILER</button></div><div className="asset-area"><div className="asset-path">ASSETS <span>/</span> PROJECT</div><div className="asset-grid"><button onClick={()=>notify('Materials folder selected')}><div className="folder-icon"><FolderOpen/></div>MATERIALS</button><button onClick={()=>notify('Models folder selected')}><div className="folder-icon"><FolderOpen/></div>MODELS</button><button onClick={()=>notify('Scenes folder selected')}><div className="folder-icon"><FolderOpen/></div>SCENES</button><label className="import-tile"><input type="file" accept=".glb,.gltf" onChange={e=>importModel(e.target.files?.[0])}/><div className="folder-icon"><Upload/></div>IMPORT MODEL</label></div></div></footer>
- <div className="mobile-bar"><button onClick={()=>setDrawer(!drawer)}><Layers3/> HIERARCHY</button><button onClick={addObject}><Plus/> ADD</button><button onClick={()=>setRunning(!running)} className={running?'playing':''}>{running?<Play/>:<Activity/>} {running?'LIVE':'PAUSED'}</button><button onClick={()=>setDrawer(!drawer)}><Settings2/> INSPECT</button></div>
- {toast&&<div className="toast">{toast}</div>}
- </main>
+import { ModelLoader } from '../engine/assets/GltfLoader';
+import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
+import { EngineInput } from '../engine/input/EngineInput';
+
+type Tab = 'scene' | 'game' | 'assets';
+type Drawer = 'none' | 'hierarchy' | 'inspector';
+type Axis = 'x' | 'y' | 'z';
+type TransformField = 'position' | 'rotation' | 'scale';
+type PrimitiveKind = 'Cube' | 'Sphere' | 'Capsule' | 'Plane' | 'Point Light' | 'Directional Light';
+interface HierarchyItem { id: number; name: string; }
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<EngineRenderer | null>(null);
+  const engineRef = useRef<Engine | null>(null);
+  const physicsRef = useRef<PhysicsWorld | null>(null);
+  const inputRef = useRef<EngineInput | null>(null);
+  const heroBodyRef = useRef<PhysicsBodyBinding | null>(null);
+  const [tab, setTab] = useState<Tab>('scene');
+  const [quality, setQuality] = useState<RenderQuality>('balanced');
+  const [bloom, setBloom] = useState(true);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [objects, setObjects] = useState<HierarchyItem[]>([]);
+  const [running, setRunning] = useState(true);
+  const [fps, setFps] = useState(60);
+  const [drawCalls, setDrawCalls] = useState(0);
+  const [triangles, setTriangles] = useState(0);
+  const [drawer, setDrawer] = useState<Drawer>('none');
+  const [toast, setToast] = useState('');
+  const [modelCount, setModelCount] = useState(0);
+  const toastTimer = useRef<number | undefined>(undefined);
+
+  const notify = (message: string) => {
+    setToast(message);
+    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 2200);
+  };
+
+  const refreshHierarchy = () => {
+    const scene = engineRef.current?.scene;
+    if (!scene) return;
+    setObjects([...scene.entities.values()].map(entity => ({ id: entity.id, name: entity.name })));
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    let unregisterPhysics: (() => void) | undefined;
+    let physics: PhysicsWorld | null = null;
+    const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
+    const renderer = new EngineRenderer(canvas, RENDER_PROFILES.balanced);
+    const input = new EngineInput(window);
+    engineRef.current = engine;
+    rendererRef.current = renderer;
+    inputRef.current = input;
+    engine.scene.name = 'Aether Demo';
+
+    const addMesh = (name: string, geometry: THREE.BufferGeometry, material: THREE.Material, position: THREE.Vector3) => {
+      const entity = engine.scene.createEntity(name);
+      const transform = entity.add(new Transform());
+      transform.position.copy(position);
+      entity.add(new MeshComponent(geometry, material));
+      return entity;
+    };
+
+    addMesh('Ground', new THREE.BoxGeometry(20, 0.18, 20), MaterialFactory.ground(), new THREE.Vector3(0, -0.09, 0));
+    const hero = addMesh('Hero Character', new THREE.CapsuleGeometry(0.48, 1.1, 8, 18),
+      MaterialFactory.semiReal('#b8c7d8', { roughness: 0.42, metalness: 0.08, clearcoat: 0.2 }), new THREE.Vector3(0, 1.16, 0));
+    addMesh('Architectural Block', new THREE.BoxGeometry(2.2, 2.2, 2.2),
+      MaterialFactory.semiReal('#d7dce2', { roughness: 0.3, metalness: 0.18 }), new THREE.Vector3(-3, 1.1, 0));
+    addMesh('Accent Sphere', new THREE.SphereGeometry(1, 48, 32),
+      MaterialFactory.semiReal('#c18d70', { roughness: 0.48 }), new THREE.Vector3(3, 1, 0));
+
+    const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
+    grid.position.y = 0.005;
+    renderer.world.add(grid);
+    const resize = () => renderer.resize();
+    window.addEventListener('resize', resize);
+
+    let lastUiUpdate = 0;
+    const frame = (delta: number) => {
+      renderer.sync(engine.scene);
+      renderer.render();
+      const now = performance.now();
+      if (now - lastUiUpdate > 250) {
+        lastUiUpdate = now;
+        setFps(Math.round(1 / Math.max(delta, 0.001)));
+        setDrawCalls(renderer.statistics.drawCalls);
+        setTriangles(renderer.statistics.triangles);
+      }
+    };
+    engine.start(frame);
+    refreshHierarchy();
+    setSelectedId(hero.id);
+
+    PhysicsWorld.create().then(world => {
+      if (cancelled) { world.dispose(); return; }
+      physics = world;
+      physicsRef.current = world;
+      const ground = engine.scene.findByName('Ground')[0];
+      const groundTransform = ground?.get(Transform);
+      if (groundTransform) world.createBody(groundTransform, {
+        type: 'fixed',
+        shape: { type: 'cuboid', halfExtents: new THREE.Vector3(10, 0.09, 10) },
+        friction: 0.9,
+      });
+      const heroTransform = hero.get(Transform);
+      if (heroTransform) heroBodyRef.current = world.createBody(heroTransform, {
+        type: 'dynamic',
+        shape: { type: 'capsule', halfHeight: 0.55, radius: 0.48 },
+        density: 1.2, friction: 0.78, ccd: true, linearDamping: 0.25,
+      });
+      unregisterPhysics = engine.addFixedUpdateSystem(dt => {
+        world.step(dt);
+        const body = heroBodyRef.current?.body;
+        if (!body) return;
+        const moveX = input.axis('moveRight', 'moveLeft');
+        const moveZ = input.axis('moveBackward', 'moveForward');
+        const velocity = body.linvel();
+        const speed = input.isActionPressed('sprint') ? 6.2 : 3.8;
+        body.setLinvel({ x: moveX * speed, y: velocity.y, z: moveZ * speed }, true);
+      });
+    }).catch(() => notify('Physics initialization failed'));
+
+    return () => {
+      cancelled = true;
+      unregisterPhysics?.();
+      physics?.dispose();
+      physicsRef.current = null;
+      heroBodyRef.current = null;
+      input.dispose();
+      inputRef.current = null;
+      window.removeEventListener('resize', resize);
+      engine.stop();
+      renderer.dispose();
+      rendererRef.current = null;
+      engineRef.current = null;
+      if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (!running) engine.stop();
+    else if (!engine.isRunning) engine.start(() => {
+      const renderer = rendererRef.current;
+      const currentEngine = engineRef.current;
+      if (!renderer || !currentEngine) return;
+      renderer.sync(currentEngine.scene);
+      renderer.render();
+    });
+  }, [running]);
+
+  useEffect(() => { rendererRef.current?.setQuality(quality); }, [quality]);
+  useEffect(() => { rendererRef.current?.setBloomEnabled(bloom); }, [bloom]);
+
+  const selectedEntity = selectedId === null ? undefined : engineRef.current?.scene.entities.get(selectedId);
+  const selectedTransform = selectedEntity?.get(Transform);
+  const selectedMesh = selectedEntity?.get(MeshComponent);
+
+  const addPrimitive = (kind: PrimitiveKind) => {
+    const scene = engineRef.current?.scene;
+    if (!scene) return;
+    const entity = scene.createEntity(kind === 'Point Light' || kind === 'Directional Light' ? kind : kind + ' ' + (scene.entities.size + 1));
+    const transform = entity.add(new Transform());
+    transform.position.set((Math.random() - 0.5) * 4, kind === 'Plane' ? 0 : 1.1, (Math.random() - 0.5) * 4);
+    if (kind === 'Cube') entity.add(new MeshComponent(new THREE.BoxGeometry(), MaterialFactory.semiReal('#b9c4d0')));
+    else if (kind === 'Sphere') entity.add(new MeshComponent(new THREE.SphereGeometry(0.5, 40, 28), MaterialFactory.semiReal('#c18d70')));
+    else if (kind === 'Capsule') entity.add(new MeshComponent(new THREE.CapsuleGeometry(0.42, 0.9, 8, 16), MaterialFactory.semiReal('#b8c7d8')));
+    else if (kind === 'Plane') {
+      transform.rotation.x = -Math.PI / 2;
+      entity.add(new MeshComponent(new THREE.PlaneGeometry(5, 5), MaterialFactory.ground('#8a8e93')));
+    } else if (kind === 'Point Light') {
+      const light = new THREE.PointLight(0xffdfbb, 18, 18, 2);
+      light.castShadow = true;
+      entity.add(new Object3DComponent(light));
+    } else {
+      const light = new THREE.DirectionalLight(0xffe2c2, 2.5);
+      light.castShadow = true;
+      entity.add(new Object3DComponent(light));
+    }
+    setSelectedId(entity.id);
+    refreshHierarchy();
+    notify(entity.name + ' created');
+    setDrawer('inspector');
+  };
+
+  const deleteSelected = () => {
+    if (selectedId === null || !engineRef.current) return;
+    engineRef.current.scene.destroyEntity(selectedId);
+    setSelectedId(null);
+    refreshHierarchy();
+    notify('Entity removed');
+  };
+
+  const setTransformValue = (field: TransformField, axis: Axis, value: number) => {
+    if (!selectedTransform || !Number.isFinite(value)) return;
+    if (field === 'position') selectedTransform.position[axis] = value;
+    else if (field === 'rotation') selectedTransform.rotation[axis] = THREE.MathUtils.degToRad(value);
+    else selectedTransform.scale[axis] = Math.max(0.001, value);
+    refreshHierarchy();
+  };
+
+  const exportScene = () => {
+    const scene = engineRef.current?.scene;
+    if (!scene) return;
+    const json = SceneSerializer.stringify(scene);
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = scene.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.aether-scene.json';
+    anchor.click();
+    URL.revokeObjectURL(url);
+    notify('3D scene exported');
+  };
+
+  const importModel = async (file?: File) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const loader = new ModelLoader();
+    try {
+      const model = await loader.load(url);
+      const scene = engineRef.current?.scene;
+      if (!scene) return;
+      const entity = scene.createEntity(file.name.replace(/\.(glb|gltf)$/i, '') || 'Imported Model');
+      const transform = entity.add(new Transform());
+      transform.position.set(0, 0, 0);
+      entity.add(new Object3DComponent(model.scene));
+      if (model.animations.length) entity.add(new AnimatorComponent(model.scene, model.animations));
+      setSelectedId(entity.id);
+      setModelCount(count => count + 1);
+      refreshHierarchy();
+      notify(model.animations.length ? 'Model imported · ' + model.animations.length + ' animations' : 'Model imported');
+    } catch {
+      notify('Model import failed');
+    } finally {
+      URL.revokeObjectURL(url);
+      loader.dispose();
+    }
+  };
+
+  const importScene = async (file?: File) => {
+    if (!file) return;
+    try {
+      const nextScene = SceneSerializer.deserialize(await file.text());
+      if (engineRef.current) {
+        engineRef.current.scene = nextScene;
+        setSelectedId(null);
+        refreshHierarchy();
+        notify('Scene loaded');
+      }
+    } catch {
+      notify('Scene file is invalid');
+    }
+  };
+
+  const onVirtualMove = (action: string, pressed: boolean) => inputRef.current?.setVirtualAction(action, pressed);
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark"><Layers3 size={19} /></div>
+          <span>AETHER<span className="brand-light"> ENGINE</span></span>
+          <span className="version">0.2.0 · THREE r187</span>
+        </div>
+        <div className="project-name">3D GAME PROJECT <ChevronDown size={13} /></div>
+        <div className="top-actions">
+          <span className="save-state"><i /> LOCAL SCENE</span>
+          <label className="import-action"><Upload size={14} /> IMPORT MODEL<input type="file" accept=".glb,.gltf" onChange={e => void importModel(e.target.files?.[0])} /></label>
+          <button className="icon-btn" aria-label="Settings"><Settings2 size={17} /></button>
+          <button className="publish" onClick={exportScene}><Download size={15} /> EXPORT SCENE</button>
+        </div>
+      </header>
+      <nav className="toolbar">
+        <div className="tool-group">
+          <button className="tool active"><MouseIcon /> SELECT</button>
+          <button className="tool" onClick={() => addPrimitive('Cube')}><Plus size={14} /> CUBE</button>
+          <button className="tool" onClick={() => addPrimitive('Sphere')}><Box size={14} /> SPHERE</button>
+          <button className="tool" onClick={() => addPrimitive('Directional Light')}><Sun size={14} /> LIGHT</button>
+        </div>
+        <div className="toolbar-center">
+          <button className={'view-btn ' + (tab === 'scene' ? 'active' : '')} onClick={() => setTab('scene')}><Grid2X2 size={14} /> SCENE</button>
+          <button className={'view-btn ' + (tab === 'game' ? 'active' : '')} onClick={() => setTab('game')}><Play size={13} /> GAME</button>
+          <button className={'view-btn ' + (tab === 'assets' ? 'active' : '')} onClick={() => setTab('assets')}><FolderOpen size={14} /> ASSETS</button>
+        </div>
+        <div className="tool-group right-tools">
+          <label className="quality-control">QUALITY<select value={quality} onChange={e => setQuality(e.target.value as RenderQuality)}><option value="mobile">MOBILE</option><option value="balanced">BALANCED</option><option value="high">HIGH</option></select></label>
+          <label className="bloom-control"><input type="checkbox" checked={bloom} onChange={e => setBloom(e.target.checked)} /> BLOOM</label>
+          <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
+        </div>
+      </nav>
+
+      <section className="workspace">
+        <aside className={'left-panel ' + (drawer === 'hierarchy' ? 'mobile-open' : '')}>
+          <div className="panel-heading"><span>HIERARCHY · {objects.length}</span><button className="small-icon" onClick={() => addPrimitive('Cube')}><Plus size={15} /></button></div>
+          <div className="scene-label"><ChevronDown size={13} /> <FolderOpen size={14} /> {engineRef.current?.scene.name ?? 'Aether Demo'}</div>
+          <div className="tree">{objects.map(item => (
+            <button key={item.id} className={'tree-item ' + (selectedId === item.id ? 'selected' : '')} onClick={() => { setSelectedId(item.id); setDrawer('inspector'); }}>
+              <Box size={14} /><span>{item.name}</span>
+            </button>
+          ))}</div>
+          <div className="panel-bottom"><span>{objects.length} OBJECTS</span><span>{modelCount} IMPORTED</span></div>
+        </aside>
+
+        <section className="viewport">
+          <div className="viewport-head">
+            <div className="breadcrumbs">AETHER DEMO <span>/</span> {tab.toUpperCase()} <span>/</span> PERSPECTIVE</div>
+            <div className="viewport-controls">
+              <button className="tiny-btn" title="Desktop viewport"><Monitor size={14} /></button>
+              <button className="tiny-btn" title="Fullscreen" onClick={() => canvasRef.current?.requestFullscreen?.()}><Maximize2 size={14} /></button>
+              <button className="tiny-btn" title="Mobile profile"><Smartphone size={14} /></button>
+            </div>
+          </div>
+          <div className="canvas-wrap">
+            <canvas ref={canvasRef} onPointerDown={event => {
+              if (event.button !== 0) return;
+              const picked = rendererRef.current?.pick(event.clientX, event.clientY);
+              if (picked !== undefined && picked !== null) {
+                setSelectedId(picked);
+                setDrawer('inspector');
+              }
+            }} />
+            <div className="axis-gizmo"><span className="axis-y">Y</span><span className="axis-x">X</span><span className="axis-z">Z</span></div>
+            <div className="viewport-label">PERSPECTIVE <span>·</span> PBR / ACES</div>
+            <div className="selection-tag"><span /> {(selectedEntity?.name ?? 'NO SELECTION').toUpperCase()}</div>
+            {tab === 'game' && <>
+              <div className="game-overlay">GAME PREVIEW</div>
+              <div className="touch-controls">
+                <div className="touch-pad">
+                  <button onPointerDown={() => onVirtualMove('moveForward', true)} onPointerUp={() => onVirtualMove('moveForward', false)} onPointerCancel={() => onVirtualMove('moveForward', false)}>▲</button>
+                  <div>
+                    <button onPointerDown={() => onVirtualMove('moveLeft', true)} onPointerUp={() => onVirtualMove('moveLeft', false)} onPointerCancel={() => onVirtualMove('moveLeft', false)}>◀</button>
+                    <button onPointerDown={() => onVirtualMove('moveBackward', true)} onPointerUp={() => onVirtualMove('moveBackward', false)} onPointerCancel={() => onVirtualMove('moveBackward', false)}>▼</button>
+                    <button onPointerDown={() => onVirtualMove('moveRight', true)} onPointerUp={() => onVirtualMove('moveRight', false)} onPointerCancel={() => onVirtualMove('moveRight', false)}>▶</button>
+                  </div>
+                </div>
+              </div>
+            </>}
+          </div>
+          <div className="viewport-footer">
+            <span><i className="live-dot" /> REALTIME</span><span>FPS <b>{fps}</b></span><span>DRAW <b>{drawCalls}</b></span><span>TRIS <b>{triangles.toLocaleString()}</b></span><span className="footer-spacer" />
+            <button onClick={exportScene}><Download size={13} /> SAVE SCENE</button>
+          </div>
+        </section>
+
+        <aside className={'right-panel ' + (drawer === 'inspector' ? 'drawer-open' : '')}>
+          <div className="panel-heading"><span>INSPECTOR</span><button className="small-icon" onClick={() => setDrawer('none')}>×</button></div>
+          {selectedEntity && selectedTransform ? <>
+            <div className="inspector-object">
+              <div className="object-icon"><Box size={19} /></div>
+              <div><strong>{selectedEntity.name}</strong><small>{selectedMesh ? 'MESH RENDERER · PBR' : 'SCENE ENTITY'}</small></div>
+              <button className="dots" aria-label="Delete entity" onClick={deleteSelected}><Trash2 size={15} /></button>
+            </div>
+            <div className="component">
+              <div className="component-title"><ChevronDown size={13} /> <Grid2X2 size={14} /> TRANSFORM</div>
+              {([['position', 'POSITION'], ['rotation', 'ROTATION °'], ['scale', 'SCALE']] as [TransformField, string][]).map(([field, label]) => (
+                <div className="property" key={field}>
+                  <label>{label}</label>
+                  <div className="xyz">{(['x', 'y', 'z'] as Axis[]).map(axis => {
+                    const raw = field === 'position' ? selectedTransform.position[axis] : field === 'rotation' ? THREE.MathUtils.radToDeg(selectedTransform.rotation[axis]) : selectedTransform.scale[axis];
+                    return <label className="value-field" key={axis}><em>{axis.toUpperCase()}</em><input aria-label={label + ' ' + axis} type="number" step={field === 'rotation' ? 1 : 0.1} value={Number(raw.toFixed(2))} onChange={e => setTransformValue(field, axis, Number(e.target.value))} /></label>;
+                  })}</div>
+                </div>
+              ))}
+            </div>
+            {selectedMesh && <div className="component">
+              <div className="component-title"><ChevronDown size={13} /> <Box size={14} /> MESH RENDERER</div>
+              <div className="component-content"><label>SHADING MODEL</label><div className="material-slot"><div /> PHYSICAL · SEMI-REAL</div><div className="toggle-row">CAST SHADOWS <b>ON</b><span>RECEIVE <b>ON</b></span></div></div>
+            </div>}
+            {selectedEntity.get(AnimatorComponent) && <div className="component">
+              <div className="component-title"><ChevronDown size={13} /> <Activity size={14} /> ANIMATION</div>
+              <div className="component-content">{[...selectedEntity.get(AnimatorComponent)!.actions.keys()].map(name => (
+                <button className="animation-action" key={name} onClick={() => { selectedEntity.get(AnimatorComponent)?.play(name); notify('Animation: ' + name); }}><Play size={12} /> {name}</button>
+              ))}</div>
+            </div>}
+            <button className="add-component" onClick={deleteSelected}><Trash2 size={14} /> REMOVE ENTITY</button>
+          </> : <div className="empty-inspector"><Box size={24} /><strong>No entity selected</strong><span>Select an object in the hierarchy or viewport.</span></div>}
+        </aside>
+      </section>
+
+      <footer className="bottom-panel">
+        <div className="bottom-tabs">
+          <button className={tab === 'assets' ? 'selected' : ''} onClick={() => setTab('assets')}><FolderOpen size={14} /> PROJECT</button>
+          <button><Activity size={14} /> CONSOLE <span className="count">0</span></button><button><Code2 size={14} /> PROFILER</button>
+        </div>
+        <div className="asset-area">
+          <div className="asset-path">ASSETS <span>/</span> 3D PROJECT</div>
+          <div className="asset-grid">
+            <label className="import-tile"><input type="file" accept=".glb,.gltf" onChange={e => void importModel(e.target.files?.[0])} /><div className="folder-icon"><Upload /></div>IMPORT MODEL</label>
+            <label className="import-tile"><input type="file" accept=".json" onChange={e => void importScene(e.target.files?.[0])} /><div className="folder-icon"><FolderOpen /></div>LOAD SCENE</label>
+            <button onClick={() => addPrimitive('Cube')}><div className="folder-icon"><Box /></div>PRIMITIVES</button>
+            <button onClick={() => addPrimitive('Directional Light')}><div className="folder-icon"><Sun /></div>LIGHTING</button>
+            <button onClick={exportScene}><div className="folder-icon"><Download /></div>EXPORT SCENE</button>
+          </div>
+        </div>
+      </footer>
+
+      <div className="mobile-bar">
+        <button onClick={() => setDrawer(drawer === 'hierarchy' ? 'none' : 'hierarchy')}><Layers3 /> HIERARCHY</button>
+        <button onClick={() => addPrimitive('Cube')}><Plus /> ADD</button>
+        <button onClick={() => setRunning(value => !value)} className={running ? 'playing' : ''}>{running ? <Pause /> : <Play />} {running ? 'PAUSE' : 'PLAY'}</button>
+        <button onClick={() => setDrawer(drawer === 'inspector' ? 'none' : 'inspector')}><Settings2 /> INSPECT</button>
+      </div>
+      {toast && <div className="toast">{toast}</div>}
+    </main>
+  );
 }
-function MouseIcon(){return <span className="tool-glyph">⌖</span>} function MoveIcon(){return <span className="tool-glyph">✥</span>} function RotateIcon(){return <span className="tool-glyph">↻</span>} function ScaleIcon(){return <span className="tool-glyph">↗</span>}
+
+function MouseIcon() { return <span className="tool-glyph">⌖</span>; }

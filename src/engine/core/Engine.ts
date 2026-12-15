@@ -1,5 +1,14 @@
 import { Scene } from './Scene';
-export interface EngineOptions { fixedDelta?: number; maxFrameDelta?: number; }
+
+export interface EngineOptions {
+  fixedDelta?: number;
+  maxFrameDelta?: number;
+  maxSubSteps?: number;
+  timeScale?: number;
+}
+
+export type FixedUpdateSystem = (deltaSeconds: number) => void;
+
 export class Engine {
   scene = new Scene();
   private running = false;
@@ -7,21 +16,57 @@ export class Engine {
   private accumulator = 0;
   private frame = 0;
   private raf = 0;
-  readonly metrics = { fps: 0, delta: 0, frame: 0 };
-  constructor(private readonly options: EngineOptions = {}) {}
+  private timeScale: number;
+  private readonly fixedSystems = new Set<FixedUpdateSystem>();
+  readonly metrics = { fps: 0, delta: 0, frame: 0, fixedSteps: 0 };
+
+  constructor(private readonly options: EngineOptions = {}) {
+    this.timeScale = options.timeScale ?? 1;
+  }
+
+  addFixedUpdateSystem(system: FixedUpdateSystem): () => void {
+    this.fixedSystems.add(system);
+    return () => this.fixedSystems.delete(system);
+  }
+
+  setTimeScale(scale: number): void {
+    this.timeScale = Math.max(0, scale);
+  }
+
   start(onFrame: (delta: number, alpha: number) => void): void {
     if (this.running) return;
-    this.running = true; this.previous = performance.now();
+    this.running = true;
+    this.previous = performance.now();
     const tick = (now: number) => {
       if (!this.running) return;
-      const raw = Math.min((now-this.previous)/1000, this.options.maxFrameDelta ?? .1);
-      this.previous = now; this.metrics.delta = raw; this.metrics.fps = raw > 0 ? 1/raw : 0; this.metrics.frame = ++this.frame;
-      const fixed = this.options.fixedDelta ?? 1/60; this.accumulator += raw;
-      while (this.accumulator >= fixed) { this.scene.update(fixed); this.accumulator -= fixed; }
-      onFrame(raw, this.accumulator/fixed); this.raf = requestAnimationFrame(tick);
+      const raw = Math.min((now - this.previous) / 1000, this.options.maxFrameDelta ?? 0.1);
+      this.previous = now;
+      const scaled = raw * this.timeScale;
+      const fixed = this.options.fixedDelta ?? 1 / 60;
+      const maxSteps = this.options.maxSubSteps ?? 5;
+      this.metrics.delta = raw;
+      this.metrics.fps = raw > 0 ? 1 / raw : 0;
+      this.metrics.frame = ++this.frame;
+      this.accumulator += scaled;
+      let steps = 0;
+      while (this.accumulator >= fixed && steps < maxSteps) {
+        this.scene.update(fixed);
+        for (const system of this.fixedSystems) system(fixed);
+        this.accumulator -= fixed;
+        steps++;
+      }
+      if (steps === maxSteps && this.accumulator >= fixed) this.accumulator %= fixed;
+      this.metrics.fixedSteps = steps;
+      onFrame(raw, this.accumulator / fixed);
+      this.raf = requestAnimationFrame(tick);
     };
     this.raf = requestAnimationFrame(tick);
   }
-  stop(): void { this.running = false; cancelAnimationFrame(this.raf); }
+
+  stop(): void {
+    this.running = false;
+    cancelAnimationFrame(this.raf);
+  }
+
   get isRunning(): boolean { return this.running; }
 }

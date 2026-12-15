@@ -1,57 +1,238 @@
 import * as THREE from 'three';
-import { Scene } from '../core/Scene';
-import { Transform } from '../components/Transform';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Scene } from '../core/Scene';
 import { Entity } from '../core/Entity';
-export interface RenderProfile { exposure: number; toneMapping: THREE.ToneMapping; shadows: boolean; pixelRatioCap: number; }
-export const SEMI_REAL_PROFILE: RenderProfile = { exposure: 1.08, toneMapping: THREE.ACESFilmicToneMapping, shadows: true, pixelRatioCap: 2 };
+import { Transform } from '../components/Transform';
+import { MeshComponent, Object3DComponent } from '../components/RenderComponents';
+
+export type RenderQuality = 'mobile' | 'balanced' | 'high';
+export interface RenderProfile {
+  exposure: number;
+  toneMapping: THREE.ToneMapping;
+  shadows: boolean;
+  shadowMapSize: number;
+  pixelRatioCap: number;
+  bloomStrength: number;
+  background: THREE.ColorRepresentation;
+}
+
+export const SEMI_REAL_PROFILE: RenderProfile = {
+  exposure: 1.08,
+  toneMapping: THREE.ACESFilmicToneMapping,
+  shadows: true,
+  shadowMapSize: 2048,
+  pixelRatioCap: 2,
+  bloomStrength: 0.12,
+  background: '#aeb9c5',
+};
+
+export const RENDER_PROFILES: Record<RenderQuality, RenderProfile> = {
+  mobile: { ...SEMI_REAL_PROFILE, shadowMapSize: 1024, pixelRatioCap: 1.25, bloomStrength: 0.06 },
+  balanced: { ...SEMI_REAL_PROFILE, shadowMapSize: 2048, pixelRatioCap: 1.75, bloomStrength: 0.1 },
+  high: { ...SEMI_REAL_PROFILE, shadowMapSize: 4096, pixelRatioCap: 2, bloomStrength: 0.16 },
+};
+
 export class EngineRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly world = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(55, 1, .1, 2000);
+  readonly camera = new THREE.PerspectiveCamera(55, 1, 0.05, 3000);
   readonly controls: OrbitControls;
-  private readonly objects = new Map<number, THREE.Object3D>();
+  private readonly objects = new Map<number, THREE.Group>();
+  private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | undefined>();
+  private readonly pmrem: THREE.PMREMGenerator;
+  private environmentTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private profile: RenderProfile;
+
   constructor(private readonly canvas: HTMLCanvasElement, profile = SEMI_REAL_PROFILE) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+    this.profile = { ...profile };
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = profile.toneMapping; this.renderer.toneMappingExposure = profile.exposure;
-    this.renderer.shadowMap.enabled = profile.shadows; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.world.background = new THREE.Color('#aeb9c5');
-    this.world.fog = new THREE.Fog('#aeb9c5', 24, 110);
-    this.camera.position.set(7,6,9); this.camera.lookAt(0,0,0);
-    this.controls = new OrbitControls(this.camera, this.canvas); this.controls.enableDamping = true; this.controls.dampingFactor = .08; this.controls.target.set(0,1,0);
-    this.world.add(new THREE.HemisphereLight(0xe7efff,0x55483b,2.1));
-    const sun = new THREE.DirectionalLight(0xffe2c2,3.2); sun.position.set(8,12,5); sun.castShadow = true; sun.shadow.mapSize.set(2048,2048); this.world.add(sun);
-    this.world.add(new THREE.AmbientLight(0xffffff,.18));
+    this.renderer.toneMapping = profile.toneMapping;
+    this.renderer.toneMappingExposure = profile.exposure;
+    this.renderer.shadowMap.enabled = profile.shadows;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.world.background = new THREE.Color(profile.background);
+    this.world.fog = new THREE.FogExp2('#aeb9c5', 0.006);
+    this.camera.position.set(7, 6, 9);
+    this.camera.lookAt(0, 0.8, 0);
+
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.075;
+    this.controls.minDistance = 1.2;
+    this.controls.maxDistance = 250;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.target.set(0, 0.8, 0);
+
+    const hemi = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.55);
+    this.world.add(hemi);
+    const sun = new THREE.DirectionalLight(0xffe2c2, 3.0);
+    sun.name = 'Key Sun';
+    sun.position.set(8, 14, 7);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+    sun.shadow.camera.near = 0.5;
+    sun.shadow.camera.far = 90;
+    sun.shadow.camera.left = -24;
+    sun.shadow.camera.right = 24;
+    sun.shadow.camera.top = 24;
+    sun.shadow.camera.bottom = -24;
+    sun.shadow.bias = -0.00018;
+    sun.shadow.normalBias = 0.025;
+    this.world.add(sun);
+    this.world.add(new THREE.AmbientLight(0xffffff, 0.16));
+
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.pmrem.compileEquirectangularShader();
+    this.environmentTarget = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.world.environment = this.environmentTarget.texture;
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.world, this.camera));
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
+    this.bloomPass.threshold = 0.88;
+    this.bloomPass.radius = 0.45;
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
     this.resize();
   }
-  resize(): void { const w=Math.max(1,this.canvas.clientWidth),h=Math.max(1,this.canvas.clientHeight); this.renderer.setPixelRatio(Math.min(devicePixelRatio||1,SEMI_REAL_PROFILE.pixelRatioCap)); this.renderer.setSize(w,h,false); this.camera.aspect=w/h; this.camera.updateProjectionMatrix(); }
+
+  resize(): void {
+    const width = Math.max(1, this.canvas.clientWidth);
+    const height = Math.max(1, this.canvas.clientHeight);
+    const ratio = Math.min(window.devicePixelRatio || 1, this.profile.pixelRatioCap);
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(ratio);
+    this.composer.setSize(width, height);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setQuality(quality: RenderQuality): void {
+    this.profile = { ...RENDER_PROFILES[quality] };
+    this.renderer.toneMappingExposure = this.profile.exposure;
+    this.renderer.shadowMap.enabled = this.profile.shadows;
+    this.bloomPass.strength = this.profile.bloomStrength;
+    const sun = this.world.getObjectByName('Key Sun') as THREE.DirectionalLight | undefined;
+    if (sun) sun.shadow.mapSize.set(this.profile.shadowMapSize, this.profile.shadowMapSize);
+    this.resize();
+  }
+
+  setBloomEnabled(enabled: boolean): void {
+    this.bloomPass.enabled = enabled;
+  }
+
+  async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
+    const hdr = await new RGBELoader().loadAsync(url);
+    hdr.mapping = THREE.EquirectangularReflectionMapping;
+    const target = this.pmrem.fromEquirectangular(hdr);
+    hdr.dispose();
+    this.world.environment = target.texture;
+    if (showAsBackground) this.world.background = target.texture;
+    this.environmentTarget?.dispose();
+    this.environmentTarget = target;
+  }
+
   sync(scene: Scene): void {
-    for (const [id,obj] of this.objects) if (!scene.entities.has(id)) { this.world.remove(obj); this.objects.delete(id); }
+    for (const [id, object] of this.objects) {
+      if (!scene.entities.has(id)) {
+        this.world.remove(object);
+        object.clear();
+        this.objects.delete(id);
+        this.visualSources.delete(id);
+      }
+    }
     for (const entity of scene.entities.values()) this.syncEntity(entity);
   }
+
   private syncEntity(entity: Entity): void {
-    const transform=entity.get(Transform);
-    let object=this.objects.get(entity.id);
-    if (!object) { object=new THREE.Group(); object.name=entity.name; this.objects.set(entity.id,object); this.world.add(object); }
-    object.visible=entity.active;
-    if (transform) { object.position.copy(transform.position); object.rotation.copy(transform.rotation); object.scale.copy(transform.scale); }
-    const external=entity.components.get('Object3DComponent') as Object3DComponent|undefined;
-    if (external && object.children.length===0) object.add(external.object);
-    const mesh=entity.components.get('MeshComponent') as MeshComponent|undefined;
-    if (mesh && object.children.length===0) { const child=new THREE.Mesh(mesh.geometry,mesh.material); child.castShadow=true; child.receiveShadow=true; object.add(child); }
+    const transform = entity.get(Transform);
+    let object = this.objects.get(entity.id);
+    if (!object) {
+      object = new THREE.Group();
+      object.name = entity.name;
+      object.userData.entityId = entity.id;
+      this.objects.set(entity.id, object);
+      this.world.add(object);
+    }
+    object.name = entity.name;
+    object.visible = entity.active;
+    if (transform) {
+      object.position.copy(transform.position);
+      object.rotation.copy(transform.rotation);
+      object.scale.copy(transform.scale);
+    }
+
+    const external = entity.get(Object3DComponent);
+    const mesh = entity.get(MeshComponent);
+    const source = external ?? mesh;
+    if (this.visualSources.get(entity.id) !== source) {
+      object.clear();
+      if (external) object.add(external.object);
+      else if (mesh) object.add(mesh.createObject());
+      this.visualSources.set(entity.id, source);
+      object.traverse(child => {
+        if ((child as THREE.Mesh).isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+    }
   }
-  pick(clientX: number, clientY: number): string | null {
-    const rect=this.canvas.getBoundingClientRect();
-    const pointer=new THREE.Vector2(((clientX-rect.left)/rect.width)*2-1,-((clientY-rect.top)/rect.height)*2+1);
-    const raycaster=new THREE.Raycaster(); raycaster.setFromCamera(pointer,this.camera);
-    const hit=raycaster.intersectObjects([...this.objects.values()],true)[0];
-    if(!hit) return null;
-    let root: THREE.Object3D=hit.object; while(root.parent && ![...this.objects.values()].includes(root)) root=root.parent;
-    return root.name || null;
+
+  pick(clientX: number, clientY: number): number | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const pointer = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(pointer, this.camera);
+    const hit = raycaster.intersectObjects([...this.objects.values()], true)[0];
+    if (!hit) return null;
+    let current: THREE.Object3D | null = hit.object;
+    while (current && typeof current.userData.entityId !== 'number') current = current.parent;
+    return current?.userData.entityId ?? null;
   }
-  render(): void { this.controls.update(); this.renderer.render(this.world,this.camera); }
-  dispose(): void { this.controls.dispose(); this.renderer.dispose(); }
+
+  render(): void {
+    this.controls.update();
+    this.composer.render();
+  }
+
+  get statistics(): { drawCalls: number; triangles: number; geometries: number; textures: number } {
+    return {
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+    };
+  }
+
+  dispose(): void {
+    this.controls.dispose();
+    this.composer.dispose();
+    this.environmentTarget?.dispose();
+    this.pmrem.dispose();
+    this.renderer.dispose();
+    this.objects.clear();
+    this.visualSources.clear();
+  }
 }
-export class MeshComponent { constructor(public geometry: THREE.BufferGeometry, public material: THREE.Material) {} }
-export class Object3DComponent { constructor(public object: THREE.Object3D) {} }
