@@ -10,7 +10,8 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { Scene } from '../core/Scene';
 import { Entity } from '../core/Entity';
 import { Transform } from '../components/Transform';
-import { MeshComponent, Object3DComponent } from '../components/RenderComponents';
+import { MeshComponent, Object3DComponent, InstancedMeshComponent, LODComponent } from '../components/RenderComponents';
+import { AdaptiveResolutionController } from './AdaptiveResolutionController';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -48,7 +49,7 @@ export class EngineRenderer {
   readonly transformControls: TransformControls;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
-  private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | undefined>();
+  private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | undefined>();
   private selectedId: number | null = null;
   private selectedTransform: Transform | undefined;
   private readonly pmrem: THREE.PMREMGenerator;
@@ -56,6 +57,9 @@ export class EngineRenderer {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private profile: RenderProfile;
+  private renderScale = 1;
+  private adaptiveResolutionEnabled = false;
+  private adaptiveController = new AdaptiveResolutionController();
 
   constructor(private readonly canvas: HTMLCanvasElement, profile = SEMI_REAL_PROFILE) {
     this.profile = { ...profile };
@@ -129,7 +133,7 @@ export class EngineRenderer {
   resize(): void {
     const width = Math.max(1, this.canvas.clientWidth);
     const height = Math.max(1, this.canvas.clientHeight);
-    const ratio = Math.min(window.devicePixelRatio || 1, this.profile.pixelRatioCap);
+    const ratio = Math.min(window.devicePixelRatio || 1, this.profile.pixelRatioCap) * this.renderScale;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(ratio);
@@ -146,6 +150,32 @@ export class EngineRenderer {
     const sun = this.world.getObjectByName('Key Sun') as THREE.DirectionalLight | undefined;
     if (sun) sun.shadow.mapSize.set(this.profile.shadowMapSize, this.profile.shadowMapSize);
     this.resize();
+  }
+
+  setRenderScale(scale: number): void {
+    const next = THREE.MathUtils.clamp(scale, 0.65, 1);
+    if (Math.abs(next - this.renderScale) < 0.001) return;
+    this.renderScale = next;
+    this.resize();
+  }
+
+  get currentRenderScale(): number { return this.renderScale; }
+
+  setAdaptiveResolution(enabled: boolean, targetFps = 60): void {
+    this.adaptiveResolutionEnabled = enabled;
+    this.adaptiveController = new AdaptiveResolutionController({ targetFps });
+    if (!enabled) this.setRenderScale(1);
+  }
+
+  updateAdaptiveResolution(deltaSeconds: number): number {
+    if (!this.adaptiveResolutionEnabled) return this.renderScale;
+    const next = this.adaptiveController.update(deltaSeconds, this.renderScale);
+    if (Math.abs(next - this.renderScale) >= 0.001) this.setRenderScale(next);
+    return this.renderScale;
+  }
+
+  get adaptiveMetrics(): { enabled: boolean; renderScale: number; measuredFps: number } {
+    return { enabled: this.adaptiveResolutionEnabled, renderScale: this.renderScale, measuredFps: this.adaptiveController.lastMeasuredFps };
   }
 
   setBloomEnabled(enabled: boolean): void {
@@ -242,11 +272,15 @@ export class EngineRenderer {
 
     const visualRoot = this.visualRoots.get(entity.id);
     const external = entity.get(Object3DComponent);
+    const instanced = entity.get(InstancedMeshComponent);
+    const lod = entity.get(LODComponent);
     const mesh = entity.get(MeshComponent);
-    const source = external ?? mesh;
+    const source = external ?? instanced ?? lod ?? mesh;
     if (visualRoot && this.visualSources.get(entity.id) !== source) {
       visualRoot.clear();
       if (external) visualRoot.add(external.object);
+      else if (instanced) visualRoot.add(instanced.createObject());
+      else if (lod) visualRoot.add(lod.createObject());
       else if (mesh) visualRoot.add(mesh.createObject());
       this.visualSources.set(entity.id, source);
       visualRoot.traverse(child => {
@@ -255,6 +289,8 @@ export class EngineRenderer {
           child.receiveShadow = true;
         }
       });
+    } else if (instanced) {
+      instanced.commit();
     }
   }
 
