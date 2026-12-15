@@ -7,3 +7,6 @@
 .touch-controls{display:none;position:absolute;inset:auto 18px 20px 18px;pointer-events:none}.touch-pad{width:130px;pointer-events:auto;display:grid;justify-items:center;gap:3px}.touch-pad>button,.touch-pad>div button{width:40px;height:38px;border:1px solid #ffffff70;background:#111b;color:#eee;border-radius:4px;touch-action:none}.touch-pad>div{display:flex;gap:3px}
 @media(max-width:900px){.right-panel.drawer-open{display:flex}.left-panel.mobile-open{display:flex;position:absolute;z-index:6;left:0;top:0;bottom:0;width:min(260px,84vw);box-shadow:10px 0 30px #0009}.quality-control,.bloom-control{display:none}}
 @media(max-width:620px){.import-action{display:none}.top-actions{gap:8px}.workspace .left-panel{display:none}.workspace .left-panel.mobile-open{display:flex;top:0;bottom:0}.touch-controls{display:block}.viewport-footer{gap:8px}.viewport-footer span:nth-child(4){display:none}.right-panel.drawer-open{top:81px;bottom:42px}.value-field{height:30px}.value-field input{font-size:10px}.toolbar-center .view-btn{font-size:8px}}
+
+/* Transform gizmo and PBR material inspector */
+.color-field{display:flex;align-items:center;justify-content:space-between;font-size:8px;color:#888;letter-spacing:.6px}.color-field input{width:54px;height:24px;padding:0;border:1px solid #444;background:#191919;cursor:pointer}
