@@ -11,6 +11,7 @@ describe('DeferredGBuffer', () => {
     expect(result).toContain('layout(location = 2)');
     expect(result).toContain('layout(location = 3)');
     expect(result).toContain('aetherGBufferNormalRoughness = vec4(normalize(normal)');
+    expect(result).toContain('max(roughnessFactor, 0.04)');
     expect(result).toContain('#include <opaque_fragment>');
     expect(result!.indexOf('#include <opaque_fragment>')).toBeLessThan(
       result!.indexOf('aetherGBufferNormalRoughness ='),

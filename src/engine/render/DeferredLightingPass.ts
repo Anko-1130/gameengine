@@ -1,0 +1,371 @@
+import * as THREE from 'three';
+import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
+import { DeferredGBuffer } from './DeferredGBuffer';
+
+export const MAX_DEFERRED_LIGHTS = 8;
+
+const fragmentShader = `
+uniform sampler2D tForwardColor;
+uniform sampler2D tNormalRoughness;
+uniform sampler2D tAlbedoMetalness;
+uniform sampler2D tEmissive;
+uniform sampler2D tDepth;
+uniform mat4 uInverseProjection;
+uniform mat4 uInverseView;
+uniform int uLightCount;
+uniform vec4 uLightPositionType[8];
+uniform vec4 uLightColorIntensity[8];
+uniform vec4 uLightDirectionCone[8];
+uniform vec2 uLightDistanceDecay[8];
+uniform float uLightPenumbra[8];
+uniform vec3 uAmbientColor;
+uniform vec3 uHemisphereSky;
+uniform vec3 uHemisphereGround;
+uniform float uHemisphereIntensity;
+uniform vec3 uIrradianceSH[9];
+uniform float uSHIntensity;
+
+varying vec2 vUv;
+
+const float PI = 3.141592653589793;
+
+vec3 fresnelSchlick(float cosTheta, vec3 f0) {
+  return f0 + (1.0 - f0) * pow(1.0 - clamp(cosTheta, 0.0, 1.0), 5.0);
+}
+
+float distributionGGX(vec3 n, vec3 h, float roughness) {
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float nDotH = max(dot(n, h), 0.0);
+  float nDotH2 = nDotH * nDotH;
+  float denominator = nDotH2 * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * denominator * denominator, 0.0001);
+}
+
+float geometrySchlickGGX(float nDotV, float roughness) {
+  float r = roughness + 1.0;
+  float k = (r * r) / 8.0;
+  return nDotV / max(nDotV * (1.0 - k) + k, 0.0001);
+}
+
+float geometrySmith(vec3 n, vec3 v, vec3 l, float roughness) {
+  return geometrySchlickGGX(max(dot(n, v), 0.0), roughness) *
+         geometrySchlickGGX(max(dot(n, l), 0.0), roughness);
+}
+
+vec3 evaluateIrradianceSH(vec3 n) {
+  float x = n.x;
+  float y = n.y;
+  float z = n.z;
+  vec3 result = uIrradianceSH[0] * 0.886227;
+  result += uIrradianceSH[1] * (2.0 * 0.511664 * y);
+  result += uIrradianceSH[2] * (2.0 * 0.511664 * z);
+  result += uIrradianceSH[3] * (2.0 * 0.511664 * x);
+  result += uIrradianceSH[4] * (2.0 * 0.429043 * x * y);
+  result += uIrradianceSH[5] * (2.0 * 0.429043 * y * z);
+  result += uIrradianceSH[6] * (0.743125 * z * z - 0.247708);
+  result += uIrradianceSH[7] * (2.0 * 0.429043 * x * z);
+  result += uIrradianceSH[8] * (0.429043 * (x * x - y * y));
+  return max(result, vec3(0.0)) * uSHIntensity;
+}
+
+void main() {
+  vec4 forwardColor = texture2D(tForwardColor, vUv);
+  float depth = texture2D(tDepth, vUv).x;
+  vec4 normalRoughness = texture2D(tNormalRoughness, vUv);
+
+  // Background, transparent surfaces, and non-standard materials retain the
+  // original forward-rendered result.
+  if (depth >= 0.999999 || normalRoughness.a <= 0.0) {
+    gl_FragColor = forwardColor;
+    return;
+  }
+
+  vec4 clipPosition = vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 viewPosition4 = uInverseProjection * clipPosition;
+  vec3 viewPosition = viewPosition4.xyz / max(abs(viewPosition4.w), 0.000001);
+  vec3 n = normalize(normalRoughness.xyz * 2.0 - 1.0);
+  vec3 v = normalize(-viewPosition);
+  vec3 worldNormal = normalize(mat3(uInverseView) * n);
+
+  vec4 albedoMetalness = texture2D(tAlbedoMetalness, vUv);
+  vec3 albedo = max(albedoMetalness.rgb, vec3(0.0));
+  float metalness = clamp(albedoMetalness.a, 0.0, 1.0);
+  float roughness = clamp(normalRoughness.a, 0.04, 1.0);
+  vec3 emissive = texture2D(tEmissive, vUv).rgb;
+
+  vec3 f0 = mix(vec3(0.04), albedo, metalness);
+  float nDotV = max(dot(n, v), 0.0);
+  vec3 color = emissive;
+
+  vec3 irradiance = uAmbientColor;
+  irradiance += mix(uHemisphereGround, uHemisphereSky, worldNormal.y * 0.5 + 0.5) * uHemisphereIntensity;
+  irradiance += evaluateIrradianceSH(worldNormal);
+  vec3 fAmbient = fresnelSchlick(nDotV, f0);
+  vec3 diffuseAmbient = (1.0 - fAmbient) * (1.0 - metalness) * albedo / PI;
+  color += diffuseAmbient * irradiance;
+
+  for (int i = 0; i < 8; i++) {
+    if (i >= uLightCount) break;
+
+    vec4 positionType = uLightPositionType[i];
+    vec4 colorIntensity = uLightColorIntensity[i];
+    vec3 lightDirection;
+    float attenuation = 1.0;
+
+    if (positionType.w < 0.5) {
+      lightDirection = normalize(positionType.xyz);
+    } else {
+      vec3 toLight = positionType.xyz - viewPosition;
+      float distanceToLight = length(toLight);
+      lightDirection = toLight / max(distanceToLight, 0.0001);
+      vec2 distanceDecay = uLightDistanceDecay[i];
+      if (distanceDecay.x > 0.0) {
+        float normalizedDistance = distanceToLight / distanceDecay.x;
+        float cutoff = clamp(1.0 - pow(normalizedDistance, 4.0), 0.0, 1.0);
+        attenuation *= cutoff * cutoff;
+      }
+      attenuation /= max(pow(distanceToLight, max(distanceDecay.y, 0.0)), 0.01);
+
+      if (positionType.w > 1.5) {
+        float coneCosine = dot(-lightDirection, normalize(uLightDirectionCone[i].xyz));
+        attenuation *= smoothstep(uLightDirectionCone[i].w, uLightPenumbra[i], coneCosine);
+      }
+    }
+
+    vec3 radiance = colorIntensity.rgb * colorIntensity.a * attenuation;
+    float nDotL = max(dot(n, lightDirection), 0.0);
+    if (nDotL <= 0.0) continue;
+
+    vec3 h = normalize(v + lightDirection);
+    vec3 f = fresnelSchlick(max(dot(h, v), 0.0), f0);
+    float d = distributionGGX(n, h, roughness);
+    float g = geometrySmith(n, v, lightDirection, roughness);
+    vec3 specular = (d * g * f) / max(4.0 * nDotV * nDotL, 0.001);
+    vec3 diffuse = (1.0 - f) * (1.0 - metalness) * albedo / PI;
+    color += (diffuse + specular) * radiance * nDotL;
+  }
+
+  gl_FragColor = vec4(max(color, vec3(0.0)), forwardColor.a);
+}
+`;
+
+const vertexShader = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+export class DeferredLightingPass extends Pass {
+  private readonly material: THREE.ShaderMaterial;
+  private readonly quad: FullScreenQuad;
+  private disposed = false;
+  private currentLightCount = 0;
+  private currentProbeCount = 0;
+
+  constructor(
+    private readonly gBuffer: DeferredGBuffer,
+    private readonly scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
+  ) {
+    super();
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tForwardColor: { value: null },
+        tNormalRoughness: { value: null },
+        tAlbedoMetalness: { value: null },
+        tEmissive: { value: null },
+        tDepth: { value: null },
+        uInverseProjection: { value: new THREE.Matrix4() },
+        uInverseView: { value: new THREE.Matrix4() },
+        uLightCount: { value: 0 },
+        uLightPositionType: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector4()) },
+        uLightColorIntensity: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector4()) },
+        uLightDirectionCone: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector4()) },
+        uLightDistanceDecay: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector2()) },
+        uLightPenumbra: { value: new Array<number>(MAX_DEFERRED_LIGHTS).fill(0) },
+        uAmbientColor: { value: new THREE.Vector3() },
+        uHemisphereSky: { value: new THREE.Vector3() },
+        uHemisphereGround: { value: new THREE.Vector3() },
+        uHemisphereIntensity: { value: 0 },
+        uIrradianceSH: { value: Array.from({ length: 9 }, () => new THREE.Vector3()) },
+        uSHIntensity: { value: 0 },
+      },
+      vertexShader,
+      fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.quad = new FullScreenQuad(this.material);
+  }
+
+  get lightCount(): number {
+    return this.currentLightCount;
+  }
+
+  get probeCount(): number {
+    return this.currentProbeCount;
+  }
+
+  updateLightingState(): void {
+    if (this.disposed) return;
+
+    this.scene.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(true);
+    const inverseView = this.camera.matrixWorldInverse;
+    const positions = this.material.uniforms.uLightPositionType.value as THREE.Vector4[];
+    const colors = this.material.uniforms.uLightColorIntensity.value as THREE.Vector4[];
+    const directions = this.material.uniforms.uLightDirectionCone.value as THREE.Vector4[];
+    const distanceDecay = this.material.uniforms.uLightDistanceDecay.value as THREE.Vector2[];
+    const penumbras = this.material.uniforms.uLightPenumbra.value as number[];
+
+    for (let i = 0; i < MAX_DEFERRED_LIGHTS; i++) {
+      positions[i].set(0, 0, 0, 0);
+      colors[i].set(0, 0, 0, 0);
+      directions[i].set(0, 0, 0, 0);
+      distanceDecay[i].set(0, 2);
+      penumbras[i] = 0;
+    }
+
+    const ambient = new THREE.Vector3();
+    const hemisphereSky = new THREE.Vector3();
+    const hemisphereGround = new THREE.Vector3();
+    let hemisphereIntensity = 0;
+    const sh = Array.from({ length: 9 }, () => new THREE.Vector3());
+    let shIntensity = 0;
+    let probeCount = 0;
+    let lightCount = 0;
+
+    const worldPosition = new THREE.Vector3();
+    const worldDirection = new THREE.Vector3();
+    const viewPosition = new THREE.Vector3();
+    const viewDirection = new THREE.Vector3();
+    const targetPosition = new THREE.Vector3();
+
+    this.scene.traverseVisible(object => {
+      const light = object as THREE.Light & {
+        isAmbientLight?: boolean;
+        isHemisphereLight?: boolean;
+        isDirectionalLight?: boolean;
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        groundColor?: THREE.Color;
+        distance?: number;
+        decay?: number;
+        angle?: number;
+        penumbra?: number;
+        target?: THREE.Object3D;
+      };
+
+      if (light.isAmbientLight) {
+        ambient.addScaledVector(light.color, light.intensity);
+        return;
+      }
+
+      if (light.isHemisphereLight && light.groundColor) {
+        hemisphereSky.addScaledVector(light.color, light.intensity);
+        hemisphereGround.addScaledVector(light.groundColor, light.intensity);
+        hemisphereIntensity += light.intensity;
+        return;
+      }
+
+      if ((light as THREE.LightProbe).isLightProbe) {
+        const probe = light as THREE.LightProbe;
+        for (let i = 0; i < 9; i++) sh[i].addScaledVector(probe.sh.coefficients[i], probe.intensity);
+        shIntensity = 1;
+        probeCount++;
+        return;
+      }
+
+      if (lightCount >= MAX_DEFERRED_LIGHTS) return;
+      if (!light.isDirectionalLight && !light.isPointLight && !light.isSpotLight) return;
+      // CSM creates one directional light per cascade. The deferred path uses
+      // one representative direct-light entry instead of summing all cascades.
+      if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex !== 0) return;
+
+      let type = 0;
+      if (light.isDirectionalLight) {
+        type = 0;
+        light.getWorldPosition(worldPosition);
+        if (light.target) {
+          light.target.getWorldPosition(targetPosition);
+          worldDirection.copy(worldPosition).sub(targetPosition).normalize();
+        } else {
+          worldDirection.set(0, 1, 0);
+        }
+        viewDirection.copy(worldDirection).transformDirection(inverseView);
+        positions[lightCount].set(viewDirection.x, viewDirection.y, viewDirection.z, type);
+      } else {
+        type = light.isSpotLight ? 2 : 1;
+        light.getWorldPosition(worldPosition);
+        viewPosition.copy(worldPosition).applyMatrix4(inverseView);
+        positions[lightCount].set(viewPosition.x, viewPosition.y, viewPosition.z, type);
+        if (light.isSpotLight) {
+          light.getWorldDirection(worldDirection);
+          viewDirection.copy(worldDirection).transformDirection(inverseView);
+          const spot = light as THREE.SpotLight;
+          directions[lightCount].set(
+            viewDirection.x,
+            viewDirection.y,
+            viewDirection.z,
+            Math.cos(spot.angle),
+          );
+          penumbras[lightCount] = Math.cos(spot.angle * (1 - spot.penumbra));
+        }
+        distanceDecay[lightCount].set(light.distance ?? 0, light.decay ?? 2);
+      }
+
+      colors[lightCount].set(light.color.r, light.color.g, light.color.b, light.intensity);
+      lightCount++;
+    });
+
+    this.material.uniforms.uLightCount.value = lightCount;
+    this.material.uniforms.uAmbientColor.value.copy(ambient);
+    if (hemisphereIntensity > 0) {
+      hemisphereSky.multiplyScalar(1 / hemisphereIntensity);
+      hemisphereGround.multiplyScalar(1 / hemisphereIntensity);
+    }
+    this.material.uniforms.uHemisphereSky.value.copy(hemisphereSky);
+    this.material.uniforms.uHemisphereGround.value.copy(hemisphereGround);
+    this.material.uniforms.uHemisphereIntensity.value = hemisphereIntensity;
+    const coefficients = this.material.uniforms.uIrradianceSH.value as THREE.Vector3[];
+    for (let i = 0; i < 9; i++) coefficients[i].copy(sh[i]);
+    this.material.uniforms.uSHIntensity.value = shIntensity;
+
+    this.currentLightCount = lightCount;
+    this.currentProbeCount = probeCount;
+  }
+
+  render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    if (this.disposed || !this.gBuffer.supported) return;
+
+    this.updateLightingState();
+    const textures = this.gBuffer.textures;
+    if (textures.length < 4 || !this.gBuffer.depthTexture) return;
+
+    this.material.uniforms.tForwardColor.value = textures[0];
+    this.material.uniforms.tNormalRoughness.value = textures[1];
+    this.material.uniforms.tAlbedoMetalness.value = textures[2];
+    this.material.uniforms.tEmissive.value = textures[3];
+    this.material.uniforms.tDepth.value = this.gBuffer.depthTexture;
+    this.material.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
+    this.material.uniforms.uInverseView.value.copy(this.camera.matrixWorld);
+
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    if (this.clear) renderer.clear();
+    this.quad.render(renderer);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.material.dispose();
+    this.quad.dispose();
+  }
+}

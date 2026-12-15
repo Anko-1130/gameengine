@@ -22,6 +22,7 @@ import { RenderGraph } from './RenderGraph';
 import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
 import { DeferredGBuffer } from './DeferredGBuffer';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { DeferredLightingPass } from './DeferredLightingPass';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -72,7 +73,10 @@ export class EngineRenderer {
   private readonly ssrPass: SSRPass;
   private readonly gtaoPass: GTAOPass;
   private readonly deferredGBuffer: DeferredGBuffer;
+  private readonly deferredLightingPass: DeferredLightingPass;
   private readonly environmentIrradiance: EnvironmentIrradiance;
+  private ssrEnabled = true;
+  private deferredLightingEnabled = false;
   private readonly renderGraph: RenderGraph;
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
@@ -149,6 +153,8 @@ export class EngineRenderer {
       .finally(() => roomEnvironment.dispose());
 
     this.deferredGBuffer = new DeferredGBuffer(this.capabilities, 1, 1);
+    this.deferredLightingPass = new DeferredLightingPass(this.deferredGBuffer, this.world, this.camera);
+    this.deferredLightingPass.enabled = false;
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.world, this.camera);
     this.ssrPass = new SSRPass({
@@ -170,6 +176,7 @@ export class EngineRenderer {
     this.renderPass.enabled = false;
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.ssrPass);
+    this.composer.addPass(this.deferredLightingPass);
     this.composer.addPass(this.gtaoPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
     this.bloomPass.threshold = 0.88;
@@ -189,10 +196,11 @@ export class EngineRenderer {
       reads: ['scene', 'camera', 'renderer', 'shadow-state'],
       writes: ['gbuffer-state'],
       after: ['cascaded-shadows'],
-      enabled: false,
       execute: context => {
-        if (this.deferredGBuffer.capture(this.renderer, this.world, this.camera)) {
+        if (this.deferredLightingEnabled && this.deferredGBuffer.capture(this.renderer, this.world, this.camera)) {
           context.resources.set('gbuffer', this.deferredGBuffer);
+        } else {
+          context.resources.delete('gbuffer');
         }
       },
     });
@@ -209,7 +217,7 @@ export class EngineRenderer {
     });
     this.renderGraph.addPass({
       id: 'post-processing',
-      reads: ['scene', 'camera', 'shadow-state', 'reflection-state'],
+      reads: ['scene', 'camera', 'shadow-state', 'reflection-state', 'gbuffer-state'],
       writes: ['backbuffer'],
       after: ['reflection-probes'],
       execute: () => this.composer.render(),
@@ -277,8 +285,8 @@ export class EngineRenderer {
   }
 
   setSSREnabled(enabled: boolean): void {
-    this.ssrPass.enabled = enabled;
-    this.renderPass.enabled = !enabled;
+    this.ssrEnabled = enabled;
+    this.updateRenderPath();
   }
 
   setGTAOEnabled(enabled: boolean): void {
@@ -291,8 +299,27 @@ export class EngineRenderer {
 
   setDeferredGBufferEnabled(enabled: boolean): boolean {
     if (enabled && !this.deferredGBuffer.supported) return false;
-    this.renderGraph.setPassEnabled('deferred-gbuffer', enabled);
+    this.deferredLightingEnabled = enabled;
+    this.deferredLightingPass.enabled = enabled;
+    this.updateRenderPath();
     return true;
+  }
+
+  private updateRenderPath(): void {
+    this.ssrPass.enabled = !this.deferredLightingEnabled && this.ssrEnabled;
+    this.renderPass.enabled = !this.deferredLightingEnabled && !this.ssrEnabled;
+    this.deferredLightingPass.enabled = this.deferredLightingEnabled;
+  }
+
+  async captureDynamicGI(): Promise<boolean> {
+    const helper = this.transformControls.getHelper();
+    const wasVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.updateFromScene(this.world);
+    } finally {
+      helper.visible = wasVisible;
+    }
   }
 
   get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
@@ -500,6 +527,7 @@ export class EngineRenderer {
     this.controls.dispose();
     this.composer.dispose();
     this.environmentTarget?.dispose();
+    this.deferredLightingPass.dispose();
     this.deferredGBuffer.dispose();
     this.environmentIrradiance.dispose();
     this.cascadedShadows.dispose();
