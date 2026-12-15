@@ -18,6 +18,7 @@ export interface CascadedShadowOptions {
 export class CascadedShadowSystem {
   readonly csm: CSM;
   private readonly registeredMaterials = new WeakSet<THREE.Material>();
+  private readonly splitFar: number;
   private readonly originalCallbacks = new Map<THREE.Material, THREE.Material['onBeforeCompile']>();
   private disposed = false;
 
@@ -26,6 +27,9 @@ export class CascadedShadowSystem {
     if (!Number.isInteger(cascades) || cascades < 2 || cascades > 4) {
       throw new RangeError('Cascade count must be an integer from 2 to 4.');
     }
+
+    const cameraFar = (camera as THREE.PerspectiveCamera).far;
+    this.splitFar = Number.isFinite(cameraFar) ? Math.min(cameraFar, options.maxDistance ?? 180) : (options.maxDistance ?? 180);
 
     this.csm = new CSM({
       camera,
@@ -55,7 +59,7 @@ export class CascadedShadowSystem {
   }
 
   get splitDistances(): readonly number[] {
-    return this.csm.breaks.map(value => value * Math.min(this.csm.camera.far, this.csm.maxFar));
+    return this.csm.breaks.map(value => value * this.splitFar);
   }
 
   registerObject(root: THREE.Object3D): void {
