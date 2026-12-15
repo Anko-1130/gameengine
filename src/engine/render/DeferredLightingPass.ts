@@ -18,6 +18,19 @@ uniform vec4 uLightColorIntensity[8];
 uniform vec4 uLightDirectionCone[8];
 uniform vec2 uLightDistanceDecay[8];
 uniform float uLightPenumbra[8];
+uniform float uLightUsesCSM[8];
+uniform int uCSMCascadeCount;
+uniform sampler2DShadow uCSMShadowMap0;
+uniform sampler2DShadow uCSMShadowMap1;
+uniform sampler2DShadow uCSMShadowMap2;
+uniform sampler2DShadow uCSMShadowMap3;
+uniform mat4 uCSMShadowMatrices[4];
+uniform vec2 uCSMCascadeRanges[4];
+uniform vec2 uCSMShadowMapSizes[4];
+uniform vec4 uCSMShadowParams[4];
+uniform vec4 uIrradianceProbePositionRadius[4];
+uniform vec3 uLocalIrradianceSH[36];
+uniform int uLocalIrradianceProbeCount;
 uniform vec3 uAmbientColor;
 uniform vec3 uHemisphereSky;
 uniform vec3 uHemisphereGround;
@@ -69,6 +82,86 @@ vec3 evaluateIrradianceSH(vec3 n) {
   return max(result, vec3(0.0)) * uSHIntensity;
 }
 
+vec3 evaluateLocalIrradianceSH(vec3 n, int offset) {
+  float x = n.x;
+  float y = n.y;
+  float z = n.z;
+  vec3 result = uLocalIrradianceSH[offset] * 0.886227;
+  result += uLocalIrradianceSH[offset + 1] * (2.0 * 0.511664 * y);
+  result += uLocalIrradianceSH[offset + 2] * (2.0 * 0.511664 * z);
+  result += uLocalIrradianceSH[offset + 3] * (2.0 * 0.511664 * x);
+  result += uLocalIrradianceSH[offset + 4] * (2.0 * 0.429043 * x * y);
+  result += uLocalIrradianceSH[offset + 5] * (2.0 * 0.429043 * y * z);
+  result += uLocalIrradianceSH[offset + 6] * (0.743125 * z * z - 0.247708);
+  result += uLocalIrradianceSH[offset + 7] * (2.0 * 0.429043 * x * z);
+  result += uLocalIrradianceSH[offset + 8] * (0.429043 * (x * x - y * y));
+  return max(result, vec3(0.0)) * uSHIntensity;
+}
+
+float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal) {
+  vec3 biasedPosition = worldPosition + worldNormal * uCSMShadowParams[cascadeIndex].y;
+  vec4 shadowPosition = uCSMShadowMatrices[cascadeIndex] * vec4(biasedPosition, 1.0);
+  if (shadowPosition.w <= 0.0) return 1.0;
+  vec3 coordinate = shadowPosition.xyz / shadowPosition.w;
+  if (coordinate.x < 0.0 || coordinate.x > 1.0 ||
+      coordinate.y < 0.0 || coordinate.y > 1.0 ||
+      coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
+
+  vec2 texel = 1.0 / max(uCSMShadowMapSizes[cascadeIndex], vec2(1.0));
+  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5);
+  vec3 compareCoordinate = vec3(coordinate.xy, coordinate.z + uCSMShadowParams[cascadeIndex].x);
+  float visibility = 1.0;
+  if (cascadeIndex == 0) {
+    visibility = (
+      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
+      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
+    ) * 0.25;
+  } else if (cascadeIndex == 1) {
+    visibility = (
+      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
+      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
+    ) * 0.25;
+  } else if (cascadeIndex == 2) {
+    visibility = (
+      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
+      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
+    ) * 0.25;
+  } else {
+    visibility = (
+      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
+      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
+      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
+    ) * 0.25;
+  }
+  return mix(1.0, visibility, uCSMShadowParams[cascadeIndex].w);
+}
+
+float sampleCSMShadow(vec3 worldPosition, vec3 worldNormal, float viewDepth) {
+  for (int cascadeIndex = 0; cascadeIndex < 4; cascadeIndex++) {
+    if (cascadeIndex >= uCSMCascadeCount) break;
+    vec2 range = uCSMCascadeRanges[cascadeIndex];
+    if (viewDepth >= range.x && viewDepth <= range.y) {
+      float visibility = sampleCSMShadowMap(cascadeIndex, worldPosition, worldNormal);
+      float fadeWidth = max((range.y - range.x) * 0.1, 0.001);
+      if (cascadeIndex < uCSMCascadeCount - 1 && viewDepth > range.y - fadeWidth) {
+        float nextVisibility = sampleCSMShadowMap(cascadeIndex + 1, worldPosition, worldNormal);
+        visibility = mix(visibility, nextVisibility, smoothstep(range.y - fadeWidth, range.y, viewDepth));
+      } else if (cascadeIndex == uCSMCascadeCount - 1 && viewDepth > range.y - fadeWidth) {
+        visibility = mix(visibility, 1.0, smoothstep(range.y - fadeWidth, range.y, viewDepth));
+      }
+      return visibility;
+    }
+  }
+  return 1.0;
+}
+
 void main() {
   vec4 forwardColor = texture2D(tForwardColor, vUv);
   float depth = texture2D(tDepth, vUv).x;
@@ -87,6 +180,7 @@ void main() {
   vec3 n = normalize(normalRoughness.xyz * 2.0 - 1.0);
   vec3 v = normalize(-viewPosition);
   vec3 worldNormal = normalize(mat3(uInverseView) * n);
+  vec3 worldPosition = (uInverseView * vec4(viewPosition, 1.0)).xyz;
 
   vec4 albedoMetalness = texture2D(tAlbedoMetalness, vUv);
   vec3 albedo = max(albedoMetalness.rgb, vec3(0.0));
@@ -100,7 +194,24 @@ void main() {
 
   vec3 irradiance = uAmbientColor;
   irradiance += mix(uHemisphereGround, uHemisphereSky, worldNormal.y * 0.5 + 0.5) * uHemisphereIntensity;
-  irradiance += evaluateIrradianceSH(worldNormal);
+
+  vec3 globalIrradiance = evaluateIrradianceSH(worldNormal);
+  vec3 localIrradiance = vec3(0.0);
+  float localProbeWeight = 0.0;
+  for (int probeIndex = 0; probeIndex < 4; probeIndex++) {
+    if (probeIndex >= uLocalIrradianceProbeCount) break;
+    vec4 probe = uIrradianceProbePositionRadius[probeIndex];
+    float distanceRatio = distance(worldPosition, probe.xyz) / max(probe.w, 0.001);
+    float weight = 1.0 - smoothstep(0.65, 1.0, distanceRatio);
+    weight *= weight;
+    localIrradiance += evaluateLocalIrradianceSH(worldNormal, probeIndex * 9) * weight;
+    localProbeWeight += weight;
+  }
+  if (localProbeWeight > 0.0001) {
+    localIrradiance /= localProbeWeight;
+    globalIrradiance = mix(globalIrradiance, localIrradiance, clamp(localProbeWeight, 0.0, 1.0));
+  }
+  irradiance += globalIrradiance;
   vec3 fAmbient = fresnelSchlick(nDotV, f0);
   vec3 diffuseAmbient = (1.0 - fAmbient) * (1.0 - metalness) * albedo / PI;
   color += diffuseAmbient * irradiance;
@@ -134,6 +245,9 @@ void main() {
     }
 
     vec3 radiance = colorIntensity.rgb * colorIntensity.a * attenuation;
+    if (uLightUsesCSM[i] > 0.5) {
+      radiance *= sampleCSMShadow(worldPosition, worldNormal, -viewPosition.z);
+    }
     float nDotL = max(dot(n, lightDirection), 0.0);
     if (nDotL <= 0.0) continue;
 
@@ -164,6 +278,8 @@ export class DeferredLightingPass extends Pass {
   private disposed = false;
   private currentLightCount = 0;
   private currentProbeCount = 0;
+  private currentLocalProbeCount = 0;
+  private currentShadowCascadeCount = 0;
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
@@ -186,6 +302,19 @@ export class DeferredLightingPass extends Pass {
         uLightDirectionCone: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector4()) },
         uLightDistanceDecay: { value: Array.from({ length: MAX_DEFERRED_LIGHTS }, () => new THREE.Vector2()) },
         uLightPenumbra: { value: new Array<number>(MAX_DEFERRED_LIGHTS).fill(0) },
+        uLightUsesCSM: { value: new Array<number>(MAX_DEFERRED_LIGHTS).fill(0) },
+        uCSMCascadeCount: { value: 0 },
+        uCSMShadowMap0: { value: null },
+        uCSMShadowMap1: { value: null },
+        uCSMShadowMap2: { value: null },
+        uCSMShadowMap3: { value: null },
+        uCSMShadowMatrices: { value: Array.from({ length: 4 }, () => new THREE.Matrix4()) },
+        uCSMCascadeRanges: { value: Array.from({ length: 4 }, () => new THREE.Vector2()) },
+        uCSMShadowMapSizes: { value: Array.from({ length: 4 }, () => new THREE.Vector2(1, 1)) },
+        uCSMShadowParams: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uIrradianceProbePositionRadius: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uLocalIrradianceSH: { value: Array.from({ length: 36 }, () => new THREE.Vector3()) },
+        uLocalIrradianceProbeCount: { value: 0 },
         uAmbientColor: { value: new THREE.Vector3() },
         uHemisphereSky: { value: new THREE.Vector3() },
         uHemisphereGround: { value: new THREE.Vector3() },
@@ -210,6 +339,14 @@ export class DeferredLightingPass extends Pass {
     return this.currentProbeCount;
   }
 
+  get localProbeCount(): number {
+    return this.currentLocalProbeCount;
+  }
+
+  get shadowCascadeCount(): number {
+    return this.currentShadowCascadeCount;
+  }
+
   updateLightingState(): void {
     if (this.disposed) return;
 
@@ -221,6 +358,26 @@ export class DeferredLightingPass extends Pass {
     const directions = this.material.uniforms.uLightDirectionCone.value as THREE.Vector4[];
     const distanceDecay = this.material.uniforms.uLightDistanceDecay.value as THREE.Vector2[];
     const penumbras = this.material.uniforms.uLightPenumbra.value as number[];
+    const lightUsesCSM = this.material.uniforms.uLightUsesCSM.value as number[];
+    const csmMatrices = this.material.uniforms.uCSMShadowMatrices.value as THREE.Matrix4[];
+    const csmRanges = this.material.uniforms.uCSMCascadeRanges.value as THREE.Vector2[];
+    const csmMapSizes = this.material.uniforms.uCSMShadowMapSizes.value as THREE.Vector2[];
+    const csmParams = this.material.uniforms.uCSMShadowParams.value as THREE.Vector4[];
+    const csmMapUniforms = [
+      this.material.uniforms.uCSMShadowMap0,
+      this.material.uniforms.uCSMShadowMap1,
+      this.material.uniforms.uCSMShadowMap2,
+      this.material.uniforms.uCSMShadowMap3,
+    ];
+    const csmAvailable = [false, false, false, false];
+    for (let i = 0; i < MAX_DEFERRED_LIGHTS; i++) lightUsesCSM[i] = 0;
+    for (let i = 0; i < 4; i++) {
+      csmMapUniforms[i].value = null;
+      csmMatrices[i].identity();
+      csmRanges[i].set(0, 0);
+      csmMapSizes[i].set(1, 1);
+      csmParams[i].set(0, 0, 1, 0);
+    }
 
     for (let i = 0; i < MAX_DEFERRED_LIGHTS; i++) {
       positions[i].set(0, 0, 0, 0);
@@ -238,12 +395,14 @@ export class DeferredLightingPass extends Pass {
     let shIntensity = 0;
     let probeCount = 0;
     let lightCount = 0;
+    const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
 
     const worldPosition = new THREE.Vector3();
     const worldDirection = new THREE.Vector3();
     const viewPosition = new THREE.Vector3();
     const viewDirection = new THREE.Vector3();
     const targetPosition = new THREE.Vector3();
+    const cameraWorldPosition = this.camera.getWorldPosition(new THREE.Vector3());
 
     this.scene.traverseVisible(object => {
       const light = object as THREE.Light & {
@@ -280,10 +439,43 @@ export class DeferredLightingPass extends Pass {
 
       if ((light as THREE.LightProbe).isLightProbe) {
         const probe = light as THREE.LightProbe;
-        for (let i = 0; i < 9; i++) sh[i].addScaledVector(probe.sh.coefficients[i], probe.intensity);
+        const radius = Number(probe.userData.aetherProbeRadius);
+        if (Number.isFinite(radius) && radius > 0 && probe.userData.aetherGlobalIrradiance !== true) {
+          const position = probe.getWorldPosition(new THREE.Vector3());
+          localProbes.push({
+            probe,
+            position,
+            radius,
+            distanceSquared: position.distanceToSquared(cameraWorldPosition),
+          });
+        } else {
+          for (let i = 0; i < 9; i++) sh[i].addScaledVector(probe.sh.coefficients[i], probe.intensity);
+        }
         shIntensity = 1;
         probeCount++;
         return;
+      }
+
+      if (light.userData.aetherCSMCascade) {
+        const cascadeIndex = Number(light.userData.aetherCascadeIndex);
+        if (Number.isInteger(cascadeIndex) && cascadeIndex >= 0 && cascadeIndex < 4) {
+          const directional = light as THREE.DirectionalLight;
+          const shadow = directional.shadow;
+          const depthTexture = shadow.map?.depthTexture;
+          if (depthTexture && depthTexture.compareFunction !== null) {
+            const near = Number(light.userData.aetherCascadeNear);
+            const far = Number(light.userData.aetherCascadeFar);
+            csmMapUniforms[cascadeIndex].value = depthTexture;
+            csmMatrices[cascadeIndex].copy(shadow.matrix);
+            csmRanges[cascadeIndex].set(
+              Number.isFinite(near) ? near : 0,
+              Number.isFinite(far) ? far : 180,
+            );
+            csmMapSizes[cascadeIndex].copy(shadow.mapSize);
+            csmParams[cascadeIndex].set(shadow.bias, shadow.normalBias, shadow.radius, shadow.intensity);
+            csmAvailable[cascadeIndex] = true;
+          }
+        }
       }
 
       if (lightCount >= MAX_DEFERRED_LIGHTS) return;
@@ -325,6 +517,9 @@ export class DeferredLightingPass extends Pass {
       }
 
       colors[lightCount].set(light.color.r, light.color.g, light.color.b, light.intensity);
+      if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex === 0) {
+        lightUsesCSM[lightCount] = 1;
+      }
       lightCount++;
     });
 
@@ -341,8 +536,34 @@ export class DeferredLightingPass extends Pass {
     for (let i = 0; i < 9; i++) coefficients[i].copy(sh[i]);
     this.material.uniforms.uSHIntensity.value = shIntensity;
 
+    localProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    const localProbePositions = this.material.uniforms.uIrradianceProbePositionRadius.value as THREE.Vector4[];
+    const localProbeSH = this.material.uniforms.uLocalIrradianceSH.value as THREE.Vector3[];
+    const localProbeCount = Math.min(4, localProbes.length);
+    for (let probeIndex = 0; probeIndex < 4; probeIndex++) {
+      localProbePositions[probeIndex].set(0, 0, 0, 0);
+      for (let coefficientIndex = 0; coefficientIndex < 9; coefficientIndex++) {
+        localProbeSH[probeIndex * 9 + coefficientIndex].set(0, 0, 0);
+      }
+    }
+    for (let probeIndex = 0; probeIndex < localProbeCount; probeIndex++) {
+      const entry = localProbes[probeIndex];
+      localProbePositions[probeIndex].set(entry.position.x, entry.position.y, entry.position.z, entry.radius);
+      for (let coefficientIndex = 0; coefficientIndex < 9; coefficientIndex++) {
+        localProbeSH[probeIndex * 9 + coefficientIndex]
+          .copy(entry.probe.sh.coefficients[coefficientIndex])
+          .multiplyScalar(entry.probe.intensity);
+      }
+    }
+    this.material.uniforms.uLocalIrradianceProbeCount.value = localProbeCount;
+    let shadowCascadeCount = 0;
+    while (shadowCascadeCount < 4 && csmAvailable[shadowCascadeCount]) shadowCascadeCount++;
+    this.material.uniforms.uCSMCascadeCount.value = shadowCascadeCount;
+
     this.currentLightCount = lightCount;
     this.currentProbeCount = probeCount;
+    this.currentLocalProbeCount = localProbeCount;
+    this.currentShadowCascadeCount = shadowCascadeCount;
   }
 
   render(

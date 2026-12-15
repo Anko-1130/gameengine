@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { InstancedMeshComponent } from './RenderComponents';
 
+export interface VegetationWindOptions {
+  amplitude?: number;
+  frequency?: number;
+  speed?: number;
+  gustStrength?: number;
+}
+
 export interface VegetationScatterOptions {
   count: number;
   areaX: number;
@@ -8,11 +15,16 @@ export interface VegetationScatterOptions {
   seed?: number;
   minScale?: number;
   maxScale?: number;
+  minScaleY?: number;
+  maxScaleY?: number;
   heightAt: (x: number, z: number) => number;
   normalAt?: (x: number, z: number) => THREE.Vector3;
+  densityAt?: (x: number, z: number) => number;
   minUpDot?: number;
   alignToNormal?: boolean;
   colorJitter?: number;
+  hueJitter?: number;
+  wind?: VegetationWindOptions;
 }
 
 /** Deterministic, seeded vegetation placement using one GPU instanced batch. */
@@ -33,8 +45,12 @@ export class VegetationScatter {
     const minScale = options.minScale ?? 0.8;
     const maxScale = options.maxScale ?? 1.25;
     const minUpDot = options.minUpDot ?? 0.75;
+    const minScaleY = options.minScaleY ?? minScale;
+    const maxScaleY = options.maxScaleY ?? maxScale;
     const colorJitter = options.colorJitter ?? 0.06;
-    if (!Number.isFinite(minScale) || !Number.isFinite(maxScale) || minScale <= 0 || maxScale < minScale) {
+    const hueJitter = options.hueJitter ?? 0;
+    if (!Number.isFinite(minScale) || !Number.isFinite(maxScale) || minScale <= 0 || maxScale < minScale ||
+        !Number.isFinite(minScaleY) || !Number.isFinite(maxScaleY) || minScaleY <= 0 || maxScaleY < minScaleY) {
       throw new RangeError('Vegetation scale range is invalid.');
     }
     if (!Number.isFinite(minUpDot) || minUpDot < -1 || minUpDot > 1) {
@@ -42,6 +58,20 @@ export class VegetationScatter {
     }
     if (!Number.isFinite(colorJitter) || colorJitter < 0 || colorJitter > 1) {
       throw new RangeError('colorJitter must be in [0, 1].');
+    }
+    if (!Number.isFinite(hueJitter) || hueJitter < 0 || hueJitter > 0.5) {
+      throw new RangeError('hueJitter must be in [0, 0.5].');
+    }
+    const wind = options.wind;
+    const windAmplitude = wind?.amplitude ?? 0.12;
+    const windFrequency = wind?.frequency ?? 0.08;
+    const windSpeed = wind?.speed ?? 1;
+    const windGust = wind?.gustStrength ?? 0.2;
+    if (wind && (!Number.isFinite(windAmplitude) || windAmplitude < 0 || windAmplitude > 2 ||
+        !Number.isFinite(windFrequency) || windFrequency < 0 || windFrequency > 10 ||
+        !Number.isFinite(windSpeed) || windSpeed < 0 || windSpeed > 20 ||
+        !Number.isFinite(windGust) || windGust < 0 || windGust > 1)) {
+      throw new RangeError('Vegetation wind settings are outside supported ranges.');
     }
 
     let state = (options.seed ?? 0x6d2b79f5) >>> 0;
@@ -53,7 +83,68 @@ export class VegetationScatter {
       return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
     };
 
-    const batch = new InstancedMeshComponent(geometry, material, Math.max(1, count), 0);
+    let activeMaterial = material;
+    let windTimeUniform: { value: number } | undefined;
+    if (wind) {
+      const windMaterial = material.clone();
+      const originalOnBeforeCompile = windMaterial.onBeforeCompile;
+      const originalProgramCacheKey = windMaterial.customProgramCacheKey;
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      const bounds = geometry.boundingBox;
+      const baseY = bounds?.min.y ?? 0;
+      const topY = Math.max(baseY + 0.001, bounds?.max.y ?? 1);
+
+      windMaterial.onBeforeCompile = (shader, activeRenderer) => {
+        originalOnBeforeCompile.call(windMaterial, shader, activeRenderer);
+        shader.uniforms.aetherWindTime = { value: 0 };
+        shader.uniforms.aetherWindAmplitude = { value: windAmplitude };
+        shader.uniforms.aetherWindFrequency = { value: windFrequency };
+        shader.uniforms.aetherWindSpeed = { value: windSpeed };
+        shader.uniforms.aetherWindGust = { value: windGust };
+        shader.uniforms.aetherWindBaseY = { value: baseY };
+        shader.uniforms.aetherWindTopY = { value: topY };
+        windTimeUniform = shader.uniforms.aetherWindTime as { value: number };
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <common>',
+          `#include <common>
+uniform float aetherWindTime;
+uniform float aetherWindAmplitude;
+uniform float aetherWindFrequency;
+uniform float aetherWindSpeed;
+uniform float aetherWindGust;
+uniform float aetherWindBaseY;
+uniform float aetherWindTopY;`,
+        );
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float aetherWindHeight = smoothstep(aetherWindBaseY, aetherWindTopY, position.y);
+vec3 aetherWindOrigin = modelMatrix[3].xyz;
+#ifdef USE_INSTANCING
+  aetherWindOrigin = instanceMatrix[3].xyz;
+#endif
+float aetherWindPhase = aetherWindTime * aetherWindSpeed +
+  dot(aetherWindOrigin.xz, vec2(aetherWindFrequency, aetherWindFrequency * 0.73));
+float aetherWindWave = sin(aetherWindPhase + position.y * 0.45) * aetherWindAmplitude;
+float aetherWindGustWave = sin(aetherWindTime * aetherWindSpeed * 0.31 +
+  dot(aetherWindOrigin.xz, vec2(0.031, -0.047))) * aetherWindAmplitude * aetherWindGust;
+transformed.x += (aetherWindWave + aetherWindGustWave) * aetherWindHeight;
+transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeight;`,
+        );
+      };
+      windMaterial.customProgramCacheKey = () =>
+        originalProgramCacheKey.call(windMaterial) + '|aether-vegetation-wind-v1';
+      activeMaterial = windMaterial;
+    }
+
+    const batch = new InstancedMeshComponent(geometry, activeMaterial, Math.max(1, count), 0);
+    if (wind) {
+      batch.mesh.onBeforeRender = () => {
+        if (!windTimeUniform) return;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        windTimeUniform.value = now * 0.001;
+      };
+    }
     const position = new THREE.Vector3();
     const rotation = new THREE.Quaternion();
     const scale = new THREE.Vector3();
@@ -68,6 +159,14 @@ export class VegetationScatter {
       const y = options.heightAt(x, z);
       if (!Number.isFinite(y)) throw new RangeError('Vegetation heightAt returned a non-finite value.');
 
+      if (options.densityAt) {
+        const density = options.densityAt(x, z);
+        if (!Number.isFinite(density) || density < 0 || density > 1) {
+          throw new RangeError('Vegetation densityAt must return a value in [0, 1].');
+        }
+        if (random() > density) continue;
+      }
+
       const normal = options.normalAt?.(x, z).clone().normalize() ?? up;
       if (!Number.isFinite(normal.x + normal.y + normal.z)) throw new RangeError('Vegetation normalAt returned an invalid normal.');
       if (normal.y < minUpDot) continue;
@@ -80,13 +179,21 @@ export class VegetationScatter {
         rotation.premultiply(align);
       }
       const uniformScale = THREE.MathUtils.lerp(minScale, maxScale, random());
-      scale.setScalar(uniformScale);
+      const verticalScale = THREE.MathUtils.lerp(minScaleY, maxScaleY, random());
+      scale.set(uniformScale, verticalScale, uniformScale);
       matrix.compose(position, rotation, scale);
       batch.setMatrixAt(accepted, matrix);
 
-      if (colorJitter > 0) {
-        const tint = 1 - colorJitter + random() * colorJitter * 2;
-        batch.setColorAt(accepted, new THREE.Color(tint, tint, tint));
+      if (colorJitter > 0 || hueJitter > 0) {
+        if (hueJitter > 0) {
+          const hue = (0.30 + (random() * 2 - 1) * hueJitter + 1) % 1;
+          const saturation = 0.72 + random() * 0.2;
+          const lightness = 0.42 + random() * 0.18;
+          batch.setColorAt(accepted, new THREE.Color().setHSL(hue, saturation, lightness));
+        } else {
+          const tint = 1 - colorJitter + random() * colorJitter * 2;
+          batch.setColorAt(accepted, new THREE.Color(tint, tint, tint));
+        }
       }
       accepted++;
     }

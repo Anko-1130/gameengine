@@ -76,6 +76,7 @@ export class EnvironmentIrradiance {
       if (this.disposed || generation !== this.generation) return false;
 
       nextProbe.intensity = this.enabled ? this.intensity : 0;
+      nextProbe.userData.aetherGlobalIrradiance = true;
       if (this.probe) this.world.remove(this.probe);
       this.probe = nextProbe;
       this.world.add(nextProbe);

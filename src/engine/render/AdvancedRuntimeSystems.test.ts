@@ -54,6 +54,38 @@ describe('VegetationScatter', () => {
     }
   });
 
+  it('supports deterministic density masks and rejects invalid density values', () => {
+    const geometry = new THREE.ConeGeometry(0.2, 1, 5);
+    const material = new THREE.MeshStandardMaterial();
+    const empty = VegetationScatter.create(geometry, material, {
+      count: 20, areaX: 10, areaZ: 10, heightAt: () => 0, densityAt: () => 0,
+    });
+    expect(empty.mesh.count).toBe(0);
+    expect(() => VegetationScatter.create(geometry, material, {
+      count: 2, areaX: 2, areaZ: 2, heightAt: () => 0, densityAt: () => 1.5,
+    })).toThrow(RangeError);
+  });
+
+  it('creates an isolated wind material and injects vertex deformation', () => {
+    const geometry = new THREE.ConeGeometry(0.2, 1, 5);
+    const sourceMaterial = new THREE.MeshStandardMaterial();
+    const batch = VegetationScatter.create(geometry, sourceMaterial, {
+      count: 8, areaX: 4, areaZ: 4, heightAt: () => 0,
+      wind: { amplitude: 0.2, frequency: 0.1, speed: 1.2 },
+    });
+    const windMaterial = batch.mesh.material as THREE.Material;
+    expect(windMaterial).not.toBe(sourceMaterial);
+    const shader = {
+      uniforms: {},
+      vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+      fragmentShader: '',
+    } as unknown as Parameters<THREE.Material['onBeforeCompile']>[0];
+    windMaterial.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    expect(shader.vertexShader).toContain('aetherWindTime');
+    expect(shader.vertexShader).toContain('transformed.x +=');
+    expect(shader.uniforms).toHaveProperty('aetherWindAmplitude');
+  });
+
   it('filters steep surfaces and reports accepted count', () => {
     const batch = VegetationScatter.create(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(), {
       count: 10, areaX: 10, areaZ: 10, heightAt: () => 0,
