@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, Box, ChevronDown, CircleHelp, Code2, Download, FolderOpen, Gauge, Grid2X2, Layers3, Maximize2, Monitor, Play, Plus, Settings2, Smartphone, Sun, Upload, WandSparkles } from 'lucide-react';
+import { Activity, Box, ChevronDown, CircleHelp, Code2, Download, FolderOpen, Grid2X2, Layers3, Maximize2, Monitor, Play, Plus, Settings2, Sun, Upload, WandSparkles } from 'lucide-react';
 import * as THREE from 'three';
 import { Engine } from '../engine/core/Engine';
-import { Scene } from '../engine/core/Scene';
 import { Transform } from '../engine/components/Transform';
 import { EngineRenderer, MeshComponent } from '../engine/render/Renderer';
 import { SceneSerializer } from '../engine/serialization/SceneSerializer';
