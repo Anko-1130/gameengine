@@ -53,10 +53,7 @@ export class EnvironmentIrradiance {
     });
     target.texture.colorSpace = THREE.NoColorSpace;
     const camera = new THREE.CubeCamera(0.1, 100, target);
-    const previousProbe = this.probe;
-    const temporarilyRemoveProbe = previousProbe !== null && source === this.world;
-    if (temporarilyRemoveProbe && previousProbe) this.world.remove(previousProbe);
-
+    const hiddenProbes = this.hideLightProbes(source);
     const previousToneMapping = this.renderer.toneMapping;
     const previousOutputColorSpace = this.renderer.outputColorSpace;
 
@@ -66,12 +63,7 @@ export class EnvironmentIrradiance {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
       camera.update(this.renderer, source);
-      // The capture is complete now; restore the previous probe while the
-      // asynchronous cubemap readback is in flight.
-      if (temporarilyRemoveProbe && previousProbe && this.probe === previousProbe) {
-        this.world.add(previousProbe);
-      }
-
+      this.restoreLightProbes(hiddenProbes);
       const nextProbe = await LightProbeGenerator.fromCubeRenderTarget(this.renderer, target);
       if (this.disposed || generation !== this.generation) return false;
 
@@ -84,14 +76,74 @@ export class EnvironmentIrradiance {
     } finally {
       this.renderer.toneMapping = previousToneMapping;
       this.renderer.outputColorSpace = previousOutputColorSpace;
-      if (
-        temporarilyRemoveProbe && previousProbe && this.probe === previousProbe &&
-        !this.disposed && previousProbe.parent !== this.world
-      ) {
-        this.world.add(previousProbe);
-      }
+      this.restoreLightProbes(hiddenProbes);
       target.dispose();
     }
+  }
+
+  async captureLocalProbe(
+    position: THREE.Vector3,
+    radius: number,
+    resolution = this.resolution,
+    source: THREE.Scene = this.world,
+  ): Promise<THREE.LightProbe | null> {
+    if (this.disposed) return null;
+    if (!Number.isFinite(radius) || radius <= 0) {
+      throw new RangeError('Local irradiance probe radius must be positive.');
+    }
+    if (!Number.isInteger(resolution) || resolution < 16 || resolution > 1024) {
+      throw new RangeError('Local irradiance probe resolution must be an integer from 16 to 1024.');
+    }
+
+    const target = new THREE.WebGLCubeRenderTarget(resolution, {
+      format: THREE.RGBAFormat,
+      type: this.supportsFloatColorBuffer ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: false,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    target.texture.colorSpace = THREE.NoColorSpace;
+    const camera = new THREE.CubeCamera(0.1, 100, target);
+    camera.position.copy(position);
+    const hiddenProbes = this.hideLightProbes(source);
+    const previousToneMapping = this.renderer.toneMapping;
+    const previousOutputColorSpace = this.renderer.outputColorSpace;
+    try {
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+      camera.update(this.renderer, source);
+      this.restoreLightProbes(hiddenProbes);
+      const localProbe = await LightProbeGenerator.fromCubeRenderTarget(this.renderer, target);
+      if (this.disposed) return null;
+      localProbe.position.copy(position);
+      localProbe.intensity = 1;
+      localProbe.userData.aetherProbeRadius = radius;
+      localProbe.userData.aetherGlobalIrradiance = false;
+      this.world.add(localProbe);
+      return localProbe;
+    } finally {
+      this.restoreLightProbes(hiddenProbes);
+      this.renderer.toneMapping = previousToneMapping;
+      this.renderer.outputColorSpace = previousOutputColorSpace;
+      target.dispose();
+    }
+  }
+
+  private hideLightProbes(source: THREE.Scene): Array<{ probe: THREE.LightProbe; visible: boolean }> {
+    const hidden: Array<{ probe: THREE.LightProbe; visible: boolean }> = [];
+    source.traverse(object => {
+      const probe = object as THREE.LightProbe;
+      if (!probe.isLightProbe) return;
+      hidden.push({ probe, visible: probe.visible });
+      probe.visible = false;
+    });
+    return hidden;
+  }
+
+  private restoreLightProbes(hidden: Array<{ probe: THREE.LightProbe; visible: boolean }>): void {
+    for (const entry of hidden) entry.probe.visible = entry.visible;
   }
 
   dispose(): void {

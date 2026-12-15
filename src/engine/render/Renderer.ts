@@ -331,6 +331,21 @@ export class EngineRenderer {
     }
   }
 
+  async captureLocalGI(
+    position: THREE.Vector3,
+    radius: number,
+    resolution = 32,
+  ): Promise<THREE.LightProbe | null> {
+    const helper = this.transformControls.getHelper();
+    const wasVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.captureLocalProbe(position, radius, resolution, this.world);
+    } finally {
+      helper.visible = wasVisible;
+    }
+  }
+
   get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
     return {
       supported: this.deferredGBuffer.supported,

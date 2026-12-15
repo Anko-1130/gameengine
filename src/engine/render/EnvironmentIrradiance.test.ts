@@ -10,5 +10,13 @@ describe('EnvironmentIrradiance', () => {
     irradiance.dispose();
     expect(irradiance.isDisposed).toBe(true);
     expect(await irradiance.updateFromScene(new THREE.Scene())).toBe(false);
+    await expect(irradiance.captureLocalProbe(new THREE.Vector3(), 10)).resolves.toBeNull();
+  });
+
+  it('rejects invalid local probe influence settings', async () => {
+    const irradiance = new EnvironmentIrradiance({} as THREE.WebGLRenderer, new THREE.Scene(), false);
+    await expect(irradiance.captureLocalProbe(new THREE.Vector3(), 0)).rejects.toThrow(RangeError);
+    await expect(irradiance.captureLocalProbe(new THREE.Vector3(), 10, 8)).rejects.toThrow(RangeError);
+    irradiance.dispose();
   });
 });

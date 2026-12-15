@@ -31,6 +31,9 @@ export class InstancedMeshComponent {
   private readonly scratchMatrix = new THREE.Matrix4();
   private matrixDirty = false;
   private colorDirty = false;
+  private disposed = false;
+  private readonly ownedGeometries = new Set<THREE.BufferGeometry>();
+  private readonly ownedMaterials = new Set<THREE.Material>();
 
   constructor(
     geometry: THREE.BufferGeometry,
@@ -53,6 +56,25 @@ export class InstancedMeshComponent {
   createObject(): THREE.InstancedMesh {
     this.commit();
     return this.mesh;
+  }
+
+  ownGeometry(geometry: THREE.BufferGeometry): this {
+    this.ownedGeometries.add(geometry);
+    return this;
+  }
+
+  ownMaterial(material: THREE.Material): this {
+    this.ownedMaterials.add(material);
+    return this;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const geometry of this.ownedGeometries) geometry.dispose();
+    for (const material of this.ownedMaterials) material.dispose();
+    this.ownedGeometries.clear();
+    this.ownedMaterials.clear();
   }
 
   setMatrixAt(index: number, matrix: THREE.Matrix4): void {
