@@ -24,6 +24,7 @@ import { DeferredGBuffer } from './DeferredGBuffer';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
+import { DeferredSSGIPass } from './DeferredSSGIPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
@@ -79,11 +80,13 @@ export class EngineRenderer {
   private readonly deferredGBuffer: DeferredGBuffer;
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
+  private readonly deferredSSGIPass: DeferredSSGIPass;
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private readonly giCaptureScheduler = new GICaptureScheduler();
   private readonly outputPass: OutputPass;
   private ssrEnabled = true;
   private deferredLightingEnabled = false;
+  private deferredSSGIEnabled = true;
   private readonly renderGraph: RenderGraph;
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
@@ -164,6 +167,8 @@ export class EngineRenderer {
     this.deferredLightingPass.enabled = false;
     this.deferredSSRPass = new DeferredSSRPass(this.deferredGBuffer, this.camera);
     this.deferredSSRPass.enabled = false;
+    this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
+    this.deferredSSGIPass.enabled = false;
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.world, this.camera);
     this.ssrPass = new SSRPass({
@@ -186,6 +191,7 @@ export class EngineRenderer {
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.ssrPass);
     this.composer.addPass(this.deferredLightingPass);
+    this.composer.addPass(this.deferredSSGIPass);
     this.composer.addPass(this.deferredSSRPass);
     this.composer.addPass(this.gtaoPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
@@ -300,6 +306,7 @@ export class EngineRenderer {
     this.bloomPass.strength = this.profile.bloomStrength;
     this.ssrPass.resolutionScale = quality === 'high' ? 0.8 : quality === 'balanced' ? 0.55 : 0.32;
     this.deferredSSRPass.setQuality(quality);
+    this.deferredSSGIPass.setQuality(quality);
     this.gtaoPass.updateGtaoMaterial({
       samples: quality === 'high' ? 16 : quality === 'balanced' ? 8 : 4,
       radius: quality === 'high' ? 0.65 : quality === 'balanced' ? 0.5 : 0.35,
@@ -347,6 +354,11 @@ export class EngineRenderer {
     this.gtaoPass.enabled = enabled;
   }
 
+  setDeferredSSGIEnabled(enabled: boolean): void {
+    this.deferredSSGIEnabled = enabled;
+    this.deferredSSGIPass.enabled = this.deferredLightingEnabled && enabled;
+  }
+
   setEnvironmentGIEnabled(enabled: boolean): void {
     this.environmentIrradiance.setEnabled(enabled);
   }
@@ -363,6 +375,7 @@ export class EngineRenderer {
     this.ssrPass.enabled = !this.deferredLightingEnabled && this.ssrEnabled;
     this.renderPass.enabled = !this.deferredLightingEnabled && !this.ssrEnabled;
     this.deferredLightingPass.enabled = this.deferredLightingEnabled;
+    this.deferredSSGIPass.enabled = this.deferredLightingEnabled && this.deferredSSGIEnabled;
     this.deferredSSRPass.enabled = this.deferredLightingEnabled && this.ssrEnabled;
   }
 
@@ -624,6 +637,7 @@ export class EngineRenderer {
     this.ssrPass.dispose();
     this.deferredLightingPass.dispose();
     this.deferredSSRPass.dispose();
+    this.deferredSSGIPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
     this.outputPass.dispose();
