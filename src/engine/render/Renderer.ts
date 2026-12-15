@@ -272,11 +272,15 @@ export class EngineRenderer {
 
     const visualRoot = this.visualRoots.get(entity.id);
     const external = entity.get(Object3DComponent);
+    const instanced = entity.get(InstancedMeshComponent);
+    const lod = entity.get(LODComponent);
     const mesh = entity.get(MeshComponent);
-    const source = external ?? mesh;
+    const source = external ?? instanced ?? lod ?? mesh;
     if (visualRoot && this.visualSources.get(entity.id) !== source) {
       visualRoot.clear();
       if (external) visualRoot.add(external.object);
+      else if (instanced) visualRoot.add(instanced.createObject());
+      else if (lod) visualRoot.add(lod.createObject());
       else if (mesh) visualRoot.add(mesh.createObject());
       this.visualSources.set(entity.id, source);
       visualRoot.traverse(child => {
@@ -285,6 +289,8 @@ export class EngineRenderer {
           child.receiveShadow = true;
         }
       });
+    } else if (instanced) {
+      instanced.commit();
     }
   }
 
