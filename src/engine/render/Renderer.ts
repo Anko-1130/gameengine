@@ -74,7 +74,7 @@ export class EngineRenderer {
       powerPreference: 'high-performance',
       stencil: false,
     });
-    this.capabilities = detectWebGL2Capabilities(this.renderer.getContext());
+    this.capabilities = detectWebGL2Capabilities(this.renderer.getContext() as WebGL2RenderingContext);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
     this.renderer.toneMappingExposure = profile.exposure;
