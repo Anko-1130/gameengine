@@ -224,19 +224,21 @@ void main() {
 
   vec3 globalIrradiance = evaluateIrradianceSH(worldNormal);
   vec3 localIrradiance = vec3(0.0);
-  float localProbeWeight = 0.0;
-  for (int probeIndex = 0; probeIndex < 4; probeIndex++) {
+  float localProbeWeightSum = 0.0;
+  float localProbeCoverage = 0.0;
+  for (int probeIndex = 0; probeIndex < 8; probeIndex++) {
     if (probeIndex >= uLocalIrradianceProbeCount) break;
     vec4 probe = uIrradianceProbePositionRadius[probeIndex];
     float distanceRatio = distance(worldPosition, probe.xyz) / max(probe.w, 0.001);
     float weight = 1.0 - smoothstep(0.65, 1.0, distanceRatio);
     weight *= weight;
     localIrradiance += evaluateLocalIrradianceSH(worldNormal, probeIndex * 9) * weight;
-    localProbeWeight += weight;
+    localProbeWeightSum += weight;
+    localProbeCoverage = 1.0 - (1.0 - localProbeCoverage) * (1.0 - weight);
   }
-  if (localProbeWeight > 0.0001) {
-    localIrradiance /= localProbeWeight;
-    globalIrradiance = mix(globalIrradiance, localIrradiance, clamp(localProbeWeight, 0.0, 1.0));
+  if (localProbeWeightSum > 0.0001) {
+    localIrradiance /= localProbeWeightSum;
+    globalIrradiance = mix(globalIrradiance, localIrradiance, clamp(localProbeCoverage, 0.0, 1.0));
   }
   irradiance += globalIrradiance;
   vec3 worldViewDirection = normalize(uInverseView[3].xyz - worldPosition);
