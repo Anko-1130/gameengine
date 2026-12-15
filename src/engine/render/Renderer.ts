@@ -40,3 +40,4 @@ export class EngineRenderer {
   dispose(): void { this.renderer.dispose(); }
 }
 export class MeshComponent { constructor(public geometry: THREE.BufferGeometry, public material: THREE.Material) {} }
+export class Object3DComponent { constructor(public object: THREE.Object3D) {} }
