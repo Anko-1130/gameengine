@@ -55,7 +55,7 @@ export class AdaptiveResolutionController {
     this.sampleElapsed += deltaSeconds;
     this.sampleFrames += 1;
     this.sinceLastChange += deltaSeconds;
-    if (this.sampleElapsed < this.sampleWindowSeconds) return this.clampScale(currentScale);
+    if (this.sampleElapsed + 1e-6 < this.sampleWindowSeconds) return this.clampScale(currentScale);
 
     this.lastMeasuredFps = this.sampleFrames / this.sampleElapsed;
     this.sampleElapsed = 0;
