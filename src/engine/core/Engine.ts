@@ -68,7 +68,10 @@ export class Engine {
 
   stop(): void {
     this.running = false;
-    cancelAnimationFrame(this.raf);
+    if (this.raf !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.raf);
+    }
+    this.raf = 0;
   }
 
   dispose(): void {
