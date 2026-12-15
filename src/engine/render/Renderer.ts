@@ -41,6 +41,15 @@ export class EngineRenderer {
     const mesh=entity.components.get('MeshComponent') as MeshComponent|undefined;
     if (mesh && object.children.length===0) { const child=new THREE.Mesh(mesh.geometry,mesh.material); child.castShadow=true; child.receiveShadow=true; object.add(child); }
   }
+  pick(clientX: number, clientY: number): string | null {
+    const rect=this.canvas.getBoundingClientRect();
+    const pointer=new THREE.Vector2(((clientX-rect.left)/rect.width)*2-1,-((clientY-rect.top)/rect.height)*2+1);
+    const raycaster=new THREE.Raycaster(); raycaster.setFromCamera(pointer,this.camera);
+    const hit=raycaster.intersectObjects([...this.objects.values()],true)[0];
+    if(!hit) return null;
+    let root: THREE.Object3D=hit.object; while(root.parent && ![...this.objects.values()].includes(root)) root=root.parent;
+    return root.name || null;
+  }
   render(): void { this.controls.update(); this.renderer.render(this.world,this.camera); }
   dispose(): void { this.controls.dispose(); this.renderer.dispose(); }
 }
