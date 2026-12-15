@@ -42,11 +42,39 @@ describe('DeferredLightingPass', () => {
 
     expect(pass.lightCount).toBe(3); // one CSM cascade representative + point + spot
     expect(pass.probeCount).toBe(1);
+    expect(pass.localProbeCount).toBe(0);
+    expect(pass.shadowCascadeCount).toBe(0);
     expect(MAX_DEFERRED_LIGHTS).toBe(8);
 
     pass.dispose();
     gBuffer.dispose();
     expect(cascades).toHaveLength(3);
+  });
+
+  it('keeps spatial light probes separate from the global irradiance probe', () => {
+    const scene = new THREE.Scene();
+    const globalProbe = new THREE.LightProbe();
+    globalProbe.userData.aetherGlobalIrradiance = true;
+    scene.add(globalProbe);
+
+    const localProbe = new THREE.LightProbe();
+    localProbe.position.set(3, 0, 0);
+    localProbe.userData.aetherProbeRadius = 12;
+    scene.add(localProbe);
+
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 0, 5);
+    camera.updateMatrixWorld(true);
+    const pass = new DeferredLightingPass(
+      new DeferredGBuffer({ supportsDeferredGBuffer: false }),
+      scene,
+      camera,
+    );
+
+    pass.updateLightingState();
+    expect(pass.probeCount).toBe(2);
+    expect(pass.localProbeCount).toBe(1);
+    pass.dispose();
   });
 
   it('caps the direct-light list to the shader capacity', () => {

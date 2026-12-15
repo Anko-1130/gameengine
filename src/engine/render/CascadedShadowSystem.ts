@@ -54,6 +54,18 @@ export class CascadedShadowSystem {
       light.shadow.normalBias = 0.025;
     }
     this.csm.updateFrustums();
+    this.updateCascadeMetadata();
+  }
+
+  private updateCascadeMetadata(): void {
+    const camera = this.csm.camera as THREE.PerspectiveCamera | THREE.OrthographicCamera;
+    for (let index = 0; index < this.csm.lights.length; index++) {
+      const light = this.csm.lights[index];
+      light.userData.aetherCascadeNear = index === 0
+        ? camera.near
+        : this.csm.breaks[index - 1] * this.splitFar;
+      light.userData.aetherCascadeFar = this.csm.breaks[index] * this.splitFar;
+    }
   }
 
   get cascadeCount(): number {
@@ -99,6 +111,7 @@ export class CascadedShadowSystem {
     this.csm.shadowMapSize = size;
     for (const light of this.csm.lights) light.shadow.mapSize.set(size, size);
     this.csm.updateFrustums();
+    this.updateCascadeMetadata();
   }
 
   setEnabled(enabled: boolean): void {
