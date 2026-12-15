@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -12,6 +13,7 @@ import { Transform } from '../components/Transform';
 import { MeshComponent, Object3DComponent } from '../components/RenderComponents';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
+export type TransformMode = 'translate' | 'rotate' | 'scale';
 export interface RenderProfile {
   exposure: number;
   toneMapping: THREE.ToneMapping;
@@ -43,8 +45,12 @@ export class EngineRenderer {
   readonly world = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(55, 1, 0.05, 3000);
   readonly controls: OrbitControls;
+  readonly transformControls: TransformControls;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | undefined>();
+  private selectedId: number | null = null;
+  private selectedTransform: Transform | undefined;
   private readonly pmrem: THREE.PMREMGenerator;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
   private readonly composer: EffectComposer;
@@ -78,6 +84,14 @@ export class EngineRenderer {
     this.controls.maxDistance = 250;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.target.set(0, 0.8, 0);
+
+    this.transformControls = new TransformControls(this.camera, canvas);
+    this.transformControls.setSize(0.85);
+    this.transformControls.addEventListener('dragging-changed', event => {
+      this.controls.enabled = !(event as { value: boolean }).value;
+    });
+    this.transformControls.addEventListener('objectChange', () => this.commitTransform());
+    this.world.add(this.transformControls.getHelper());
 
     const hemi = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.55);
     this.world.add(hemi);
@@ -138,6 +152,26 @@ export class EngineRenderer {
     this.bloomPass.enabled = enabled;
   }
 
+  setTransformMode(mode: TransformMode): void {
+    this.transformControls.setMode(mode);
+  }
+
+  selectEntity(entity: Entity | undefined): void {
+    this.selectedId = entity?.id ?? null;
+    this.selectedTransform = entity?.get(Transform);
+    const object = entity ? this.objects.get(entity.id) : undefined;
+    if (object) this.transformControls.attach(object);
+    else this.transformControls.detach();
+  }
+
+  private commitTransform(): void {
+    const object = this.transformControls.object;
+    if (!object || !this.selectedTransform) return;
+    this.selectedTransform.position.copy(object.position);
+    this.selectedTransform.rotation.copy(object.rotation);
+    this.selectedTransform.scale.copy(object.scale);
+  }
+
   async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
     const hdr = await new RGBELoader().loadAsync(url);
     hdr.mapping = THREE.EquirectangularReflectionMapping;
@@ -154,23 +188,50 @@ export class EngineRenderer {
       if (!scene.entities.has(id)) {
         this.world.remove(object);
         object.clear();
+        this.visualRoots.get(id)?.clear();
         this.objects.delete(id);
+        this.visualRoots.delete(id);
         this.visualSources.delete(id);
       }
     }
+
     for (const entity of scene.entities.values()) this.syncEntity(entity);
+    for (const entity of scene.entities.values()) {
+      const object = this.objects.get(entity.id);
+      if (!object) continue;
+      const parent = entity.parentId === null ? undefined : this.objects.get(entity.parentId);
+      if (parent) {
+        if (object.parent !== parent) parent.add(object);
+      } else if (object.parent !== this.world) {
+        this.world.add(object);
+      }
+    }
+
+    if (this.selectedId !== null) {
+      const selected = this.objects.get(this.selectedId);
+      if (selected && this.transformControls.object !== selected) this.transformControls.attach(selected);
+      if (!scene.entities.has(this.selectedId)) {
+        this.selectedId = null;
+        this.selectedTransform = undefined;
+        this.transformControls.detach();
+      }
+    }
   }
 
   private syncEntity(entity: Entity): void {
-    const transform = entity.get(Transform);
     let object = this.objects.get(entity.id);
     if (!object) {
       object = new THREE.Group();
       object.name = entity.name;
       object.userData.entityId = entity.id;
+      const visualRoot = new THREE.Group();
+      visualRoot.name = 'Renderable';
+      object.add(visualRoot);
       this.objects.set(entity.id, object);
-      this.world.add(object);
+      this.visualRoots.set(entity.id, visualRoot);
     }
+
+    const transform = entity.get(Transform);
     object.name = entity.name;
     object.visible = entity.active;
     if (transform) {
@@ -179,15 +240,16 @@ export class EngineRenderer {
       object.scale.copy(transform.scale);
     }
 
+    const visualRoot = this.visualRoots.get(entity.id);
     const external = entity.get(Object3DComponent);
     const mesh = entity.get(MeshComponent);
     const source = external ?? mesh;
-    if (this.visualSources.get(entity.id) !== source) {
-      object.clear();
-      if (external) object.add(external.object);
-      else if (mesh) object.add(mesh.createObject());
+    if (visualRoot && this.visualSources.get(entity.id) !== source) {
+      visualRoot.clear();
+      if (external) visualRoot.add(external.object);
+      else if (mesh) visualRoot.add(mesh.createObject());
       this.visualSources.set(entity.id, source);
-      object.traverse(child => {
+      visualRoot.traverse(child => {
         if ((child as THREE.Mesh).isMesh) {
           child.castShadow = true;
           child.receiveShadow = true;
@@ -227,12 +289,15 @@ export class EngineRenderer {
   }
 
   dispose(): void {
+    this.transformControls.detach();
+    this.transformControls.dispose();
     this.controls.dispose();
     this.composer.dispose();
     this.environmentTarget?.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();
     this.objects.clear();
+    this.visualRoots.clear();
     this.visualSources.clear();
   }
 }
