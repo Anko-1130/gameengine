@@ -12,6 +12,8 @@ import { Entity } from '../core/Entity';
 import { Transform } from '../components/Transform';
 import { MeshComponent, Object3DComponent, InstancedMeshComponent, LODComponent } from '../components/RenderComponents';
 import { AdaptiveResolutionController } from './AdaptiveResolutionController';
+import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
+import { detectWebGL2Capabilities, type RenderCapabilities } from './RenderCapabilities';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -47,6 +49,8 @@ export class EngineRenderer {
   readonly camera = new THREE.PerspectiveCamera(55, 1, 0.05, 3000);
   readonly controls: OrbitControls;
   readonly transformControls: TransformControls;
+  readonly capabilities: RenderCapabilities;
+  private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | undefined>();
@@ -70,6 +74,7 @@ export class EngineRenderer {
       powerPreference: 'high-performance',
       stencil: false,
     });
+    this.capabilities = detectWebGL2Capabilities(this.renderer.getContext() as WebGL2RenderingContext);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
     this.renderer.toneMappingExposure = profile.exposure;
@@ -237,6 +242,25 @@ export class EngineRenderer {
       }
     }
 
+    const liveProbeIds = new Set<number>();
+    for (const entity of scene.entities.values()) {
+      const probe = entity.get(ReflectionProbeComponent) as ReflectionProbeComponent | undefined;
+      const owner = this.objects.get(entity.id);
+      if (!probe || !owner) continue;
+      liveProbeIds.add(entity.id);
+      const previous = this.reflectionProbes.get(entity.id);
+      if (previous && previous.probe !== probe) previous.probe.dispose();
+      this.reflectionProbes.set(entity.id, { probe, owner });
+      owner.updateWorldMatrix(true, false);
+      probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
+    }
+    for (const [id, entry] of this.reflectionProbes) {
+      if (!liveProbeIds.has(id)) {
+        entry.probe.dispose();
+        this.reflectionProbes.delete(id);
+      }
+    }
+
     if (this.selectedId !== null) {
       const selected = this.objects.get(this.selectedId);
       if (selected && this.transformControls.object !== selected) this.transformControls.attach(selected);
@@ -310,8 +334,11 @@ export class EngineRenderer {
     return current?.userData.entityId ?? null;
   }
 
-  render(): void {
+  render(deltaSeconds = 0): void {
     this.controls.update();
+    for (const { probe, owner } of this.reflectionProbes.values()) {
+      probe.update(this.renderer, this.world, deltaSeconds, owner);
+    }
     this.composer.render();
   }
 
@@ -330,6 +357,8 @@ export class EngineRenderer {
     this.controls.dispose();
     this.composer.dispose();
     this.environmentTarget?.dispose();
+    for (const { probe } of this.reflectionProbes.values()) probe.dispose();
+    this.reflectionProbes.clear();
     this.pmrem.dispose();
     this.renderer.dispose();
     this.objects.clear();
