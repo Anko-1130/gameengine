@@ -30,6 +30,10 @@ export default function App() {
   const [quality, setQuality] = useState<RenderQuality>('balanced');
   const [toolMode, setToolMode] = useState<TransformMode>('translate');
   const [bloom, setBloom] = useState(true);
+  const [ssr, setSsr] = useState(true);
+  const [gtao, setGtao] = useState(true);
+  const [environmentGI, setEnvironmentGI] = useState(true);
+  const [deferredGBuffer, setDeferredGBuffer] = useState(false);
   const [adaptiveResolution, setAdaptiveResolution] = useState(false);
   const [renderScale, setRenderScale] = useState(100);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -184,6 +188,17 @@ export default function App() {
     rendererRef.current?.selectEntity(selected);
   }, [selectedId, objects]);
   useEffect(() => { rendererRef.current?.setBloomEnabled(bloom); }, [bloom]);
+  useEffect(() => { rendererRef.current?.setSSREnabled(ssr); }, [ssr]);
+  useEffect(() => { rendererRef.current?.setGTAOEnabled(gtao); }, [gtao]);
+  useEffect(() => { rendererRef.current?.setEnvironmentGIEnabled(environmentGI); }, [environmentGI]);
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (!renderer.setDeferredGBufferEnabled(deferredGBuffer) && deferredGBuffer) {
+      setDeferredGBuffer(false);
+      notify('This GPU does not support the four-target floating-point G-buffer');
+    }
+  }, [deferredGBuffer]);
   useEffect(() => {
     rendererRef.current?.setAdaptiveResolution(adaptiveResolution, 60);
     if (!adaptiveResolution) setRenderScale(100);
@@ -343,6 +358,10 @@ export default function App() {
         <div className="tool-group right-tools">
           <label className="quality-control">QUALITY<select value={quality} onChange={e => setQuality(e.target.value as RenderQuality)}><option value="mobile">MOBILE</option><option value="balanced">BALANCED</option><option value="high">HIGH</option></select></label>
           <label className="bloom-control"><input type="checkbox" checked={bloom} onChange={e => setBloom(e.target.checked)} /> BLOOM</label>
+          <label className="bloom-control"><input type="checkbox" checked={ssr} onChange={e => setSsr(e.target.checked)} /> SSR</label>
+          <label className="bloom-control"><input type="checkbox" checked={gtao} onChange={e => setGtao(e.target.checked)} /> GTAO</label>
+          <label className="bloom-control"><input type="checkbox" checked={environmentGI} onChange={e => setEnvironmentGI(e.target.checked)} /> GI</label>
+          <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> G-BUFFER</label>
           <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
           <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
         </div>
