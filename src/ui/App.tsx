@@ -6,7 +6,7 @@ import { Transform } from '../engine/components/Transform';
 import { AnimatorComponent } from '../engine/components/AnimatorComponent';
 import { MaterialFactory } from '../engine/components/MaterialFactory';
 import { MeshComponent, Object3DComponent } from '../engine/components/RenderComponents';
-import { EngineRenderer, RENDER_PROFILES, type RenderQuality } from '../engine/render/Renderer';
+import { EngineRenderer, RENDER_PROFILES, type RenderQuality, type TransformMode } from '../engine/render/Renderer';
 import { SceneSerializer } from '../engine/serialization/SceneSerializer';
 import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
@@ -28,6 +28,7 @@ export default function App() {
   const heroBodyRef = useRef<PhysicsBodyBinding | null>(null);
   const [tab, setTab] = useState<Tab>('scene');
   const [quality, setQuality] = useState<RenderQuality>('balanced');
+  const [toolMode, setToolMode] = useState<TransformMode>('translate');
   const [bloom, setBloom] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [objects, setObjects] = useState<HierarchyItem[]>([]);
@@ -164,11 +165,18 @@ export default function App() {
   }, [running]);
 
   useEffect(() => { rendererRef.current?.setQuality(quality); }, [quality]);
+  useEffect(() => { rendererRef.current?.setTransformMode(toolMode); }, [toolMode]);
+  useEffect(() => {
+    const selected = selectedId === null ? undefined : engineRef.current?.scene.entities.get(selectedId);
+    rendererRef.current?.selectEntity(selected);
+  }, [selectedId, objects]);
   useEffect(() => { rendererRef.current?.setBloomEnabled(bloom); }, [bloom]);
 
   const selectedEntity = selectedId === null ? undefined : engineRef.current?.scene.entities.get(selectedId);
   const selectedTransform = selectedEntity?.get(Transform);
   const selectedMesh = selectedEntity?.get(MeshComponent);
+  const selectedMaterial = selectedMesh ? (Array.isArray(selectedMesh.material) ? selectedMesh.material[0] : selectedMesh.material) : undefined;
+  const selectedColor = selectedMaterial && 'color' in selectedMaterial ? '#' + (selectedMaterial as THREE.MeshStandardMaterial).color.getHexString() : '#ffffff';
 
   const addPrimitive = (kind: PrimitiveKind) => {
     const scene = engineRef.current?.scene;
@@ -203,6 +211,21 @@ export default function App() {
     setSelectedId(null);
     refreshHierarchy();
     notify('Entity removed');
+  };
+
+  const setMaterialColor = (color: string) => {
+    if (!selectedMesh) return;
+    const materials = Array.isArray(selectedMesh.material) ? selectedMesh.material : [selectedMesh.material];
+    for (const material of materials) if ('color' in material) (material as THREE.MeshStandardMaterial).color.set(color);
+    refreshHierarchy();
+  };
+
+  const importEnvironment = async (file?: File) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    try { await rendererRef.current?.loadEnvironment(url, true); notify('HDR environment applied'); }
+    catch { notify('HDR environment import failed'); }
+    finally { URL.revokeObjectURL(url); }
   };
 
   const setTransformValue = (field: TransformField, axis: Axis, value: number) => {
@@ -287,6 +310,9 @@ export default function App() {
       <nav className="toolbar">
         <div className="tool-group">
           <button className="tool active"><MouseIcon /> SELECT</button>
+          <button className={'tool ' + (toolMode === 'translate' ? 'active' : '')} onClick={() => setToolMode('translate')}>MOVE</button>
+          <button className={'tool ' + (toolMode === 'rotate' ? 'active' : '')} onClick={() => setToolMode('rotate')}>ROTATE</button>
+          <button className={'tool ' + (toolMode === 'scale' ? 'active' : '')} onClick={() => setToolMode('scale')}>SCALE</button>
           <button className="tool" onClick={() => addPrimitive('Cube')}><Plus size={14} /> CUBE</button>
           <button className="tool" onClick={() => addPrimitive('Sphere')}><Box size={14} /> SPHERE</button>
           <button className="tool" onClick={() => addPrimitive('Directional Light')}><Sun size={14} /> LIGHT</button>
@@ -378,7 +404,7 @@ export default function App() {
             </div>
             {selectedMesh && <div className="component">
               <div className="component-title"><ChevronDown size={13} /> <Box size={14} /> MESH RENDERER</div>
-              <div className="component-content"><label>SHADING MODEL</label><div className="material-slot"><div /> PHYSICAL · SEMI-REAL</div><div className="toggle-row">CAST SHADOWS <b>ON</b><span>RECEIVE <b>ON</b></span></div></div>
+              <div className="component-content"><label>SHADING MODEL</label><div className="material-slot"><div /> PHYSICAL · SEMI-REAL</div><label className="color-field">BASE COLOR<input type="color" value={selectedColor} onChange={e => setMaterialColor(e.target.value)} /></label><div className="toggle-row">CAST SHADOWS <b>ON</b><span>RECEIVE <b>ON</b></span></div></div>
             </div>}
             {selectedEntity.get(AnimatorComponent) && <div className="component">
               <div className="component-title"><ChevronDown size={13} /> <Activity size={14} /> ANIMATION</div>
@@ -401,6 +427,7 @@ export default function App() {
           <div className="asset-grid">
             <label className="import-tile"><input type="file" accept=".glb,.gltf" onChange={e => void importModel(e.target.files?.[0])} /><div className="folder-icon"><Upload /></div>IMPORT MODEL</label>
             <label className="import-tile"><input type="file" accept=".json" onChange={e => void importScene(e.target.files?.[0])} /><div className="folder-icon"><FolderOpen /></div>LOAD SCENE</label>
+            <label className="import-tile"><input type="file" accept=".hdr,.exr" onChange={e => void importEnvironment(e.target.files?.[0])} /><div className="folder-icon"><Sun /></div>HDR ENV</label>
             <button onClick={() => addPrimitive('Cube')}><div className="folder-icon"><Box /></div>PRIMITIVES</button>
             <button onClick={() => addPrimitive('Directional Light')}><div className="folder-icon"><Sun /></div>LIGHTING</button>
             <button onClick={exportScene}><div className="folder-icon"><Download /></div>EXPORT SCENE</button>
