@@ -1,19 +1,30 @@
 import * as THREE from 'three';
 
 export class MeshComponent {
+  private disposed = false;
+
   constructor(
     public geometry: THREE.BufferGeometry,
     public material: THREE.Material | THREE.Material[],
+    readonly ownsResources = false,
   ) {}
 
   createObject(): THREE.Mesh {
     return new THREE.Mesh(this.geometry, this.material);
   }
+
+  dispose(): void {
+    if (this.disposed || !this.ownsResources) return;
+    this.disposed = true;
+    this.geometry.dispose();
+    const materials = Array.isArray(this.material) ? this.material : [this.material];
+    for (const material of new Set(materials)) material.dispose();
+  }
 }
 
 /**
- * Owns a fixed-capacity GPU instance batch. Update instances through the
- * methods below so buffer uploads and bounds recalculation remain batched.
+ * Owns a fixed-capacity GPU instance batch. Attribute uploads and bounds
+ * recalculation are batched by commit().
  */
 export class InstancedMeshComponent {
   readonly mesh: THREE.InstancedMesh;
@@ -33,7 +44,6 @@ export class InstancedMeshComponent {
     if (!Number.isSafeInteger(initialCount) || initialCount < 0 || initialCount > capacity) {
       throw new RangeError('Initial instance count must be within capacity.');
     }
-
     this.mesh = new THREE.InstancedMesh(geometry, material, capacity);
     this.mesh.count = initialCount;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -79,7 +89,6 @@ export class InstancedMeshComponent {
     this.matrixDirty = true;
   }
 
-  /** Uploads dirty instance attributes once and refreshes culling bounds. */
   commit(): void {
     if (this.matrixDirty) {
       this.mesh.instanceMatrix.needsUpdate = true;
@@ -100,7 +109,6 @@ export class InstancedMeshComponent {
   }
 }
 
-/** Distance-based LOD container backed by THREE.LOD. */
 export class LODComponent {
   readonly lod: THREE.LOD;
 
@@ -110,12 +118,8 @@ export class LODComponent {
   }
 
   addLevel(object: THREE.Object3D, distance: number, hysteresis = 0): this {
-    if (!Number.isFinite(distance) || distance < 0) {
-      throw new RangeError('LOD distance must be a finite non-negative number.');
-    }
-    if (!Number.isFinite(hysteresis) || hysteresis < 0) {
-      throw new RangeError('LOD hysteresis must be a finite non-negative number.');
-    }
+    if (!Number.isFinite(distance) || distance < 0) throw new RangeError('LOD distance must be non-negative.');
+    if (!Number.isFinite(hysteresis) || hysteresis < 0) throw new RangeError('LOD hysteresis must be non-negative.');
     this.lod.addLevel(object, distance, hysteresis);
     return this;
   }
@@ -126,5 +130,34 @@ export class LODComponent {
 }
 
 export class Object3DComponent {
-  constructor(public object: THREE.Object3D) {}
+  private disposed = false;
+
+  constructor(public object: THREE.Object3D, readonly ownsResources = false) {}
+
+  dispose(): void {
+    if (this.disposed || !this.ownsResources) return;
+    this.disposed = true;
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+
+    this.object.traverse(child => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      geometries.add(mesh.geometry);
+      const source = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of source) {
+        materials.add(material);
+        for (const value of Object.values(material)) {
+          if (value && typeof value === 'object' && (value as THREE.Texture).isTexture) {
+            textures.add(value as THREE.Texture);
+          }
+        }
+      }
+    });
+
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+    for (const texture of textures) texture.dispose();
+  }
 }

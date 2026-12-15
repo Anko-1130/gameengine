@@ -85,7 +85,7 @@ export class SceneSerializer {
       }
       if ('visual' in record && record.visual) {
         const object = loader.parse(record.visual as never);
-        entity.add(new Object3DComponent(object));
+        entity.add(new Object3DComponent(object, true));
       }
     }
     if (document.version === 2) {

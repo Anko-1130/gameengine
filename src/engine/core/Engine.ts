@@ -12,6 +12,7 @@ export type FixedUpdateSystem = (deltaSeconds: number) => void;
 export class Engine {
   scene = new Scene();
   private running = false;
+  private disposed = false;
   private previous = 0;
   private accumulator = 0;
   private frame = 0;
@@ -25,6 +26,7 @@ export class Engine {
   }
 
   addFixedUpdateSystem(system: FixedUpdateSystem): () => void {
+    if (this.disposed) throw new Error('Cannot register systems on a disposed engine.');
     this.fixedSystems.add(system);
     return () => this.fixedSystems.delete(system);
   }
@@ -34,6 +36,7 @@ export class Engine {
   }
 
   start(onFrame: (delta: number, alpha: number) => void): void {
+    if (this.disposed) throw new Error('Cannot start a disposed engine.');
     if (this.running) return;
     this.running = true;
     this.previous = performance.now();
@@ -65,8 +68,20 @@ export class Engine {
 
   stop(): void {
     this.running = false;
-    cancelAnimationFrame(this.raf);
+    if (this.raf !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.raf);
+    }
+    this.raf = 0;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.stop();
+    this.scene.dispose();
+    this.fixedSystems.clear();
+    this.disposed = true;
   }
 
   get isRunning(): boolean { return this.running; }
+  get isDisposed(): boolean { return this.disposed; }
 }
