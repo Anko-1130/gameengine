@@ -11,6 +11,33 @@ export interface SemiRealMaterialOptions {
 }
 
 export class MaterialFactory {
+  /**
+   * Full physical material entry point. It keeps the complete Three.js
+   * MeshPhysicalMaterial parameter surface available to assets and tools.
+   */
+  static pbr(options: THREE.MeshPhysicalMaterialParameters = {}): THREE.MeshPhysicalMaterial {
+    return new THREE.MeshPhysicalMaterial({
+      roughness: 0.55,
+      metalness: 0,
+      envMapIntensity: 1,
+      ...options,
+    });
+  }
+
+  /** Albedo, emissive and other color textures are sampled as sRGB data. */
+  static prepareColorTexture<T extends THREE.Texture>(texture: T): T {
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  /** Normal, roughness, metalness, AO and packed data maps remain linear. */
+  static prepareDataTexture<T extends THREE.Texture>(texture: T): T {
+    texture.colorSpace = THREE.NoColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
   static semiReal(color: THREE.ColorRepresentation, options: SemiRealMaterialOptions = {}): THREE.MeshPhysicalMaterial {
     return new THREE.MeshPhysicalMaterial({
       color,

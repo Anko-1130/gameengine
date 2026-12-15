@@ -244,7 +244,7 @@ export class EngineRenderer {
 
     const liveProbeIds = new Set<number>();
     for (const entity of scene.entities.values()) {
-      const probe = entity.get(ReflectionProbeComponent);
+      const probe = entity.get(ReflectionProbeComponent) as ReflectionProbeComponent | undefined;
       const owner = this.objects.get(entity.id);
       if (!probe || !owner) continue;
       liveProbeIds.add(entity.id);
