@@ -84,40 +84,52 @@ export class VegetationScatter {
     };
 
     let activeMaterial = material;
+    let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
+    let depthWindTimeUniform: { value: number } | undefined;
+    let depthMaterial: THREE.MeshDepthMaterial | undefined;
     if (wind) {
-      const windMaterial = material.clone();
-      const originalOnBeforeCompile = windMaterial.onBeforeCompile;
-      const originalProgramCacheKey = windMaterial.customProgramCacheKey;
-      if (!geometry.boundingBox) geometry.computeBoundingBox();
-      const bounds = geometry.boundingBox;
+      activeGeometry = geometry.clone();
+      if (!activeGeometry.boundingBox) activeGeometry.computeBoundingBox();
+      const bounds = activeGeometry.boundingBox;
       const baseY = bounds?.min.y ?? 0;
       const topY = Math.max(baseY + 0.001, bounds?.max.y ?? 1);
+      const maxDisplacement = windAmplitude * (1 + windGust);
+      if (bounds) {
+        bounds.expandByVector(new THREE.Vector3(maxDisplacement, 0, maxDisplacement));
+        activeGeometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
+      }
 
-      windMaterial.onBeforeCompile = (shader, activeRenderer) => {
-        originalOnBeforeCompile.call(windMaterial, shader, activeRenderer);
-        shader.uniforms.aetherWindTime = { value: 0 };
-        shader.uniforms.aetherWindAmplitude = { value: windAmplitude };
-        shader.uniforms.aetherWindFrequency = { value: windFrequency };
-        shader.uniforms.aetherWindSpeed = { value: windSpeed };
-        shader.uniforms.aetherWindGust = { value: windGust };
-        shader.uniforms.aetherWindBaseY = { value: baseY };
-        shader.uniforms.aetherWindTopY = { value: topY };
-        windTimeUniform = shader.uniforms.aetherWindTime as { value: number };
-        shader.vertexShader = shader.vertexShader.replace(
-          '#include <common>',
-          `#include <common>
+      const commonWindCode = `#include <common>
 uniform float aetherWindTime;
 uniform float aetherWindAmplitude;
 uniform float aetherWindFrequency;
 uniform float aetherWindSpeed;
 uniform float aetherWindGust;
 uniform float aetherWindBaseY;
-uniform float aetherWindTopY;`,
-        );
-        shader.vertexShader = shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
+uniform float aetherWindTopY;`;
+      const injectWind = (
+        targetMaterial: THREE.Material,
+        assignTime: (uniform: { value: number }) => void,
+        suffix: string,
+      ): void => {
+        const originalCompile = targetMaterial.onBeforeCompile;
+        const originalCacheKey = targetMaterial.customProgramCacheKey;
+        targetMaterial.onBeforeCompile = (shader, activeRenderer) => {
+          originalCompile.call(targetMaterial, shader, activeRenderer);
+          const timeUniform = { value: 0 };
+          shader.uniforms.aetherWindTime = timeUniform;
+          shader.uniforms.aetherWindAmplitude = { value: windAmplitude };
+          shader.uniforms.aetherWindFrequency = { value: windFrequency };
+          shader.uniforms.aetherWindSpeed = { value: windSpeed };
+          shader.uniforms.aetherWindGust = { value: windGust };
+          shader.uniforms.aetherWindBaseY = { value: baseY };
+          shader.uniforms.aetherWindTopY = { value: topY };
+          assignTime(timeUniform);
+          shader.vertexShader = shader.vertexShader.replace('#include <common>', commonWindCode);
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
 float aetherWindHeight = smoothstep(aetherWindBaseY, aetherWindTopY, position.y);
 vec3 aetherWindOrigin = modelMatrix[3].xyz;
 #ifdef USE_INSTANCING
@@ -130,20 +142,33 @@ float aetherWindGustWave = sin(aetherWindTime * aetherWindSpeed * 0.31 +
   dot(aetherWindOrigin.xz, vec2(0.031, -0.047))) * aetherWindAmplitude * aetherWindGust;
 transformed.x += (aetherWindWave + aetherWindGustWave) * aetherWindHeight;
 transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeight;`,
-        );
+          );
+        };
+        targetMaterial.customProgramCacheKey = () => originalCacheKey.call(targetMaterial) + suffix;
       };
-      windMaterial.customProgramCacheKey = () =>
-        originalProgramCacheKey.call(windMaterial) + '|aether-vegetation-wind-v1';
+
+      const windMaterial = material.clone();
+      injectWind(windMaterial, uniform => { windTimeUniform = uniform; }, '|aether-vegetation-wind-v2');
       activeMaterial = windMaterial;
+      depthMaterial = new THREE.MeshDepthMaterial();
+      injectWind(depthMaterial, uniform => { depthWindTimeUniform = uniform; }, '|aether-vegetation-wind-depth-v2');
     }
 
-    const batch = new InstancedMeshComponent(geometry, activeMaterial, Math.max(1, count), 0);
+    const batch = new InstancedMeshComponent(activeGeometry, activeMaterial, Math.max(1, count), 0);
     if (wind) {
-      batch.mesh.onBeforeRender = () => {
-        if (!windTimeUniform) return;
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        windTimeUniform.value = now * 0.001;
+      batch.ownGeometry(activeGeometry);
+      batch.ownMaterial(activeMaterial as THREE.Material);
+      if (depthMaterial) {
+        batch.ownMaterial(depthMaterial);
+        batch.mesh.customDepthMaterial = depthMaterial;
+      }
+      const updateWindTime = (): void => {
+        const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+        if (windTimeUniform) windTimeUniform.value = now;
+        if (depthWindTimeUniform) depthWindTimeUniform.value = now;
       };
+      batch.mesh.onBeforeRender = updateWindTime;
+      batch.mesh.onBeforeShadow = updateWindTime;
     }
     const position = new THREE.Vector3();
     const rotation = new THREE.Quaternion();

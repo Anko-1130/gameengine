@@ -84,6 +84,19 @@ describe('VegetationScatter', () => {
     expect(shader.vertexShader).toContain('aetherWindTime');
     expect(shader.vertexShader).toContain('transformed.x +=');
     expect(shader.uniforms).toHaveProperty('aetherWindAmplitude');
+    const shadowMaterial = batch.mesh.customDepthMaterial as THREE.MeshDepthMaterial;
+    expect(shadowMaterial).toBeInstanceOf(THREE.MeshDepthMaterial);
+    const shadowShader = {
+      uniforms: {},
+      vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+      fragmentShader: '',
+    } as unknown as Parameters<THREE.Material['onBeforeCompile']>[0];
+    shadowMaterial.onBeforeCompile(shadowShader, {} as THREE.WebGLRenderer);
+    expect(shadowShader.vertexShader).toContain('aetherWindTime');
+    expect(shadowShader.vertexShader).toContain('transformed.z +=');
+    expect(batch.mesh.geometry).not.toBe(geometry);
+    expect(batch.mesh.geometry.boundingBox?.max.x).toBeGreaterThan(0);
+    batch.dispose();
   });
 
   it('filters steep surfaces and reports accepted count', () => {
