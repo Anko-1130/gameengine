@@ -7,6 +7,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SSRPass } from 'three/addons/postprocessing/SSRPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { Scene } from '../core/Scene';
 import { Entity } from '../core/Entity';
 import { Transform } from '../components/Transform';
@@ -18,6 +20,8 @@ import { CascadedShadowSystem } from './CascadedShadowSystem';
 import { TerrainComponent } from '../components/TerrainComponent';
 import { RenderGraph } from './RenderGraph';
 import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
+import { DeferredGBuffer } from './DeferredGBuffer';
+import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -64,6 +68,11 @@ export class EngineRenderer {
   private readonly pmrem: THREE.PMREMGenerator;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
   private readonly composer: EffectComposer;
+  private readonly renderPass: RenderPass;
+  private readonly ssrPass: SSRPass;
+  private readonly gtaoPass: GTAOPass;
+  private readonly deferredGBuffer: DeferredGBuffer;
+  private readonly environmentIrradiance: EnvironmentIrradiance;
   private readonly renderGraph: RenderGraph;
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
@@ -127,11 +136,41 @@ export class EngineRenderer {
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
-    this.environmentTarget = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const roomEnvironment = new RoomEnvironment();
+    this.environmentTarget = this.pmrem.fromScene(roomEnvironment, 0.04);
     this.world.environment = this.environmentTarget.texture;
+    this.environmentIrradiance = new EnvironmentIrradiance(
+      this.renderer,
+      this.world,
+      this.capabilities.supportsFloatColorBuffer,
+    );
+    void this.environmentIrradiance.updateFromScene(roomEnvironment)
+      .catch(() => false)
+      .finally(() => roomEnvironment.dispose());
 
+    this.deferredGBuffer = new DeferredGBuffer(this.capabilities, 1, 1);
     this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.world, this.camera));
+    this.renderPass = new RenderPass(this.world, this.camera);
+    this.ssrPass = new SSRPass({
+      renderer: this.renderer,
+      scene: this.world,
+      camera: this.camera,
+      width: Math.max(1, canvas.clientWidth),
+      height: Math.max(1, canvas.clientHeight),
+      selects: null,
+      groundReflector: null,
+    });
+    this.ssrPass.resolutionScale = 0.55;
+    this.ssrPass.opacity = 0.55;
+    this.ssrPass.maxDistance = 36;
+    this.ssrPass.thickness = 0.08;
+    this.gtaoPass = new GTAOPass(this.world, this.camera, 1, 1);
+    this.gtaoPass.blendIntensity = 0.72;
+    this.gtaoPass.updateGtaoMaterial({ samples: 8, radius: 0.5, distanceExponent: 1.35 });
+    this.renderPass.enabled = false;
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.ssrPass);
+    this.composer.addPass(this.gtaoPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
     this.bloomPass.threshold = 0.88;
     this.bloomPass.radius = 0.45;
@@ -144,6 +183,18 @@ export class EngineRenderer {
       reads: ['scene', 'camera'],
       writes: ['shadow-state'],
       execute: () => this.cascadedShadows.update(),
+    });
+    this.renderGraph.addPass({
+      id: 'deferred-gbuffer',
+      reads: ['scene', 'camera', 'renderer', 'shadow-state'],
+      writes: ['gbuffer-state'],
+      after: ['cascaded-shadows'],
+      enabled: false,
+      execute: context => {
+        if (this.deferredGBuffer.capture(this.renderer, this.world, this.camera)) {
+          context.resources.set('gbuffer', this.deferredGBuffer);
+        }
+      },
     });
     this.renderGraph.addPass({
       id: 'reflection-probes',
@@ -172,6 +223,7 @@ export class EngineRenderer {
     const ratio = Math.min(window.devicePixelRatio || 1, this.profile.pixelRatioCap) * this.renderScale;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height, false);
+    this.deferredGBuffer.resize(width * ratio, height * ratio);
     this.composer.setPixelRatio(ratio);
     this.composer.setSize(width, height);
     this.camera.aspect = width / height;
@@ -185,6 +237,12 @@ export class EngineRenderer {
     this.cascadedShadows.setEnabled(this.profile.shadows);
     this.cascadedShadows.setShadowMapSize(this.profile.shadowMapSize);
     this.bloomPass.strength = this.profile.bloomStrength;
+    this.ssrPass.resolutionScale = quality === 'high' ? 0.8 : quality === 'balanced' ? 0.55 : 0.32;
+    this.gtaoPass.updateGtaoMaterial({
+      samples: quality === 'high' ? 16 : quality === 'balanced' ? 8 : 4,
+      radius: quality === 'high' ? 0.65 : quality === 'balanced' ? 0.5 : 0.35,
+      distanceExponent: 1.35,
+    });
     this.resize();
   }
 
@@ -218,6 +276,34 @@ export class EngineRenderer {
     this.bloomPass.enabled = enabled;
   }
 
+  setSSREnabled(enabled: boolean): void {
+    this.ssrPass.enabled = enabled;
+    this.renderPass.enabled = !enabled;
+  }
+
+  setGTAOEnabled(enabled: boolean): void {
+    this.gtaoPass.enabled = enabled;
+  }
+
+  setEnvironmentGIEnabled(enabled: boolean): void {
+    this.environmentIrradiance.setEnabled(enabled);
+  }
+
+  setDeferredGBufferEnabled(enabled: boolean): boolean {
+    if (enabled && !this.deferredGBuffer.supported) return false;
+    this.renderGraph.setPassEnabled('deferred-gbuffer', enabled);
+    return true;
+  }
+
+  get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
+    return {
+      supported: this.deferredGBuffer.supported,
+      width: this.deferredGBuffer.width,
+      height: this.deferredGBuffer.height,
+      attachments: this.deferredGBuffer.textures.length,
+    };
+  }
+
   setTransformMode(mode: TransformMode): void {
     this.transformControls.setMode(mode);
   }
@@ -242,7 +328,13 @@ export class EngineRenderer {
     const hdr = await new RGBELoader().loadAsync(url);
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     const target = this.pmrem.fromEquirectangular(hdr);
-    hdr.dispose();
+    try {
+      await this.environmentIrradiance.updateFromTexture(hdr);
+    } catch {
+      // Keep the last valid diffuse probe if this device cannot read the capture target.
+    } finally {
+      hdr.dispose();
+    }
     this.world.environment = target.texture;
     if (showAsBackground) this.world.background = target.texture;
     this.environmentTarget?.dispose();
@@ -408,6 +500,8 @@ export class EngineRenderer {
     this.controls.dispose();
     this.composer.dispose();
     this.environmentTarget?.dispose();
+    this.deferredGBuffer.dispose();
+    this.environmentIrradiance.dispose();
     this.cascadedShadows.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
