@@ -16,6 +16,8 @@ import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent
 import { detectWebGL2Capabilities, type RenderCapabilities } from './RenderCapabilities';
 import { CascadedShadowSystem } from './CascadedShadowSystem';
 import { TerrainComponent } from '../components/TerrainComponent';
+import { RenderGraph } from './RenderGraph';
+import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -62,6 +64,11 @@ export class EngineRenderer {
   private readonly pmrem: THREE.PMREMGenerator;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
   private readonly composer: EffectComposer;
+  private readonly renderGraph: RenderGraph;
+  private readonly frameProfiler = new FrameProfiler(600);
+  private frameIndex = 0;
+  private readonly renderGraphResources = new Map<string, unknown>();
+  private readonly renderGraphUserData = new Map<string, unknown>();
   private readonly bloomPass: UnrealBloomPass;
   private profile: RenderProfile;
   private renderScale = 1;
@@ -130,6 +137,32 @@ export class EngineRenderer {
     this.bloomPass.radius = 0.45;
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+
+    this.renderGraph = new RenderGraph(['scene', 'camera', 'renderer', 'backbuffer']);
+    this.renderGraph.addPass({
+      id: 'cascaded-shadows',
+      reads: ['scene', 'camera'],
+      writes: ['shadow-state'],
+      execute: () => this.cascadedShadows.update(),
+    });
+    this.renderGraph.addPass({
+      id: 'reflection-probes',
+      reads: ['scene', 'renderer', 'shadow-state'],
+      writes: ['reflection-state'],
+      after: ['cascaded-shadows'],
+      execute: context => {
+        for (const { probe, owner } of this.reflectionProbes.values()) {
+          probe.update(this.renderer, this.world, context.deltaSeconds, owner);
+        }
+      },
+    });
+    this.renderGraph.addPass({
+      id: 'post-processing',
+      reads: ['scene', 'camera', 'shadow-state', 'reflection-state'],
+      writes: ['backbuffer'],
+      after: ['reflection-probes'],
+      execute: () => this.composer.render(),
+    });
     this.resize();
   }
 
@@ -337,12 +370,27 @@ export class EngineRenderer {
   }
 
   render(deltaSeconds = 0): void {
+    const startedAt = performance.now();
     this.controls.update();
-    this.cascadedShadows.update();
-    for (const { probe, owner } of this.reflectionProbes.values()) {
-      probe.update(this.renderer, this.world, deltaSeconds, owner);
-    }
-    this.composer.render();
+    this.renderGraph.execute({
+      frameIndex: this.frameIndex++,
+      deltaSeconds,
+      resources: this.renderGraphResources,
+      userData: this.renderGraphUserData,
+    });
+    const cpuFrameMs = Math.max(0, performance.now() - startedAt);
+    const stats = this.statistics;
+    this.frameProfiler.record({
+      cpuFrameMs,
+      drawCalls: stats.drawCalls,
+      triangles: stats.triangles,
+      geometries: stats.geometries,
+      textures: stats.textures,
+    });
+  }
+
+  get profilingMetrics(): ProfilerSnapshot {
+    return this.frameProfiler.snapshot();
   }
 
   get statistics(): { drawCalls: number; triangles: number; geometries: number; textures: number } {
@@ -368,5 +416,7 @@ export class EngineRenderer {
     this.objects.clear();
     this.visualRoots.clear();
     this.visualSources.clear();
+    this.renderGraph.clear();
+    this.frameProfiler.clear();
   }
 }

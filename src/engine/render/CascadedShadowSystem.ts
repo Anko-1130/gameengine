@@ -18,6 +18,7 @@ export interface CascadedShadowOptions {
 export class CascadedShadowSystem {
   readonly csm: CSM;
   private readonly registeredMaterials = new WeakSet<THREE.Material>();
+  private readonly originalCallbacks = new Map<THREE.Material, THREE.Material['onBeforeCompile']>();
   private disposed = false;
 
   constructor(camera: THREE.Camera, scene: THREE.Scene, options: CascadedShadowOptions = {}) {
@@ -71,7 +72,14 @@ export class CascadedShadowSystem {
           (material as THREE.Material & { isMeshPhongMaterial?: boolean }).isMeshPhongMaterial ||
           (material as THREE.Material & { isMeshLambertMaterial?: boolean }).isMeshLambertMaterial
         ) {
+          const originalCallback = material.onBeforeCompile;
           this.csm.setupMaterial(material);
+          const cascadeCallback = material.onBeforeCompile;
+          material.onBeforeCompile = function (shader, renderer) {
+            originalCallback.call(this, shader, renderer);
+            cascadeCallback.call(this, shader, renderer);
+          };
+          this.originalCallbacks.set(material, originalCallback);
           this.registeredMaterials.add(material);
         }
       }
@@ -102,5 +110,10 @@ export class CascadedShadowSystem {
     this.disposed = true;
     this.csm.remove();
     this.csm.dispose();
+    for (const [material, originalCallback] of this.originalCallbacks) {
+      material.onBeforeCompile = originalCallback;
+      material.needsUpdate = true;
+    }
+    this.originalCallbacks.clear();
   }
 }

@@ -1,4 +1,10 @@
 export type EntityId = number;
+
+function disposeComponent(component: unknown): void {
+  const candidate = component as { dispose?: () => void };
+  candidate.dispose?.();
+}
+
 export class Entity {
   private static nextId = 1;
   readonly id: EntityId = Entity.nextId++;
@@ -6,11 +12,16 @@ export class Entity {
   readonly childIds = new Set<EntityId>();
   parentId: EntityId | null = null;
   active = true;
+  private disposed = false;
 
   constructor(public name = 'Entity') {}
 
   add<T extends object>(component: T): T {
-    this.components.set(component.constructor.name, component);
+    if (this.disposed) throw new Error('Cannot add a component to a disposed entity.');
+    const key = component.constructor.name;
+    const previous = this.components.get(key);
+    if (previous && previous !== component) disposeComponent(previous);
+    this.components.set(key, component);
     return component;
   }
 
@@ -19,10 +30,27 @@ export class Entity {
   }
 
   remove<T>(type: abstract new (...args: never[]) => T): boolean {
-    return this.components.delete(type.name);
+    const key = type.name;
+    const component = this.components.get(key);
+    if (!this.components.delete(key)) return false;
+    disposeComponent(component);
+    return true;
   }
 
   has<T>(type: abstract new (...args: never[]) => T): boolean {
     return this.components.has(type.name);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const component of this.components.values()) disposeComponent(component);
+    this.components.clear();
+    this.childIds.clear();
+    this.parentId = null;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
   }
 }

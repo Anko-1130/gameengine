@@ -53,7 +53,7 @@ export class VegetationScatter {
       return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
     };
 
-    const batch = new InstancedMeshComponent(geometry, material, count, 0);
+    const batch = new InstancedMeshComponent(geometry, material, Math.max(1, count), 0);
     const position = new THREE.Vector3();
     const rotation = new THREE.Quaternion();
     const scale = new THREE.Vector3();

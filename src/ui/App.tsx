@@ -73,7 +73,7 @@ export default function App() {
       const entity = engine.scene.createEntity(name);
       const transform = entity.add(new Transform());
       transform.position.copy(position);
-      entity.add(new MeshComponent(geometry, material));
+      entity.add(new MeshComponent(geometry, material, true));
       return entity;
     };
 
@@ -147,7 +147,7 @@ export default function App() {
       input.dispose();
       inputRef.current = null;
       window.removeEventListener('resize', resize);
-      engine.stop();
+      engine.dispose();
       renderer.dispose();
       rendererRef.current = null;
       engineRef.current = null;
@@ -201,12 +201,12 @@ export default function App() {
     const entity = scene.createEntity(kind === 'Point Light' || kind === 'Directional Light' ? kind : kind + ' ' + (scene.entities.size + 1));
     const transform = entity.add(new Transform());
     transform.position.set((Math.random() - 0.5) * 4, kind === 'Plane' ? 0 : 1.1, (Math.random() - 0.5) * 4);
-    if (kind === 'Cube') entity.add(new MeshComponent(new THREE.BoxGeometry(), MaterialFactory.semiReal('#b9c4d0')));
-    else if (kind === 'Sphere') entity.add(new MeshComponent(new THREE.SphereGeometry(0.5, 40, 28), MaterialFactory.semiReal('#c18d70')));
-    else if (kind === 'Capsule') entity.add(new MeshComponent(new THREE.CapsuleGeometry(0.42, 0.9, 8, 16), MaterialFactory.semiReal('#b8c7d8')));
+    if (kind === 'Cube') entity.add(new MeshComponent(new THREE.BoxGeometry(), MaterialFactory.semiReal('#b9c4d0'), true));
+    else if (kind === 'Sphere') entity.add(new MeshComponent(new THREE.SphereGeometry(0.5, 40, 28), MaterialFactory.semiReal('#c18d70'), true));
+    else if (kind === 'Capsule') entity.add(new MeshComponent(new THREE.CapsuleGeometry(0.42, 0.9, 8, 16), MaterialFactory.semiReal('#b8c7d8'), true));
     else if (kind === 'Plane') {
       transform.rotation.x = -Math.PI / 2;
-      entity.add(new MeshComponent(new THREE.PlaneGeometry(5, 5), MaterialFactory.ground('#8a8e93')));
+      entity.add(new MeshComponent(new THREE.PlaneGeometry(5, 5), MaterialFactory.ground('#8a8e93'), true));
     } else if (kind === 'Point Light') {
       const light = new THREE.PointLight(0xffdfbb, 18, 18, 2);
       light.castShadow = true;
@@ -277,7 +277,7 @@ export default function App() {
       const entity = scene.createEntity(file.name.replace(/\.(glb|gltf)$/i, '') || 'Imported Model');
       const transform = entity.add(new Transform());
       transform.position.set(0, 0, 0);
-      entity.add(new Object3DComponent(model.scene));
+      entity.add(new Object3DComponent(model.scene, true));
       if (model.animations.length) entity.add(new AnimatorComponent(model.scene, model.animations));
       setSelectedId(entity.id);
       setModelCount(count => count + 1);
@@ -296,6 +296,7 @@ export default function App() {
     try {
       const nextScene = SceneSerializer.deserialize(await file.text());
       if (engineRef.current) {
+        engineRef.current.scene.dispose();
         engineRef.current.scene = nextScene;
         setSelectedId(null);
         refreshHierarchy();

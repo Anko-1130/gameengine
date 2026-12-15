@@ -55,6 +55,26 @@ export class MotionMatchingDatabase {
     });
   }
 
+  distanceFor(features: ArrayLike<number>, poseIndex: number, weights?: ArrayLike<number>): number {
+    if (features.length !== this.featureCount) throw new RangeError('Query feature dimensions do not match the database.');
+    if (!Number.isInteger(poseIndex) || poseIndex < 0 || poseIndex >= this.poses.length) {
+      throw new RangeError('Motion pose index is out of range.');
+    }
+    if (weights && weights.length !== this.featureCount) throw new RangeError('Motion feature weights have an invalid dimension.');
+    let distance = 0;
+    const offset = poseIndex * this.featureCount;
+    for (let feature = 0; feature < this.featureCount; feature++) {
+      const queryValue = features[feature];
+      const weight = weights?.[feature] ?? 1;
+      if (!Number.isFinite(queryValue) || !Number.isFinite(weight) || weight < 0) {
+        throw new RangeError('Motion query features and weights must be finite; weights must be non-negative.');
+      }
+      const delta = queryValue - this.featureData[offset + feature];
+      distance += delta * delta * weight;
+    }
+    return distance;
+  }
+
   query(features: ArrayLike<number>, options: MotionMatchingQueryOptions = {}): MotionMatchResult[] {
     if (features.length !== this.featureCount) throw new RangeError('Query feature dimensions do not match the database.');
     const weights = options.weights;
@@ -69,12 +89,7 @@ export class MotionMatchingDatabase {
 
     const results: MotionMatchResult[] = [];
     for (let poseIndex = 0; poseIndex < this.poses.length; poseIndex++) {
-      const offset = poseIndex * this.featureCount;
-      let distance = 0;
-      for (let feature = 0; feature < this.featureCount; feature++) {
-        const delta = features[feature] - this.featureData[offset + feature];
-        distance += delta * delta * (weights?.[feature] ?? 1);
-      }
+      const distance = this.distanceFor(features, poseIndex, weights);
       const result = { pose: this.poses[poseIndex], index: poseIndex, distance };
       let insertAt = results.findIndex(existing => distance < existing.distance);
       if (insertAt < 0) insertAt = results.length;
@@ -87,6 +102,7 @@ export class MotionMatchingDatabase {
 
 export class MotionMatchingController {
   current: MotionMatchResult | null = null;
+  private lastSwitchTime = Number.NEGATIVE_INFINITY;
 
   constructor(
     readonly animator: AnimatorComponent,
@@ -108,9 +124,19 @@ export class MotionMatchingController {
     if (!best) return null;
 
     if (this.current) {
-      if (best.index === this.current.index) return this.current;
-      if (elapsedSeconds < this.minimumSwitchIntervalSeconds) return this.current;
-      if (best.distance + this.minimumImprovement >= this.current.distance) return this.current;
+      const currentDistance = this.database.distanceFor(features, this.current.index, weights);
+      if (best.index === this.current.index) {
+        this.current = { ...best, distance: currentDistance };
+        return this.current;
+      }
+      if (elapsedSeconds - this.lastSwitchTime < this.minimumSwitchIntervalSeconds) {
+        this.current = { ...this.current, distance: currentDistance };
+        return this.current;
+      }
+      if (best.distance + this.minimumImprovement >= currentDistance) {
+        this.current = { ...this.current, distance: currentDistance };
+        return this.current;
+      }
     }
 
     if (!this.animator.play(best.pose.clip, this.fadeSeconds, true)) return null;
@@ -121,6 +147,7 @@ export class MotionMatchingController {
       action.play();
     }
     this.current = best;
+    this.lastSwitchTime = elapsedSeconds;
     return best;
   }
 }
