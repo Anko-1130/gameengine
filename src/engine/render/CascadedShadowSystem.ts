@@ -58,10 +58,11 @@ export class CascadedShadowSystem {
   }
 
   private updateCascadeMetadata(): void {
+    const camera = this.csm.camera as THREE.PerspectiveCamera | THREE.OrthographicCamera;
     for (let index = 0; index < this.csm.lights.length; index++) {
       const light = this.csm.lights[index];
       light.userData.aetherCascadeNear = index === 0
-        ? this.csm.camera.near
+        ? camera.near
         : this.csm.breaks[index - 1] * this.splitFar;
       light.userData.aetherCascadeFar = this.csm.breaks[index] * this.splitFar;
     }
