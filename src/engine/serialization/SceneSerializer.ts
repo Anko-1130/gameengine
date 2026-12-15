@@ -8,6 +8,7 @@ interface EntityDocument {
   id: number;
   name: string;
   active: boolean;
+  parentId?: number | null;
   transform?: {
     position: [number, number, number];
     rotation: [number, number, number];
@@ -48,6 +49,7 @@ export class SceneSerializer {
           id: entity.id,
           name: entity.name,
           active: entity.active,
+          parentId: entity.parentId,
           transform: transform ? {
             position: transform.position.toArray() as [number, number, number],
             rotation: [transform.rotation.x, transform.rotation.y, transform.rotation.z],
@@ -70,8 +72,10 @@ export class SceneSerializer {
 
     const scene = new Scene(document.name || 'Imported Scene');
     const loader = new THREE.ObjectLoader();
+    const idMap = new Map<number, number>();
     for (const record of document.entities) {
       const entity = scene.createEntity(record.name || 'Entity');
+      idMap.set(record.id, entity.id);
       entity.active = record.active !== false;
       if (record.transform) {
         const transform = entity.add(new Transform());
@@ -82,6 +86,13 @@ export class SceneSerializer {
       if ('visual' in record && record.visual) {
         const object = loader.parse(record.visual as never);
         entity.add(new Object3DComponent(object));
+      }
+    }
+    if (document.version === 2) {
+      for (const record of document.entities) {
+        const childId = idMap.get(record.id);
+        const parentId = record.parentId === null || record.parentId === undefined ? null : idMap.get(record.parentId);
+        if (childId !== undefined && (parentId === null || parentId !== undefined)) scene.setParent(childId, parentId);
       }
     }
     return scene;
