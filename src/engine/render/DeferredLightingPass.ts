@@ -31,6 +31,10 @@ uniform vec4 uCSMShadowParams[4];
 uniform vec4 uIrradianceProbePositionRadius[4];
 uniform vec3 uLocalIrradianceSH[36];
 uniform int uLocalIrradianceProbeCount;
+uniform samplerCube uReflectionProbe0;
+uniform samplerCube uReflectionProbe1;
+uniform vec4 uReflectionProbePositionRadius[2];
+uniform int uReflectionProbeCount;
 uniform vec3 uAmbientColor;
 uniform vec3 uHemisphereSky;
 uniform vec3 uHemisphereGround;
@@ -162,6 +166,29 @@ float sampleCSMShadow(vec3 worldPosition, vec3 worldNormal, float viewDepth) {
   return 1.0;
 }
 
+
+vec3 sampleProbeSpecular(int probeIndex, vec3 direction, float roughness) {
+  float spread = roughness * roughness * 0.24;
+  vec3 upAxis = abs(direction.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 tangent = normalize(cross(upAxis, direction));
+  vec3 bitangent = normalize(cross(direction, tangent));
+  vec3 result = vec3(0.0);
+  if (probeIndex == 0) {
+    result += textureCube(uReflectionProbe0, direction).rgb * 0.4;
+    result += textureCube(uReflectionProbe0, normalize(direction + tangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe0, normalize(direction - tangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe0, normalize(direction + bitangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe0, normalize(direction - bitangent * spread)).rgb * 0.15;
+  } else {
+    result += textureCube(uReflectionProbe1, direction).rgb * 0.4;
+    result += textureCube(uReflectionProbe1, normalize(direction + tangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe1, normalize(direction - tangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe1, normalize(direction + bitangent * spread)).rgb * 0.15;
+    result += textureCube(uReflectionProbe1, normalize(direction - bitangent * spread)).rgb * 0.15;
+  }
+  return result;
+}
+
 void main() {
   vec4 forwardColor = texture2D(tForwardColor, vUv);
   float depth = texture2D(tDepth, vUv).x;
@@ -212,6 +239,23 @@ void main() {
     globalIrradiance = mix(globalIrradiance, localIrradiance, clamp(localProbeWeight, 0.0, 1.0));
   }
   irradiance += globalIrradiance;
+  vec3 worldViewDirection = normalize(uInverseView[3].xyz - worldPosition);
+  vec3 worldReflectionDirection = reflect(-worldViewDirection, worldNormal);
+  vec3 probeSpecular = vec3(0.0);
+  float reflectionWeight = 0.0;
+  for (int reflectionIndex = 0; reflectionIndex < 2; reflectionIndex++) {
+    if (reflectionIndex >= uReflectionProbeCount) break;
+    vec4 probe = uReflectionProbePositionRadius[reflectionIndex];
+    float distanceRatio = distance(worldPosition, probe.xyz) / max(probe.w, 0.001);
+    float weight = 1.0 - smoothstep(0.55, 1.0, distanceRatio);
+    weight *= weight;
+    probeSpecular += sampleProbeSpecular(reflectionIndex, worldReflectionDirection, roughness) * weight;
+    reflectionWeight += weight;
+  }
+  if (reflectionWeight > 0.0001) {
+    probeSpecular /= reflectionWeight;
+    color += probeSpecular * fresnelSchlick(nDotV, f0) * (1.0 - roughness * 0.55);
+  }
   vec3 fAmbient = fresnelSchlick(nDotV, f0);
   vec3 diffuseAmbient = (1.0 - fAmbient) * (1.0 - metalness) * albedo / PI;
   color += diffuseAmbient * irradiance;
@@ -280,6 +324,7 @@ export class DeferredLightingPass extends Pass {
   private currentProbeCount = 0;
   private currentLocalProbeCount = 0;
   private currentShadowCascadeCount = 0;
+  private currentReflectionProbeCount = 0;
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
@@ -315,6 +360,10 @@ export class DeferredLightingPass extends Pass {
         uIrradianceProbePositionRadius: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
         uLocalIrradianceSH: { value: Array.from({ length: 36 }, () => new THREE.Vector3()) },
         uLocalIrradianceProbeCount: { value: 0 },
+        uReflectionProbe0: { value: null },
+        uReflectionProbe1: { value: null },
+        uReflectionProbePositionRadius: { value: Array.from({ length: 2 }, () => new THREE.Vector4()) },
+        uReflectionProbeCount: { value: 0 },
         uAmbientColor: { value: new THREE.Vector3() },
         uHemisphereSky: { value: new THREE.Vector3() },
         uHemisphereGround: { value: new THREE.Vector3() },
@@ -345,6 +394,10 @@ export class DeferredLightingPass extends Pass {
 
   get shadowCascadeCount(): number {
     return this.currentShadowCascadeCount;
+  }
+
+  get reflectionProbeCount(): number {
+    return this.currentReflectionProbeCount;
   }
 
   updateLightingState(): void {
@@ -396,6 +449,7 @@ export class DeferredLightingPass extends Pass {
     let probeCount = 0;
     let lightCount = 0;
     const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
+    const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
 
     const worldPosition = new THREE.Vector3();
     const worldDirection = new THREE.Vector3();
@@ -405,6 +459,24 @@ export class DeferredLightingPass extends Pass {
     const cameraWorldPosition = this.camera.getWorldPosition(new THREE.Vector3());
 
     this.scene.traverseVisible(object => {
+      const reflectionProbe = object.userData.aetherReflectionProbe as {
+        texture?: THREE.CubeTexture;
+        position?: THREE.Vector3;
+        influenceRadius?: number;
+        isDisposed?: boolean;
+      } | undefined;
+      if (reflectionProbe?.texture && reflectionProbe.position && !reflectionProbe.isDisposed) {
+        const radius = reflectionProbe.influenceRadius ?? 24;
+        if (Number.isFinite(radius) && radius > 0) {
+          reflectionProbes.push({
+            texture: reflectionProbe.texture,
+            position: reflectionProbe.position.clone(),
+            radius,
+            distanceSquared: reflectionProbe.position.distanceToSquared(cameraWorldPosition),
+          });
+        }
+      }
+
       const light = object as THREE.Light & {
         isAmbientLight?: boolean;
         isHemisphereLight?: boolean;
@@ -556,6 +628,21 @@ export class DeferredLightingPass extends Pass {
       }
     }
     this.material.uniforms.uLocalIrradianceProbeCount.value = localProbeCount;
+
+    reflectionProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    const reflectionCount = Math.min(2, reflectionProbes.length);
+    const reflectionPositions = this.material.uniforms.uReflectionProbePositionRadius.value as THREE.Vector4[];
+    for (let i = 0; i < 2; i++) {
+      reflectionPositions[i].set(0, 0, 0, 0);
+    }
+    this.material.uniforms.uReflectionProbe0.value = reflectionCount > 0 ? reflectionProbes[0].texture : null;
+    this.material.uniforms.uReflectionProbe1.value = reflectionCount > 1 ? reflectionProbes[1].texture : null;
+    for (let i = 0; i < reflectionCount; i++) {
+      const entry = reflectionProbes[i];
+      reflectionPositions[i].set(entry.position.x, entry.position.y, entry.position.z, entry.radius);
+    }
+    this.material.uniforms.uReflectionProbeCount.value = reflectionCount;
+
     let shadowCascadeCount = 0;
     while (shadowCascadeCount < 4 && csmAvailable[shadowCascadeCount]) shadowCascadeCount++;
     this.material.uniforms.uCSMCascadeCount.value = shadowCascadeCount;
@@ -564,6 +651,7 @@ export class DeferredLightingPass extends Pass {
     this.currentProbeCount = probeCount;
     this.currentLocalProbeCount = localProbeCount;
     this.currentShadowCascadeCount = shadowCascadeCount;
+    this.currentReflectionProbeCount = reflectionCount;
   }
 
   render(

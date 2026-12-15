@@ -9,6 +9,10 @@ export interface CascadedShadowOptions {
   lightColor?: THREE.ColorRepresentation;
   lightIntensity?: number;
   fade?: boolean;
+  shadowBias?: number;
+  normalBias?: number;
+  filterRadius?: number;
+  stabilize?: boolean;
 }
 
 /**
@@ -21,6 +25,10 @@ export class CascadedShadowSystem {
   private readonly splitFar: number;
   private readonly originalCallbacks = new Map<THREE.Material, THREE.Material['onBeforeCompile']>();
   private disposed = false;
+  private shadowBias: number;
+  private normalBias: number;
+  private filterRadius: number;
+  private stabilize: boolean;
 
   constructor(camera: THREE.Camera, scene: THREE.Scene, options: CascadedShadowOptions = {}) {
     const cascades = options.cascades ?? 3;
@@ -45,13 +53,19 @@ export class CascadedShadowSystem {
       lightMargin: 30,
     });
     this.csm.fade = options.fade ?? true;
+    this.shadowBias = options.shadowBias ?? -0.00012;
+    this.normalBias = options.normalBias ?? 0.018;
+    this.filterRadius = options.filterRadius ?? 2;
+    this.stabilize = options.stabilize ?? true;
+    this.validateShadowSettings(this.shadowBias, this.normalBias, this.filterRadius);
 
     for (const [index, light] of this.csm.lights.entries()) {
       light.userData.aetherCSMCascade = true;
       light.userData.aetherCascadeIndex = index;
       light.color.set(options.lightColor ?? '#ffe2c2');
-      light.shadow.bias = -0.00018;
-      light.shadow.normalBias = 0.025;
+      light.shadow.bias = this.shadowBias;
+      light.shadow.normalBias = this.normalBias;
+      light.shadow.radius = this.filterRadius;
     }
     this.csm.updateFrustums();
     this.updateCascadeMetadata();
@@ -114,6 +128,29 @@ export class CascadedShadowSystem {
     this.updateCascadeMetadata();
   }
 
+  setShadowQuality(options: { mapSize?: number; bias?: number; normalBias?: number; filterRadius?: number; stabilize?: boolean }): void {
+    const bias = options.bias ?? this.shadowBias;
+    const normalBias = options.normalBias ?? this.normalBias;
+    const filterRadius = options.filterRadius ?? this.filterRadius;
+    this.validateShadowSettings(bias, normalBias, filterRadius);
+    if (options.mapSize !== undefined) this.setShadowMapSize(options.mapSize);
+    this.shadowBias = bias;
+    this.normalBias = normalBias;
+    this.filterRadius = filterRadius;
+    if (options.stabilize !== undefined) this.stabilize = options.stabilize;
+    for (const light of this.csm.lights) {
+      light.shadow.bias = bias;
+      light.shadow.normalBias = normalBias;
+      light.shadow.radius = filterRadius;
+    }
+  }
+
+  private validateShadowSettings(bias: number, normalBias: number, filterRadius: number): void {
+    if (!Number.isFinite(bias) || Math.abs(bias) > 0.02) throw new RangeError('Shadow bias must be finite and within [-0.02, 0.02].');
+    if (!Number.isFinite(normalBias) || normalBias < 0 || normalBias > 2) throw new RangeError('Shadow normal bias must be within [0, 2].');
+    if (!Number.isFinite(filterRadius) || filterRadius < 0 || filterRadius > 12) throw new RangeError('Shadow filter radius must be within [0, 12].');
+  }
+
   setEnabled(enabled: boolean): void {
     for (const light of this.csm.lights) light.visible = enabled;
   }
@@ -122,6 +159,44 @@ export class CascadedShadowSystem {
     if (this.disposed) return;
     this.csm.camera.updateMatrixWorld(true);
     this.csm.update();
+    if (this.stabilize) this.stabilizeShadowCameras();
+  }
+
+  private stabilizeShadowCameras(): void {
+    const right = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const worldPosition = new THREE.Vector3();
+    const snappedPosition = new THREE.Vector3();
+    const delta = new THREE.Vector3();
+    const localPosition = new THREE.Vector3();
+    for (const light of this.csm.lights) {
+      const shadowCamera = light.shadow.camera as THREE.OrthographicCamera;
+      if (!shadowCamera.isOrthographicCamera) continue;
+      shadowCamera.updateMatrixWorld(true);
+      const elements = shadowCamera.matrixWorld.elements;
+      right.set(elements[0], elements[1], elements[2]).normalize();
+      up.set(elements[4], elements[5], elements[6]).normalize();
+      shadowCamera.getWorldPosition(worldPosition);
+      const width = Math.max(shadowCamera.right - shadowCamera.left, 0.001);
+      const height = Math.max(shadowCamera.top - shadowCamera.bottom, 0.001);
+      const mapWidth = Math.max(light.shadow.mapSize.x, 1);
+      const mapHeight = Math.max(light.shadow.mapSize.y, 1);
+      const texelX = width / mapWidth;
+      const texelY = height / mapHeight;
+      const offsetX = Math.round(worldPosition.dot(right) / texelX) * texelX - worldPosition.dot(right);
+      const offsetY = Math.round(worldPosition.dot(up) / texelY) * texelY - worldPosition.dot(up);
+      delta.copy(right).multiplyScalar(offsetX).addScaledVector(up, offsetY);
+      if (delta.lengthSq() <= 1e-12) continue;
+      snappedPosition.copy(worldPosition).add(delta);
+      if (shadowCamera.parent) {
+        localPosition.copy(snappedPosition);
+        shadowCamera.parent.worldToLocal(localPosition);
+        shadowCamera.position.copy(localPosition);
+      } else {
+        shadowCamera.position.copy(snappedPosition);
+      }
+      shadowCamera.updateMatrixWorld(true);
+    }
   }
 
   dispose(): void {
