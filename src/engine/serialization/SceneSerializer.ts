@@ -53,7 +53,7 @@ export class SceneSerializer {
             rotation: [transform.rotation.x, transform.rotation.y, transform.rotation.z],
             scale: transform.scale.toArray() as [number, number, number],
           } : undefined,
-          visual: visual ? visual.toJSON() as SerializedObject : undefined,
+          visual: visual ? visual.toJSON() as unknown as SerializedObject : undefined,
         };
       }),
     };
