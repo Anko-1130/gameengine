@@ -36,6 +36,8 @@ export class EngineRenderer {
     if (!object) { object=new THREE.Group(); object.name=entity.name; this.objects.set(entity.id,object); this.world.add(object); }
     object.visible=entity.active;
     if (transform) { object.position.copy(transform.position); object.rotation.copy(transform.rotation); object.scale.copy(transform.scale); }
+    const external=entity.components.get('Object3DComponent') as Object3DComponent|undefined;
+    if (external && object.children.length===0) object.add(external.object);
     const mesh=entity.components.get('MeshComponent') as MeshComponent|undefined;
     if (mesh && object.children.length===0) { const child=new THREE.Mesh(mesh.geometry,mesh.material); child.castShadow=true; child.receiveShadow=true; object.add(child); }
   }
