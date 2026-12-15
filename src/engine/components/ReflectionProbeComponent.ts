@@ -8,6 +8,7 @@ export interface ReflectionProbeOptions {
   far?: number;
   updateMode?: ReflectionProbeUpdateMode;
   intervalSeconds?: number;
+  influenceRadius?: number;
 }
 
 /**
@@ -20,6 +21,7 @@ export class ReflectionProbeComponent {
   readonly position = new THREE.Vector3();
   readonly updateMode: ReflectionProbeUpdateMode;
   readonly intervalSeconds: number;
+  readonly influenceRadius: number;
 
   private elapsed = 0;
   private dirty = true;
@@ -30,6 +32,7 @@ export class ReflectionProbeComponent {
     const near = options.near ?? 0.1;
     const far = options.far ?? 100;
     const interval = options.intervalSeconds ?? 1;
+    const influenceRadius = options.influenceRadius ?? 24;
 
     if (!Number.isInteger(resolution) || resolution < 16 || resolution > 2048) {
       throw new RangeError('Reflection probe resolution must be an integer from 16 to 2048.');
@@ -37,12 +40,16 @@ export class ReflectionProbeComponent {
     if (!Number.isFinite(near) || near <= 0 || !Number.isFinite(far) || far <= near) {
       throw new RangeError('Reflection probe clipping planes are invalid.');
     }
+    if (!Number.isFinite(influenceRadius) || influenceRadius <= 0) {
+      throw new RangeError('Reflection probe influenceRadius must be positive.');
+    }
     if (!Number.isFinite(interval) || interval <= 0) {
       throw new RangeError('Reflection probe intervalSeconds must be positive.');
     }
 
     this.updateMode = options.updateMode ?? 'on-demand';
     this.intervalSeconds = interval;
+    this.influenceRadius = influenceRadius;
     this.renderTarget = new THREE.WebGLCubeRenderTarget(resolution, {
       generateMipmaps: true,
       minFilter: THREE.LinearMipmapLinearFilter,

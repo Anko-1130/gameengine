@@ -158,6 +158,9 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
     if (wind) {
       batch.ownGeometry(activeGeometry);
       batch.ownMaterial(activeMaterial as THREE.Material);
+      if (windMaterialForDisposal && windMaterialForDisposal !== activeMaterial) {
+        batch.ownMaterial(windMaterialForDisposal as THREE.Material);
+      }
       if (depthMaterial) {
         batch.ownMaterial(depthMaterial);
         batch.mesh.customDepthMaterial = depthMaterial;

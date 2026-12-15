@@ -6,6 +6,7 @@ describe('ReflectionProbeComponent', () => {
   it('creates a cubemap target and tracks position dirtiness', () => {
     const probe = new ReflectionProbeComponent({ resolution: 64 });
     expect(probe.texture.mapping).toBe(THREE.CubeReflectionMapping);
+    expect(probe.influenceRadius).toBe(24);
     expect(probe.needsUpdate).toBe(true);
 
     probe.setPosition(new THREE.Vector3(2, 1, -3));
@@ -18,6 +19,7 @@ describe('ReflectionProbeComponent', () => {
     expect(() => new ReflectionProbeComponent({ resolution: 8 })).toThrow(RangeError);
     expect(() => new ReflectionProbeComponent({ near: 10, far: 2 })).toThrow(RangeError);
     expect(() => new ReflectionProbeComponent({ intervalSeconds: 0 })).toThrow(RangeError);
+    expect(() => new ReflectionProbeComponent({ influenceRadius: 0 })).toThrow(RangeError);
   });
 
   it('binds its cubemap to a physical material', () => {

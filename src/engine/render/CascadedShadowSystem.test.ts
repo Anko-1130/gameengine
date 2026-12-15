@@ -24,6 +24,9 @@ describe('CascadedShadowSystem', () => {
 
     system.setEnabled(false);
     system.setShadowMapSize(2048);
+    system.setShadowQuality({ bias: -0.0001, normalBias: 0.02, filterRadius: 3, stabilize: true });
+    expect(system.csm.lights.every(light => light.shadow.radius === 3)).toBe(true);
+    expect(() => system.setShadowQuality({ filterRadius: 20 })).toThrow(RangeError);
     system.update();
     system.dispose();
     expect(material.onBeforeCompile).toBe(original);

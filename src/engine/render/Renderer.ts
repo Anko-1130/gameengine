@@ -24,6 +24,7 @@ import { DeferredGBuffer } from './DeferredGBuffer';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
+import { GICaptureScheduler } from './GICaptureScheduler';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -77,6 +78,7 @@ export class EngineRenderer {
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
   private readonly environmentIrradiance: EnvironmentIrradiance;
+  private readonly giCaptureScheduler = new GICaptureScheduler();
   private readonly outputPass: OutputPass;
   private ssrEnabled = true;
   private deferredLightingEnabled = false;
@@ -212,6 +214,12 @@ export class EngineRenderer {
       },
     });
     this.renderGraph.addPass({
+      id: 'gi-capture-budget',
+      reads: ['scene', 'renderer'],
+      writes: ['gi-capture-state'],
+      execute: () => { void this.giCaptureScheduler.processFrame(1); },
+    });
+    this.renderGraph.addPass({
       id: 'reflection-probes',
       reads: ['scene', 'renderer', 'shadow-state'],
       writes: ['reflection-state'],
@@ -250,7 +258,13 @@ export class EngineRenderer {
     this.renderer.toneMappingExposure = this.profile.exposure;
     this.renderer.shadowMap.enabled = this.profile.shadows;
     this.cascadedShadows.setEnabled(this.profile.shadows);
-    this.cascadedShadows.setShadowMapSize(this.profile.shadowMapSize);
+    this.cascadedShadows.setShadowQuality({
+      mapSize: this.profile.shadowMapSize,
+      bias: quality === 'high' ? -0.00008 : quality === 'balanced' ? -0.00012 : -0.0002,
+      normalBias: quality === 'high' ? 0.012 : quality === 'balanced' ? 0.018 : 0.03,
+      filterRadius: quality === 'high' ? 3.5 : quality === 'balanced' ? 2 : 1,
+      stabilize: true,
+    });
     this.bloomPass.strength = this.profile.bloomStrength;
     this.ssrPass.resolutionScale = quality === 'high' ? 0.8 : quality === 'balanced' ? 0.55 : 0.32;
     this.deferredSSRPass.setQuality(quality);
@@ -329,6 +343,21 @@ export class EngineRenderer {
     } finally {
       helper.visible = wasVisible;
     }
+  }
+
+  requestLocalGICapture(
+    position: THREE.Vector3,
+    radius: number,
+    resolution = 32,
+  ): Promise<THREE.LightProbe | null> {
+    const capturePosition = position.clone();
+    return this.giCaptureScheduler.enqueue(() =>
+      this.captureLocalGI(capturePosition, radius, resolution),
+    );
+  }
+
+  get pendingGICaptures(): number {
+    return this.giCaptureScheduler.pendingCount;
   }
 
   async captureLocalGI(
@@ -560,6 +589,7 @@ export class EngineRenderer {
     this.environmentTarget?.dispose();
     this.deferredGBuffer.dispose();
     this.environmentIrradiance.dispose();
+    this.giCaptureScheduler.dispose();
     this.cascadedShadows.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
