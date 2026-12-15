@@ -7,6 +7,7 @@ describe('DeferredSSRPass', () => {
   it('supports quality changes and safe repeated disposal without a GPU target', () => {
     const gBuffer = new DeferredGBuffer({ supportsDeferredGBuffer: false });
     const pass = new DeferredSSRPass(gBuffer, new THREE.PerspectiveCamera());
+    expect(pass.enabled).toBe(true);
     pass.setQuality('mobile');
     pass.setQuality('balanced');
     pass.setQuality('high');
