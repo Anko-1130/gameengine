@@ -51,7 +51,7 @@ export class DeferredGBuffer {
   private disposed = false;
 
   constructor(
-    private readonly capabilities: Pick<RenderCapabilities, 'supportsDeferredGBuffer'>,
+    capabilities: Pick<RenderCapabilities, 'supportsDeferredGBuffer'>,
     width = 1,
     height = 1,
   ) {
