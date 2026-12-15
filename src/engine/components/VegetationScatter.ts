@@ -12,6 +12,7 @@ export interface VegetationFoliageOptions {
   transmissionStrength?: number;
   transmissionColor?: THREE.ColorRepresentation;
   thickness?: number;
+  transmissionWrap?: number;
 }
 
 export interface VegetationScatterOptions {
@@ -166,9 +167,11 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
     if (foliage) {
       const transmissionStrength = foliage.transmissionStrength ?? 0.65;
       const thickness = foliage.thickness ?? 0.35;
+      const transmissionWrap = foliage.transmissionWrap ?? 0.3;
       if (!Number.isFinite(transmissionStrength) || transmissionStrength < 0 || transmissionStrength > 2 ||
-          !Number.isFinite(thickness) || thickness < 0 || thickness > 1) {
-        throw new RangeError('Foliage transmission strength must be in [0, 2] and thickness in [0, 1].');
+          !Number.isFinite(thickness) || thickness < 0 || thickness > 1 ||
+          !Number.isFinite(transmissionWrap) || transmissionWrap < 0 || transmissionWrap > 1) {
+        throw new RangeError('Foliage transmission strength must be in [0, 2], thickness and wrap in [0, 1].');
       }
       const transmissionColor = new THREE.Color(foliage.transmissionColor ?? '#b7e58a');
       const foliageMaterial = activeMaterial.clone();
@@ -180,22 +183,61 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
         shader.uniforms.aetherFoliageTransmissionColor = { value: transmissionColor };
         shader.uniforms.aetherFoliageTransmissionStrength = { value: transmissionStrength };
         shader.uniforms.aetherFoliageThickness = { value: thickness };
+        shader.uniforms.aetherFoliageTransmissionWrap = { value: transmissionWrap };
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <common>',
           `#include <common>
 uniform vec3 aetherFoliageTransmissionColor;
 uniform float aetherFoliageTransmissionStrength;
-uniform float aetherFoliageThickness;`,
+uniform float aetherFoliageThickness;
+uniform float aetherFoliageTransmissionWrap;
+float aetherFoliageBackLighting(vec3 lightDirection) {
+  float backFaceNdotL = max(dot(-normal, lightDirection), 0.0);
+  float wrapped = clamp((backFaceNdotL + aetherFoliageTransmissionWrap) /
+    (1.0 + aetherFoliageTransmissionWrap), 0.0, 1.0);
+  return wrapped * exp(-aetherFoliageThickness * 2.0);
+}`,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <lights_fragment_end>',
           `#include <lights_fragment_end>
 #if NUM_DIR_LIGHTS > 0
   for (int aetherLightIndex = 0; aetherLightIndex < NUM_DIR_LIGHTS; aetherLightIndex++) {
-    float aetherBackLight = max(dot(-normal, directionalLights[aetherLightIndex].direction), 0.0);
-    float aetherWrap = aetherBackLight * (0.35 + 0.65 * aetherFoliageThickness);
+    float transmittance = aetherFoliageBackLighting(directionalLights[aetherLightIndex].direction);
     reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
-      directionalLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * aetherWrap;
+      directionalLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
+  }
+#endif
+#if NUM_POINT_LIGHTS > 0
+  for (int aetherLightIndex = 0; aetherLightIndex < NUM_POINT_LIGHTS; aetherLightIndex++) {
+    vec3 toPointLight = pointLights[aetherLightIndex].position - geometryPosition;
+    float pointDistance = length(toPointLight);
+    vec3 pointDirection = toPointLight / max(pointDistance, 0.0001);
+    float pointAttenuation = getDistanceAttenuation(
+      pointDistance, pointLights[aetherLightIndex].distance, pointLights[aetherLightIndex].decay
+    );
+    float transmittance = aetherFoliageBackLighting(pointDirection) * pointAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+      pointLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
+  }
+#endif
+#if NUM_SPOT_LIGHTS > 0
+  for (int aetherLightIndex = 0; aetherLightIndex < NUM_SPOT_LIGHTS; aetherLightIndex++) {
+    vec3 toSpotLight = spotLights[aetherLightIndex].position - geometryPosition;
+    float spotDistance = length(toSpotLight);
+    vec3 spotDirectionToLight = toSpotLight / max(spotDistance, 0.0001);
+    float spotAngle = dot(spotDirectionToLight, spotLights[aetherLightIndex].direction);
+    float spotAttenuation = getSpotAttenuation(
+      spotLights[aetherLightIndex].coneCos,
+      spotLights[aetherLightIndex].penumbraCos,
+      spotAngle
+    );
+    spotAttenuation *= getDistanceAttenuation(
+      spotDistance, spotLights[aetherLightIndex].distance, spotLights[aetherLightIndex].decay
+    );
+    float transmittance = aetherFoliageBackLighting(spotDirectionToLight) * spotAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+      spotLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif`,
         );

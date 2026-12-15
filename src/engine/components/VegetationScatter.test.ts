@@ -11,7 +11,7 @@ describe('VegetationScatter foliage shading', () => {
       areaX: 4,
       areaZ: 4,
       heightAt: () => 0,
-      foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4 },
+      foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4, transmissionWrap: 0.35 },
     });
     const material = batch.mesh.material as THREE.MeshStandardMaterial;
     expect(material).not.toBe(sourceMaterial);
@@ -28,6 +28,8 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.uniforms.aetherFoliageTransmissionStrength.value).toBe(0.8);
     expect(shader.fragmentShader).toContain('aetherFoliageTransmissionColor');
     expect(shader.fragmentShader).toContain('directionalLights[aetherLightIndex].color');
+    expect(shader.fragmentShader).toContain('pointLights[aetherLightIndex].color');
+    expect(shader.fragmentShader).toContain('spotLights[aetherLightIndex].color');
     batch.dispose();
     geometry.dispose();
     sourceMaterial.dispose();

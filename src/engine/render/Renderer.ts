@@ -62,6 +62,8 @@ export class EngineRenderer {
   readonly transformControls: TransformControls;
   readonly capabilities: RenderCapabilities;
   private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
+  private readonly reflectionProbePMREMs = new Map<number, THREE.WebGLCubeRenderTarget>();
+  private readonly dirtyReflectionProbeIds = new Set<number>();
   private readonly cascadedShadows: CascadedShadowSystem;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
@@ -225,8 +227,38 @@ export class EngineRenderer {
       writes: ['reflection-state'],
       after: ['cascaded-shadows'],
       execute: context => {
-        for (const { probe, owner } of this.reflectionProbes.values()) {
-          probe.update(this.renderer, this.world, context.deltaSeconds, owner);
+        for (const [id, { probe, owner }] of this.reflectionProbes) {
+          if (probe.update(this.renderer, this.world, context.deltaSeconds, owner)) {
+            this.dirtyReflectionProbeIds.add(id);
+          }
+          const filtered = this.reflectionProbePMREMs.get(id);
+          owner.userData.aetherReflectionProbe = filtered ? {
+            texture: filtered.texture,
+            position: probe.position,
+            influenceRadius: probe.influenceRadius,
+            maxLod: Math.max(0, filtered.texture.mipmaps.length - 1),
+            isDisposed: probe.isDisposed,
+          } : undefined;
+        }
+
+        // GGX prefiltering is expensive. Process at most one changed local probe
+        // per frame and keep the previous valid PMREM until its replacement exists.
+        const nextDirtyId = this.dirtyReflectionProbeIds.values().next().value as number | undefined;
+        if (nextDirtyId !== undefined) {
+          const entry = this.reflectionProbes.get(nextDirtyId);
+          if (entry && !entry.probe.isDisposed) {
+            const nextPMREM = this.pmrem.fromCubemap(entry.probe.texture) as THREE.WebGLCubeRenderTarget;
+            this.reflectionProbePMREMs.get(nextDirtyId)?.dispose();
+            this.reflectionProbePMREMs.set(nextDirtyId, nextPMREM);
+            entry.owner.userData.aetherReflectionProbe = {
+              texture: nextPMREM.texture,
+              position: entry.probe.position,
+              influenceRadius: entry.probe.influenceRadius,
+              maxLod: Math.max(0, nextPMREM.texture.mipmaps.length - 1),
+              isDisposed: entry.probe.isDisposed,
+            };
+          }
+          this.dirtyReflectionProbeIds.delete(nextDirtyId);
         }
       },
     });
@@ -452,7 +484,12 @@ export class EngineRenderer {
       if (!probe || !owner) continue;
       liveProbeIds.add(entity.id);
       const previous = this.reflectionProbes.get(entity.id);
-      if (previous && previous.probe !== probe) previous.probe.dispose();
+      if (previous && previous.probe !== probe) {
+        previous.probe.dispose();
+        this.reflectionProbePMREMs.get(entity.id)?.dispose();
+        this.reflectionProbePMREMs.delete(entity.id);
+        this.dirtyReflectionProbeIds.delete(entity.id);
+      }
       this.reflectionProbes.set(entity.id, { probe, owner });
       owner.updateWorldMatrix(true, false);
       probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
@@ -460,6 +497,10 @@ export class EngineRenderer {
     for (const [id, entry] of this.reflectionProbes) {
       if (!liveProbeIds.has(id)) {
         entry.probe.dispose();
+        this.reflectionProbePMREMs.get(id)?.dispose();
+        this.reflectionProbePMREMs.delete(id);
+        this.dirtyReflectionProbeIds.delete(id);
+        delete entry.owner.userData.aetherReflectionProbe;
         this.reflectionProbes.delete(id);
       }
     }
@@ -593,6 +634,9 @@ export class EngineRenderer {
     this.cascadedShadows.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
+    for (const target of this.reflectionProbePMREMs.values()) target.dispose();
+    this.reflectionProbePMREMs.clear();
+    this.dirtyReflectionProbeIds.clear();
     this.pmrem.dispose();
     this.renderer.dispose();
     this.objects.clear();
