@@ -358,11 +358,12 @@ export default function App() {
         <div className="tool-group right-tools">
           <label className="quality-control">QUALITY<select value={quality} onChange={e => setQuality(e.target.value as RenderQuality)}><option value="mobile">MOBILE</option><option value="balanced">BALANCED</option><option value="high">HIGH</option></select></label>
           <label className="bloom-control"><input type="checkbox" checked={bloom} onChange={e => setBloom(e.target.checked)} /> BLOOM</label>
-          <label className="bloom-control"><input type="checkbox" checked={ssr} onChange={e => setSsr(e.target.checked)} /> SSR</label>
+          <label className="bloom-control"><input type="checkbox" checked={ssr} disabled={deferredGBuffer} onChange={e => setSsr(e.target.checked)} /> SSR</label>
           <label className="bloom-control"><input type="checkbox" checked={gtao} onChange={e => setGtao(e.target.checked)} /> GTAO</label>
           <label className="bloom-control"><input type="checkbox" checked={environmentGI} onChange={e => setEnvironmentGI(e.target.checked)} /> GI</label>
-          <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> G-BUFFER</label>
+          <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> DEFERRED</label>
           <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
+          <button className="tool" onClick={() => { const renderer = rendererRef.current; if (renderer) void renderer.captureDynamicGI().then(ok => notify(ok ? 'Dynamic scene GI probe refreshed' : 'Dynamic scene GI refresh skipped')); }}><Sun size={14} /> CAPTURE GI</button>
           <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
         </div>
       </nav>

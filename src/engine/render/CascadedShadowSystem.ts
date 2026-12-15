@@ -46,7 +46,9 @@ export class CascadedShadowSystem {
     });
     this.csm.fade = options.fade ?? true;
 
-    for (const light of this.csm.lights) {
+    for (const [index, light] of this.csm.lights.entries()) {
+      light.userData.aetherCSMCascade = true;
+      light.userData.aetherCascadeIndex = index;
       light.color.set(options.lightColor ?? '#ffe2c2');
       light.shadow.bias = -0.00018;
       light.shadow.normalBias = 0.025;

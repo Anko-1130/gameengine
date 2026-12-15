@@ -53,6 +53,9 @@ export class EnvironmentIrradiance {
     });
     target.texture.colorSpace = THREE.NoColorSpace;
     const camera = new THREE.CubeCamera(0.1, 100, target);
+    const previousProbe = this.probe;
+    const temporarilyRemoveProbe = previousProbe !== null && source === this.world;
+    if (temporarilyRemoveProbe && previousProbe) this.world.remove(previousProbe);
 
     const previousToneMapping = this.renderer.toneMapping;
     const previousOutputColorSpace = this.renderer.outputColorSpace;
@@ -63,6 +66,11 @@ export class EnvironmentIrradiance {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
       camera.update(this.renderer, source);
+      // The capture is complete now; restore the previous probe while the
+      // asynchronous cubemap readback is in flight.
+      if (temporarilyRemoveProbe && previousProbe && this.probe === previousProbe) {
+        this.world.add(previousProbe);
+      }
 
       const nextProbe = await LightProbeGenerator.fromCubeRenderTarget(this.renderer, target);
       if (this.disposed || generation !== this.generation) return false;
@@ -75,6 +83,12 @@ export class EnvironmentIrradiance {
     } finally {
       this.renderer.toneMapping = previousToneMapping;
       this.renderer.outputColorSpace = previousOutputColorSpace;
+      if (
+        temporarilyRemoveProbe && previousProbe && this.probe === previousProbe &&
+        !this.disposed && previousProbe.parent !== this.world
+      ) {
+        this.world.add(previousProbe);
+      }
       target.dispose();
     }
   }

@@ -8,7 +8,7 @@ layout(location = 3) out vec4 aetherGBufferEmissiveAO;
 `;
 
 const OUTPUT_WRITES = `
-aetherGBufferNormalRoughness = vec4(normalize(normal) * 0.5 + 0.5, roughnessFactor);
+aetherGBufferNormalRoughness = vec4(normalize(normal) * 0.5 + 0.5, max(roughnessFactor, 0.04));
 aetherGBufferAlbedoMetalness = vec4(diffuseColor.rgb, metalnessFactor);
 aetherGBufferEmissiveAO = vec4(totalEmissiveRadiance, 1.0);
 `;
