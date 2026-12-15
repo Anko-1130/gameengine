@@ -14,6 +14,8 @@ import { MeshComponent, Object3DComponent, InstancedMeshComponent, LODComponent 
 import { AdaptiveResolutionController } from './AdaptiveResolutionController';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { detectWebGL2Capabilities, type RenderCapabilities } from './RenderCapabilities';
+import { CascadedShadowSystem } from './CascadedShadowSystem';
+import { TerrainComponent } from '../components/TerrainComponent';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -51,9 +53,10 @@ export class EngineRenderer {
   readonly transformControls: TransformControls;
   readonly capabilities: RenderCapabilities;
   private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
+  private readonly cascadedShadows: CascadedShadowSystem;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
-  private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | undefined>();
+  private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
   private selectedId: number | null = null;
   private selectedTransform: Transform | undefined;
   private readonly pmrem: THREE.PMREMGenerator;
@@ -104,21 +107,16 @@ export class EngineRenderer {
 
     const hemi = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.55);
     this.world.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffe2c2, 3.0);
-    sun.name = 'Key Sun';
-    sun.position.set(8, 14, 7);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
-    sun.shadow.camera.near = 0.5;
-    sun.shadow.camera.far = 90;
-    sun.shadow.camera.left = -24;
-    sun.shadow.camera.right = 24;
-    sun.shadow.camera.top = 24;
-    sun.shadow.camera.bottom = -24;
-    sun.shadow.bias = -0.00018;
-    sun.shadow.normalBias = 0.025;
-    this.world.add(sun);
     this.world.add(new THREE.AmbientLight(0xffffff, 0.16));
+    this.cascadedShadows = new CascadedShadowSystem(this.camera, this.world, {
+      cascades: 3,
+      shadowMapSize: profile.shadowMapSize,
+      maxDistance: 180,
+      lightDirection: new THREE.Vector3(-8, -14, -7),
+      lightColor: '#ffe2c2',
+      lightIntensity: 1,
+      fade: true,
+    });
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
@@ -151,9 +149,9 @@ export class EngineRenderer {
     this.profile = { ...RENDER_PROFILES[quality] };
     this.renderer.toneMappingExposure = this.profile.exposure;
     this.renderer.shadowMap.enabled = this.profile.shadows;
+    this.cascadedShadows.setEnabled(this.profile.shadows);
+    this.cascadedShadows.setShadowMapSize(this.profile.shadowMapSize);
     this.bloomPass.strength = this.profile.bloomStrength;
-    const sun = this.world.getObjectByName('Key Sun') as THREE.DirectionalLight | undefined;
-    if (sun) sun.shadow.mapSize.set(this.profile.shadowMapSize, this.profile.shadowMapSize);
     this.resize();
   }
 
@@ -298,21 +296,25 @@ export class EngineRenderer {
     const external = entity.get(Object3DComponent);
     const instanced = entity.get(InstancedMeshComponent);
     const lod = entity.get(LODComponent);
+    const terrain = entity.get(TerrainComponent);
     const mesh = entity.get(MeshComponent);
-    const source = external ?? instanced ?? lod ?? mesh;
+    const source = external ?? instanced ?? lod ?? terrain ?? mesh;
     if (visualRoot && this.visualSources.get(entity.id) !== source) {
       visualRoot.clear();
       if (external) visualRoot.add(external.object);
       else if (instanced) visualRoot.add(instanced.createObject());
       else if (lod) visualRoot.add(lod.createObject());
+      else if (terrain) visualRoot.add(terrain.createObject());
       else if (mesh) visualRoot.add(mesh.createObject());
       this.visualSources.set(entity.id, source);
       visualRoot.traverse(child => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
+        const renderable = child as THREE.Mesh;
+        if (renderable.isMesh) {
+          renderable.castShadow = true;
+          renderable.receiveShadow = true;
         }
       });
+      this.cascadedShadows.registerObject(visualRoot);
     } else if (instanced) {
       instanced.commit();
     }
@@ -336,6 +338,7 @@ export class EngineRenderer {
 
   render(deltaSeconds = 0): void {
     this.controls.update();
+    this.cascadedShadows.update();
     for (const { probe, owner } of this.reflectionProbes.values()) {
       probe.update(this.renderer, this.world, deltaSeconds, owner);
     }
@@ -357,6 +360,7 @@ export class EngineRenderer {
     this.controls.dispose();
     this.composer.dispose();
     this.environmentTarget?.dispose();
+    this.cascadedShadows.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
     this.pmrem.dispose();
