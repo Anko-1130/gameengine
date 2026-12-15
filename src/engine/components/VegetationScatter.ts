@@ -8,6 +8,12 @@ export interface VegetationWindOptions {
   gustStrength?: number;
 }
 
+export interface VegetationFoliageOptions {
+  transmissionStrength?: number;
+  transmissionColor?: THREE.ColorRepresentation;
+  thickness?: number;
+}
+
 export interface VegetationScatterOptions {
   count: number;
   areaX: number;
@@ -25,6 +31,7 @@ export interface VegetationScatterOptions {
   colorJitter?: number;
   hueJitter?: number;
   wind?: VegetationWindOptions;
+  foliage?: VegetationFoliageOptions;
 }
 
 /** Deterministic, seeded vegetation placement using one GPU instanced batch. */
@@ -154,9 +161,59 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
       injectWind(depthMaterial, uniform => { depthWindTimeUniform = uniform; }, '|aether-vegetation-wind-depth-v2');
     }
 
+    const windMaterialForDisposal = wind ? activeMaterial : undefined;
+    const foliage = options.foliage;
+    if (foliage) {
+      const transmissionStrength = foliage.transmissionStrength ?? 0.65;
+      const thickness = foliage.thickness ?? 0.35;
+      if (!Number.isFinite(transmissionStrength) || transmissionStrength < 0 || transmissionStrength > 2 ||
+          !Number.isFinite(thickness) || thickness < 0 || thickness > 1) {
+        throw new RangeError('Foliage transmission strength must be in [0, 2] and thickness in [0, 1].');
+      }
+      const transmissionColor = new THREE.Color(foliage.transmissionColor ?? '#b7e58a');
+      const foliageMaterial = activeMaterial.clone();
+      foliageMaterial.side = THREE.DoubleSide;
+      const originalProgramCacheKey = foliageMaterial.customProgramCacheKey;
+      const originalCompile = foliageMaterial.onBeforeCompile;
+      foliageMaterial.onBeforeCompile = (shader, activeRenderer) => {
+        originalCompile.call(foliageMaterial, shader, activeRenderer);
+        shader.uniforms.aetherFoliageTransmissionColor = { value: transmissionColor };
+        shader.uniforms.aetherFoliageTransmissionStrength = { value: transmissionStrength };
+        shader.uniforms.aetherFoliageThickness = { value: thickness };
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 aetherFoliageTransmissionColor;
+uniform float aetherFoliageTransmissionStrength;
+uniform float aetherFoliageThickness;`,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+  for (int aetherLightIndex = 0; aetherLightIndex < NUM_DIR_LIGHTS; aetherLightIndex++) {
+    float aetherBackLight = max(dot(-normal, directionalLights[aetherLightIndex].direction), 0.0);
+    float aetherWrap = aetherBackLight * (0.35 + 0.65 * aetherFoliageThickness);
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+      directionalLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * aetherWrap;
+  }
+#endif`,
+        );
+      };
+      foliageMaterial.customProgramCacheKey = () =>
+        originalProgramCacheKey.call(foliageMaterial) + '|aether-foliage-transmission-v1';
+      activeMaterial = foliageMaterial;
+      if (!depthMaterial) depthMaterial = new THREE.MeshDepthMaterial();
+      depthMaterial.side = THREE.DoubleSide;
+      const sourceMaterial = activeMaterial as THREE.MeshStandardMaterial;
+      depthMaterial.map = sourceMaterial.map;
+      depthMaterial.alphaMap = sourceMaterial.alphaMap;
+      depthMaterial.alphaTest = sourceMaterial.alphaTest;
+    }
+
     const batch = new InstancedMeshComponent(activeGeometry, activeMaterial, Math.max(1, count), 0);
-    if (wind) {
-      batch.ownGeometry(activeGeometry);
+    if (wind || foliage) {
+      if (wind) batch.ownGeometry(activeGeometry);
       batch.ownMaterial(activeMaterial as THREE.Material);
       if (windMaterialForDisposal && windMaterialForDisposal !== activeMaterial) {
         batch.ownMaterial(windMaterialForDisposal as THREE.Material);
