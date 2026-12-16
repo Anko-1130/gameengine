@@ -436,6 +436,9 @@ export class EngineRenderer {
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (probe && this.giProbeVolume === volume && !volume.isDisposed) {
+            // Volume-owned probes are sampled from the 3D grid; keeping them in
+            // the scene as well would make deferred lighting accumulate them twice.
+            this.world.remove(probe);
             this.world.updateMatrixWorld(true);
             const occlusion = volume.estimateOcclusion(position, occluders);
             volume.setProbe(index, probe, occlusion);
