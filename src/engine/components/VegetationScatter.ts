@@ -44,9 +44,10 @@ function installVegetationGpuFrustumCulling(
   mesh: THREE.InstancedMesh,
   geometry: THREE.BufferGeometry,
   materials: THREE.Material[],
+  deformationMargin = 0,
 ): (camera: THREE.Camera) => void {
   geometry.computeBoundingSphere();
-  const geometryRadius = geometry.boundingSphere?.radius ?? 1;
+  const geometryRadius = (geometry.boundingSphere?.radius ?? 1) + Math.max(deformationMargin, 0);
   const projectionView = new THREE.Matrix4();
   const frustum = new THREE.Frustum();
   const planes = Array.from({ length: 6 }, () => new THREE.Vector4());
@@ -168,7 +169,7 @@ export class VegetationScatter {
       return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
     };
 
-    const gpuCulling = options.gpuCulling ?? true;
+    const gpuCulling = options.gpuCulling ?? count >= 1024;
     let activeMaterial = material;
     let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
@@ -447,6 +448,7 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
       if (gpuCulling && depthMaterial) {
         updateGpuCull = installVegetationGpuFrustumCulling(
           batch.mesh, activeGeometry, [activeMaterial, depthMaterial],
+          wind ? windAmplitude * 1.5 : 0,
         );
       }
       const previousOnBeforeRender = batch.mesh.onBeforeRender;
