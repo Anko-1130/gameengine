@@ -245,6 +245,7 @@ export class VolumetricFogPass extends Pass {
   private frameIndex = 0;
   private disposed = false;
   private readonly cameraPositionScratch = new THREE.Vector3();
+  private readonly towardCameraScratch = new THREE.Vector3();
   private readonly localLightCandidatePool: Array<{
     light: THREE.PointLight | THREE.SpotLight;
     position: THREE.Vector3;
@@ -483,7 +484,7 @@ export class VolumetricFogPass extends Pass {
       if ((local as THREE.SpotLight).isSpotLight) {
         const spot = local as THREE.SpotLight;
         spot.getWorldDirection(candidate.direction).normalize();
-        const towardCamera = cameraPosition.clone().sub(candidate.position);
+        const towardCamera = this.towardCameraScratch.copy(cameraPosition).sub(candidate.position);
         const distanceToCamera = Math.max(towardCamera.length(), 0.001);
         towardCamera.multiplyScalar(1 / distanceToCamera);
         const outer = Math.cos(spot.angle);
