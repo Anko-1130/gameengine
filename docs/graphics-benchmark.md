@@ -28,10 +28,24 @@ GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT
 
 ## Aether run example
 
-Set the renderer resolution before constructing the runner. The report records the actual drawing-buffer resolution unless an explicit label is supplied.
+Set the canvas CSS size before constructing the renderer. Then call `resize()` to update the drawing buffer and deferred targets. The report records the actual drawing-buffer resolution unless an explicit label is supplied.
 
 ```ts
+import * as THREE from 'three';
+import { EngineRenderer } from '../engine/render/Renderer';
+import { Scene as AetherScene } from '../engine/core/Scene';
+import { Transform } from '../engine/components/Transform';
+import { ReflectionProbeComponent } from '../engine/components/ReflectionProbeComponent';
+import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import { GraphicsBenchmarkRunner, graphicsBenchmarkReportsToCSV } from '../engine/render/GraphicsBenchmarkRunner';
+import { createGraphicsBenchmarkScene } from '../engine/render/GraphicsBenchmarkScene';
+
+const canvas = document.querySelector<HTMLCanvasElement>('#engine-canvas');
+if (!canvas) throw new Error('Missing #engine-canvas');
+canvas.style.width = '1920px';
+canvas.style.height = '1080px';
 const engineRenderer = new EngineRenderer(canvas);
+engineRenderer.resize();
 engineRenderer.setQuality('high');
 engineRenderer.setDeferredGBufferEnabled(true);
 
@@ -78,6 +92,7 @@ engineRenderer.dispose();
 For local box reflections, create a ReflectionProbeComponent on an ECS entity and sync that scene with EngineRenderer:
 
 ```ts
+const ecsScene = new AetherScene('Graphics Benchmark');
 const probeEntity = ecsScene.createEntity('Benchmark Corridor Box Probe');
 probeEntity.add(new Transform()).position.set(0, 2.5, -5);
 probeEntity.add(new ReflectionProbeComponent({
@@ -86,6 +101,9 @@ probeEntity.add(new ReflectionProbeComponent({
   boxHalfExtents: new THREE.Vector3(4.2, 2.5, 8),
 }));
 engineRenderer.sync(ecsScene);
+
+// Dispose this ECS scene after the benchmark capture is complete.
+// ecsScene.dispose();
 ```
 
 The volume and probe capture budgets are intentionally progressive. Wait for volume.isComplete before recording; the reflection probe performs its first capture as part of the renderer's probe update pass.
