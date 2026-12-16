@@ -267,12 +267,16 @@ export class GIProbeVolume {
     const raycaster = new THREE.Raycaster();
     raycaster.near = 0.01;
     raycaster.far = maxDistance;
+    const intersections: THREE.Intersection[] = [];
     let visibilitySum = 0;
     const bentNormal = new THREE.Vector3();
     for (const direction of this.occlusionSampleDirections) {
       raycaster.set(position, direction);
-      const hit = raycaster.intersectObjects(occluders, true)[0];
-      const openness = hit ? THREE.MathUtils.clamp(hit.distance / maxDistance, 0, 1) : 1;
+      const blocked = raycaster.intersectObjects(occluders, true, intersections).length > 0;
+      intersections.length = 0;
+      // Visibility is a first-hit test, not a normalized blocker distance.
+      // Treating a close wall as fractionally visible was leaking GI through it.
+      const openness = blocked ? 0 : 1;
       visibilitySum += openness;
       bentNormal.addScaledVector(direction, openness);
     }
