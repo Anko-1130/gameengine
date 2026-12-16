@@ -37,6 +37,9 @@ describe('deferred spot light shadows', () => {
     expect(pass.spotShadowCount).toBe(0);
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('sampleSpotShadow');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('filterRadius');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('findSpotBlockerDepth');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('averageBlockerDepth');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('iteration < 8');
     pass.dispose();
   });
 });
