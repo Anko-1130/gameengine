@@ -148,6 +148,13 @@ vec3 evaluateLocalIrradianceSH(vec3 n, int offset) {
   return max(result, vec3(0.0)) * uSHIntensity;
 }
 
+float sampleCSMDepth(int cascadeIndex, vec3 coordinate) {
+  if (cascadeIndex == 0) return texture(uCSMShadowMap0, coordinate);
+  if (cascadeIndex == 1) return texture(uCSMShadowMap1, coordinate);
+  if (cascadeIndex == 2) return texture(uCSMShadowMap2, coordinate);
+  return texture(uCSMShadowMap3, coordinate);
+}
+
 float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal) {
   vec3 biasedPosition = worldPosition + worldNormal * uCSMShadowParams[cascadeIndex].y;
   vec4 shadowPosition = uCSMShadowMatrices[cascadeIndex] * vec4(biasedPosition, 1.0);
@@ -161,36 +168,23 @@ float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal)
   float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
   vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5) * penumbraScale;
   vec3 compareCoordinate = vec3(coordinate.xy, coordinate.z + uCSMShadowParams[cascadeIndex].x);
-  float visibility = 1.0;
-  if (cascadeIndex == 0) {
-    visibility = (
-      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else if (cascadeIndex == 1) {
-    visibility = (
-      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else if (cascadeIndex == 2) {
-    visibility = (
-      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else {
-    visibility = (
-      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
+
+  // A 3x3 tent kernel suppresses the four-tap cross/diagonal artifacts while
+  // keeping the footprint bounded by the existing per-cascade filter radius.
+  float visibility = 0.0;
+  float totalWeight = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float weightX = x == 0 ? 2.0 : 1.0;
+      float weightY = y == 0 ? 2.0 : 1.0;
+      float weight = weightX * weightY;
+      vec3 sampleCoordinate = compareCoordinate +
+        vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
+      visibility += sampleCSMDepth(cascadeIndex, sampleCoordinate) * weight;
+      totalWeight += weight;
+    }
   }
+  visibility /= max(totalWeight, 1.0);
   return mix(1.0, visibility, uCSMShadowParams[cascadeIndex].w);
 }
 
