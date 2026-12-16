@@ -168,7 +168,7 @@ namespace Aether.Graphics
         {
             MetricSummary cpu = Summarize(cpuSamples);
             MetricSummary gpu = Summarize(gpuSamples);
-            bool gpuTimingAvailable = gpu != null;
+            bool gpuTimingAvailable = gpuSamples.Count > 0 && gpu != null;
             string resolution = $"{Screen.width}x{Screen.height}";
 
             string[] columns =
@@ -185,7 +185,7 @@ namespace Aether.Graphics
                 "Aether Graphics Benchmark - PBR GI Interior",
                 qualityProfile,
                 resolution,
-                FrameTimingManager.IsFeatureEnabled().ToString(),
+                gpuTimingAvailable.ToString(),
                 gpuSamples.Count.ToString(CultureInfo.InvariantCulture),
                 cpuSamples.Count.ToString(CultureInfo.InvariantCulture),
                 Format(cpu.average),
