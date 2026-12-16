@@ -76,6 +76,21 @@ uniform vec3 uCameraPosition;
 uniform vec3 uFogColor;
 uniform vec3 uLightColor;
 uniform vec3 uLightDirection;
+uniform mat4 uView;
+uniform int uLocalLightCount;
+uniform vec4 uLocalLightPositionRange[4];
+uniform vec4 uLocalLightColorIntensity[4];
+uniform vec4 uLocalLightDirectionCone[4];
+uniform int uLocalLightType[4];
+uniform sampler2D uVolumetricShadowMap0;
+uniform sampler2D uVolumetricShadowMap1;
+uniform sampler2D uVolumetricShadowMap2;
+uniform sampler2D uVolumetricShadowMap3;
+uniform mat4 uVolumetricShadowMatrix[4];
+uniform vec2 uVolumetricCascadeRanges[4];
+uniform vec2 uVolumetricShadowMapSizes[4];
+uniform vec4 uVolumetricShadowParams[4];
+uniform int uVolumetricShadowCascadeCount;
 uniform vec2 uResolution;
 uniform float uDensity;
 uniform float uBaseHeight;
@@ -101,6 +116,70 @@ float henyeyGreenstein(float cosineAngle, float g) {
   float g2 = g * g;
   float denominator = pow(max(1.0 + g2 - 2.0 * g * cosineAngle, 0.001), 1.5);
   return (1.0 - g2) / (12.5663706144 * denominator);
+}
+float readVolumetricShadowDepth(int cascadeIndex, vec2 uv) {
+  if (cascadeIndex == 0) return texture2D(uVolumetricShadowMap0, uv).r;
+  if (cascadeIndex == 1) return texture2D(uVolumetricShadowMap1, uv).r;
+  if (cascadeIndex == 2) return texture2D(uVolumetricShadowMap2, uv).r;
+  return texture2D(uVolumetricShadowMap3, uv).r;
+}
+float volumetricDirectionalVisibility(vec3 worldPosition) {
+  if (uVolumetricShadowCascadeCount <= 0) return 1.0;
+  float viewDepth = -(uView * vec4(worldPosition, 1.0)).z;
+  int cascadeIndex = -1;
+  for (int i = 0; i < 4; i++) {
+    if (i >= uVolumetricShadowCascadeCount) break;
+    vec2 range = uVolumetricCascadeRanges[i];
+    if (viewDepth >= range.x && viewDepth <= range.y) {
+      cascadeIndex = i;
+      break;
+    }
+  }
+  if (cascadeIndex < 0) return 1.0;
+  vec4 projected = uVolumetricShadowMatrix[cascadeIndex] * vec4(worldPosition, 1.0);
+  vec3 coordinate = projected.xyz / max(abs(projected.w), 0.000001);
+  if (coordinate.x < 0.0 || coordinate.x > 1.0 ||
+      coordinate.y < 0.0 || coordinate.y > 1.0 ||
+      coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
+  vec2 texel = 1.0 / max(uVolumetricShadowMapSizes[cascadeIndex], vec2(1.0));
+  float radius = clamp(uVolumetricShadowParams[cascadeIndex].y, 0.0, 2.0);
+  float visibility = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 sampleUv = coordinate.xy + vec2(float(x), float(y)) * texel * max(radius, 0.5);
+      float storedDepth = readVolumetricShadowDepth(cascadeIndex, sampleUv);
+      visibility += coordinate.z - uVolumetricShadowParams[cascadeIndex].x <= storedDepth ? 1.0 : 0.0;
+    }
+  }
+  visibility /= 9.0;
+  return mix(1.0, visibility, clamp(uVolumetricShadowParams[cascadeIndex].z, 0.0, 1.0));
+}
+vec3 evaluateLocalVolumetricLights(vec3 worldPosition, vec3 rayDirection) {
+  vec3 result = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    if (i >= uLocalLightCount) break;
+    vec3 toLight = uLocalLightPositionRange[i].xyz - worldPosition;
+    float distanceToLight = length(toLight);
+    float range = max(uLocalLightPositionRange[i].w, 0.001);
+    if (distanceToLight >= range || distanceToLight <= 0.001) continue;
+    vec3 lightDirection = toLight / distanceToLight;
+    float attenuation = pow(max(1.0 - distanceToLight / range, 0.0), 2.0) /
+      max(1.0 + distanceToLight * distanceToLight * 0.025, 1.0);
+    float coneAttenuation = 1.0;
+    if (uLocalLightType[i] == 1) {
+      vec3 fromLight = -lightDirection;
+      float cone = dot(normalize(uLocalLightDirectionCone[i].xyz), fromLight);
+      coneAttenuation = smoothstep(
+        uLocalLightDirectionCone[i].w,
+        min(1.0, uLocalLightDirectionCone[i].w + 0.08),
+        cone
+      );
+    }
+    float phase = henyeyGreenstein(dot(-rayDirection, lightDirection), uAnisotropy);
+    result += uLocalLightColorIntensity[i].rgb *
+      uLocalLightColorIntensity[i].w * attenuation * coneAttenuation * phase;
+  }
+  return result;
 }
 void main() {
   vec4 sceneColor = texture2D(tSceneColor, vUv);
@@ -136,7 +215,10 @@ void main() {
     float opticalDepth = localDensity * stepLength;
     float sampleTransmittance = exp(-opticalDepth);
     float inScatter = (1.0 - sampleTransmittance) * transmittance;
-    vec3 incidentLight = uFogColor + uLightColor * phase;
+    float directionalVisibility = volumetricDirectionalVisibility(worldPosition);
+    vec3 directionalScatter = uLightColor * phase * directionalVisibility;
+    vec3 localScatter = evaluateLocalVolumetricLights(worldPosition, rayDirection);
+    vec3 incidentLight = uFogColor + directionalScatter + localScatter;
     scattering += incidentLight * inScatter;
     transmittance *= sampleTransmittance;
     if (transmittance < 0.015) break;
@@ -163,6 +245,7 @@ export class VolumetricFogPass extends Pass {
   constructor(
     private readonly gBuffer: DeferredGBuffer,
     private readonly camera: THREE.Camera,
+    private readonly scene?: THREE.Scene,
     settings: Partial<VolumetricFogSettings> = {},
   ) {
     super();
@@ -181,6 +264,21 @@ export class VolumetricFogPass extends Pass {
         uFogColor: { value: new THREE.Color(this.settings.color) },
         uLightColor: { value: new THREE.Color(this.settings.lightColor) },
         uLightDirection: { value: this.settings.lightDirection.clone() },
+        uView: { value: new THREE.Matrix4() },
+        uLocalLightCount: { value: 0 },
+        uLocalLightPositionRange: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uLocalLightColorIntensity: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uLocalLightDirectionCone: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uLocalLightType: { value: new Array<number>(4).fill(0) },
+        uVolumetricShadowMap0: { value: null },
+        uVolumetricShadowMap1: { value: null },
+        uVolumetricShadowMap2: { value: null },
+        uVolumetricShadowMap3: { value: null },
+        uVolumetricShadowMatrix: { value: Array.from({ length: 4 }, () => new THREE.Matrix4()) },
+        uVolumetricCascadeRanges: { value: Array.from({ length: 4 }, () => new THREE.Vector2()) },
+        uVolumetricShadowMapSizes: { value: Array.from({ length: 4 }, () => new THREE.Vector2(1, 1)) },
+        uVolumetricShadowParams: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uVolumetricShadowCascadeCount: { value: 0 },
         uResolution: { value: new THREE.Vector2(1, 1) },
         uDensity: { value: this.settings.density },
         uBaseHeight: { value: this.settings.baseHeight },
@@ -251,11 +349,151 @@ export class VolumetricFogPass extends Pass {
     this.material.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
     this.material.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
     this.material.uniforms.uCameraPosition.value.setFromMatrixPosition(this.camera.matrixWorld);
+    this.material.uniforms.uView.value.copy(this.camera.matrixWorldInverse);
+    this.updateVolumetricLighting();
     this.material.uniforms.uFrameIndex.value = this.frameIndex++ % 4096;
 
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     if (this.clear) renderer.clear();
     this.quad.render(renderer);
+  }
+
+  private updateVolumetricLighting(): void {
+    const positions = this.material.uniforms.uLocalLightPositionRange.value as THREE.Vector4[];
+    const colors = this.material.uniforms.uLocalLightColorIntensity.value as THREE.Vector4[];
+    const directions = this.material.uniforms.uLocalLightDirectionCone.value as THREE.Vector4[];
+    const types = this.material.uniforms.uLocalLightType.value as number[];
+    const shadowUniforms = [
+      this.material.uniforms.uVolumetricShadowMap0,
+      this.material.uniforms.uVolumetricShadowMap1,
+      this.material.uniforms.uVolumetricShadowMap2,
+      this.material.uniforms.uVolumetricShadowMap3,
+    ];
+    const shadowMatrices = this.material.uniforms.uVolumetricShadowMatrix.value as THREE.Matrix4[];
+    const shadowRanges = this.material.uniforms.uVolumetricCascadeRanges.value as THREE.Vector2[];
+    const shadowSizes = this.material.uniforms.uVolumetricShadowMapSizes.value as THREE.Vector2[];
+    const shadowParams = this.material.uniforms.uVolumetricShadowParams.value as THREE.Vector4[];
+    for (let i = 0; i < 4; i++) {
+      positions[i].set(0, 0, 0, 0);
+      colors[i].set(0, 0, 0, 0);
+      directions[i].set(0, 0, -1, 1);
+      types[i] = 0;
+      shadowUniforms[i].value = null;
+      shadowMatrices[i].identity();
+      shadowRanges[i].set(0, 0);
+      shadowSizes[i].set(1, 1);
+      shadowParams[i].set(0, 0, 0, 0);
+    }
+
+    const cameraPosition = this.camera.getWorldPosition(new THREE.Vector3());
+    const localLights: Array<{
+      light: THREE.PointLight | THREE.SpotLight;
+      position: THREE.Vector3;
+      distanceSquared: number;
+    }> = [];
+    const cascades: Array<{
+      index: number;
+      texture: THREE.Texture;
+      matrix: THREE.Matrix4;
+      near: number;
+      far: number;
+      size: THREE.Vector2;
+      bias: number;
+      radius: number;
+      intensity: number;
+    }> = [];
+    let hasCSM = false;
+
+    this.scene?.traverseVisible(object => {
+      const light = object as THREE.Light & {
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        distance?: number;
+        decay?: number;
+        angle?: number;
+        penumbra?: number;
+        target?: THREE.Object3D;
+      };
+      if (light.userData.aetherCSMCascade) {
+        hasCSM = true;
+        const index = Number(light.userData.aetherCascadeIndex);
+        const shadow = (light as THREE.DirectionalLight).shadow;
+        const depthTexture = shadow?.map?.depthTexture;
+        if (depthTexture && Number.isInteger(index) && index >= 0 && index < 4) {
+          cascades.push({
+            index,
+            texture: depthTexture,
+            matrix: shadow.matrix.clone(),
+            near: Number(light.userData.aetherCascadeNear) || 0,
+            far: Number(light.userData.aetherCascadeFar) || this.settings.maxDistance,
+            size: shadow.mapSize.clone(),
+            bias: shadow.bias,
+            radius: shadow.radius,
+            intensity: shadow.intensity,
+          });
+        }
+        return;
+      }
+      if (!light.isPointLight && !light.isSpotLight) return;
+      const local = light as THREE.PointLight | THREE.SpotLight;
+      const position = local.getWorldPosition(new THREE.Vector3());
+      localLights.push({
+        light: local,
+        position,
+        distanceSquared: position.distanceToSquared(cameraPosition),
+      });
+    });
+
+    localLights.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    const localCount = Math.min(4, localLights.length);
+    for (let i = 0; i < localCount; i++) {
+      const entry = localLights[i];
+      const light = entry.light;
+      const range = light.distance > 0 ? light.distance : this.settings.maxDistance;
+      positions[i].set(entry.position.x, entry.position.y, entry.position.z, range);
+      colors[i].set(light.color.r, light.color.g, light.color.b, light.intensity);
+      if ((light as THREE.SpotLight).isSpotLight) {
+        const spot = light as THREE.SpotLight;
+        const direction = spot.getWorldDirection(new THREE.Vector3()).normalize();
+        directions[i].set(direction.x, direction.y, direction.z, Math.cos(spot.angle));
+        types[i] = 1;
+      } else {
+        types[i] = 0;
+      }
+    }
+    this.material.uniforms.uLocalLightCount.value = localCount;
+
+    if (!hasCSM) {
+      this.scene?.traverseVisible(object => {
+        const light = object as THREE.DirectionalLight;
+        if (!light.isDirectionalLight || !light.castShadow) return;
+        const depthTexture = light.shadow.map?.depthTexture;
+        if (!depthTexture) return;
+        cascades.push({
+          index: 0,
+          texture: depthTexture,
+          matrix: light.shadow.matrix.clone(),
+          near: 0,
+          far: this.settings.maxDistance,
+          size: light.shadow.mapSize.clone(),
+          bias: light.shadow.bias,
+          radius: light.shadow.radius,
+          intensity: light.shadow.intensity,
+        });
+      });
+    }
+
+    cascades.sort((a, b) => a.index - b.index);
+    const shadowCount = Math.min(4, cascades.length);
+    for (let i = 0; i < shadowCount; i++) {
+      const cascade = cascades[i];
+      shadowUniforms[i].value = cascade.texture;
+      shadowMatrices[i].copy(cascade.matrix);
+      shadowRanges[i].set(cascade.near, cascade.far);
+      shadowSizes[i].copy(cascade.size);
+      shadowParams[i].set(cascade.bias, cascade.radius, cascade.intensity, 0);
+    }
+    this.material.uniforms.uVolumetricShadowCascadeCount.value = shadowCount;
   }
 
   override dispose(): void {
