@@ -188,9 +188,18 @@ export class GIProbeVolume {
     this.assertActive();
     this.assertIndex(index);
     if (!probe?.isLightProbe) throw new TypeError('setProbe requires a THREE.LightProbe.');
-    this.probes[index] = probe;
-    this.setProbeOcclusion(index, occlusion);
+    if (!Number.isFinite(probe.intensity) || probe.intensity < 0) {
+      throw new RangeError('GI probe intensity must be finite and non-negative.');
+    }
     const coefficients = probe.sh.coefficients;
+    if (coefficients.length !== 9 || coefficients.some(value =>
+      !Number.isFinite(value.x) || !Number.isFinite(value.y) || !Number.isFinite(value.z))) {
+      throw new RangeError('GI probe SH coefficients must contain nine finite vectors.');
+    }
+    // Validate and store occlusion before marking the probe ready. Invalid
+    // metadata must not leave a partially registered probe in the volume.
+    this.setProbeOcclusion(index, occlusion);
+    this.probes[index] = probe;
     const data = this.shTexture.image.data as Float32Array;
     const offset = index * 9 * 4;
     for (let coefficient = 0; coefficient < 9; coefficient++) {
@@ -201,6 +210,7 @@ export class GIProbeVolume {
       data[offset + coefficient * 4 + 3] = 0;
     }
     this.shTexture.needsUpdate = true;
+    this.updateOcclusionTexture();
   }
 
   setProbeOcclusion(index: number, occlusion: GIProbeOcclusion = {}): void {
