@@ -415,13 +415,28 @@ export class EngineRenderer {
     this.deferredLightingPass.setGIProbeVolume(volume);
     if (!volume || !captureMissing || volume.isDisposed) return;
 
+    const transformHelper = this.transformControls.getHelper();
+    const helperWasVisible = transformHelper.visible;
+    const occluders: THREE.Object3D[] = [];
+    try {
+      transformHelper.visible = false;
+      this.world.updateMatrixWorld(true);
+      this.world.traverseVisible(object => {
+        if ((object as THREE.Mesh).isMesh) occluders.push(object);
+      });
+    } finally {
+      transformHelper.visible = helperWasVisible;
+    }
+
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
       const position = volume.getProbePosition(index);
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (probe && this.giProbeVolume === volume && !volume.isDisposed) {
-            volume.setProbe(index, probe);
+            this.world.updateMatrixWorld(true);
+            const occlusion = volume.estimateOcclusion(position, occluders);
+            volume.setProbe(index, probe, occlusion);
           }
         })
         .catch(() => {
