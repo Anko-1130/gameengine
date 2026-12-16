@@ -9,8 +9,9 @@ export function injectMotionVectorShader(shader: { uniforms: Record<string, { va
 uniform mat4 uAetherPreviousModelMatrix;
 uniform mat4 uAetherPreviousViewProjection;
 uniform mat4 uAetherPreviousViewMatrix;
+uniform vec2 uAetherResolution;
 uniform float uAetherPreviousTransformValid;
-varying vec4 vAetherCurrentClip;
+uniform vec2 uAetherResolution;
 varying vec4 vAetherPreviousClip;
 varying float vAetherPreviousLinearDepth;
 varying float vAetherMotionValid;`,
@@ -18,7 +19,6 @@ varying float vAetherMotionValid;`,
   shader.vertexShader = shader.vertexShader.replace(
     '#include <project_vertex>',
     `#include <project_vertex>
-vAetherCurrentClip = gl_Position;
 vec4 aetherPreviousLocalPosition = vec4(transformed, 1.0);
 #ifdef USE_INSTANCING
   aetherPreviousLocalPosition = instanceMatrix * aetherPreviousLocalPosition;
@@ -38,7 +38,7 @@ varying float vAetherMotionValid;`,
   );
   shader.fragmentShader = shader.fragmentShader.replace(
     '#include <opaque_fragment>',
-    `vec2 aetherCurrentUv = vAetherCurrentClip.xy / max(abs(vAetherCurrentClip.w), 0.000001) * 0.5 + 0.5;
+    `vec2 aetherCurrentUv = gl_FragCoord.xy / max(uAetherResolution, vec2(1.0));
 vec2 aetherPreviousUv = vAetherPreviousClip.xy / max(abs(vAetherPreviousClip.w), 0.000001) * 0.5 + 0.5;
 float aetherValid = vAetherMotionValid * step(0.000001, vAetherPreviousClip.w);
 gl_FragColor = vec4(aetherCurrentUv - aetherPreviousUv, max(vAetherPreviousLinearDepth, 0.0), aetherValid);`,
@@ -53,6 +53,7 @@ export class MotionVectorPass extends Pass {
   private readonly previousViewProjection = new THREE.Matrix4();
   private readonly previousView = new THREE.Matrix4();
   private readonly currentViewProjection = new THREE.Matrix4();
+  private readonly resolution = new THREE.Vector2(1, 1);
   private readonly previousModelMatrices = new Map<THREE.Mesh, THREE.Matrix4>();
   private readonly originalCallbacks = new Map<THREE.Mesh, MeshRenderCallback>();
   private readonly wrappedCallbacks = new Map<THREE.Mesh, MeshRenderCallback>();
@@ -80,6 +81,7 @@ export class MotionVectorPass extends Pass {
       shader.uniforms.uAetherPreviousModelMatrix = { value: new THREE.Matrix4() };
       shader.uniforms.uAetherPreviousViewProjection = { value: this.previousViewProjection };
       shader.uniforms.uAetherPreviousViewMatrix = { value: this.previousView };
+      shader.uniforms.uAetherResolution = { value: this.resolution };
       shader.uniforms.uAetherPreviousTransformValid = { value: 1 };
       injectMotionVectorShader(shader);
       this.material.userData.aetherCompiledShader = shader;
@@ -100,6 +102,7 @@ export class MotionVectorPass extends Pass {
     }
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
+    this.resolution.set(w, h);
     if (this.target?.width === w && this.target.height === h) return;
     if (this.target) {
       // The depth attachment is owned by DeferredGBuffer and is shared only
