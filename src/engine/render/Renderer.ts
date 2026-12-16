@@ -882,9 +882,10 @@ export class EngineRenderer {
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
     this.outputPass.dispose();
+    const ownedEnvironmentTexture = this.environmentTarget?.texture;
     this.environmentTarget?.dispose();
     this.environmentTarget = null;
-    if (this.world.environment === this.environmentTarget?.texture) this.world.environment = null;
+    if (this.world.environment === ownedEnvironmentTexture) this.world.environment = null;
     if (this.environmentBackgroundTexture) {
       if (this.world.background === this.environmentBackgroundTexture) this.world.background = null;
       this.environmentBackgroundTexture.dispose();
