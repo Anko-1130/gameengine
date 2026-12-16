@@ -86,6 +86,8 @@ export class EngineRenderer {
   private readonly atmosphereSunPosition = new THREE.Vector3();
   private readonly atmosphereTargetPosition = new THREE.Vector3();
   private readonly atmosphereSunDirection = new THREE.Vector3();
+  private lastAtmosphereCaptureTime = 0;
+  private atmosphereCapturePending = false;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
@@ -363,6 +365,28 @@ export class EngineRenderer {
     if (fog instanceof THREE.FogExp2) {
       fog.color.copy(lighting.skyColor).lerp(lighting.groundColor, 0.28);
       fog.density = THREE.MathUtils.lerp(0.0018, 0.006, lighting.daylight);
+    }
+
+    // Keep specular and diffuse IBL coherent with slowly advecting clouds and
+    // changing solar elevation without rebuilding expensive environment maps
+    // every frame. Captures are throttled and never overlap.
+    const now = performance.now();
+    if (this.environmentIrradiance && !this.atmosphereCapturePending &&
+        now - this.lastAtmosphereCaptureTime >= 5000) {
+      this.atmosphereCapturePending = true;
+      this.lastAtmosphereCaptureTime = now;
+      try {
+        const nextEnvironment = this.pmrem.fromScene(this.atmosphereCaptureScene, 0.04);
+        const previousEnvironment = this.environmentTarget;
+        this.environmentTarget = nextEnvironment;
+        this.world.environment = nextEnvironment.texture;
+        previousEnvironment?.dispose();
+        void this.environmentIrradiance.updateFromScene(this.atmosphereCaptureScene)
+          .catch(() => false)
+          .finally(() => { this.atmosphereCapturePending = false; });
+      } catch {
+        this.atmosphereCapturePending = false;
+      }
     }
   }
 
