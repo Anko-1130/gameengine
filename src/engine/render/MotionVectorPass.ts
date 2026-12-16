@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { Pass } from 'three/addons/postprocessing/Pass.js';
+import { DeferredGBuffer } from './DeferredGBuffer';
 
-export function injectMotionVectorShader(shader: THREE.WebGLProgramParametersWithUniforms): void {
+export function injectMotionVectorShader(shader: { uniforms: Record<string, { value: unknown }>; vertexShader: string; fragmentShader: string }): void {
   shader.vertexShader = shader.vertexShader.replace(
     '#include <common>',
     `#include <common>
@@ -58,13 +59,17 @@ export class MotionVectorPass extends Pass {
   private historyValid = false;
   private disposed = false;
 
-  constructor(private readonly scene: THREE.Scene, private readonly camera: THREE.Camera) {
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
+    private readonly gBuffer: DeferredGBuffer,
+  ) {
     super();
     this.material = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
       depthTest: true,
-      depthWrite: true,
+      depthWrite: false,
       toneMapped: false,
     });
     const originalCompile = this.material.onBeforeCompile;
@@ -76,6 +81,7 @@ export class MotionVectorPass extends Pass {
       shader.uniforms.uAetherPreviousViewMatrix = { value: this.previousView };
       shader.uniforms.uAetherPreviousTransformValid = { value: 1 };
       injectMotionVectorShader(shader);
+      this.material.userData.aetherCompiledShader = shader;
     };
     this.material.customProgramCacheKey = () => originalCacheKey.call(this.material) + '|aether-motion-vectors-v1';
     this.material.colorWrite = true;
@@ -101,6 +107,7 @@ export class MotionVectorPass extends Pass {
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
       depthBuffer: true,
+      depthTexture: this.gBuffer.depthTexture ?? undefined,
       stencilBuffer: false,
     });
     this.target.texture.name = 'Aether Per-Pixel Motion Vectors + Previous Linear Depth';
@@ -132,10 +139,10 @@ export class MotionVectorPass extends Pass {
       mesh.onBeforeRender = (activeRenderer, activeScene, activeCamera, geometry, material, group) => {
         original.call(mesh, activeRenderer, activeScene, activeCamera, geometry, material, group);
         if (activeScene.overrideMaterial !== this.material) return;
-        const shader = this.material.userData.aetherCompiledShader as THREE.WebGLProgramParametersWithUniforms | undefined;
+        const shader = this.material.userData.aetherCompiledShader as { uniforms: Record<string, { value: unknown }> } | undefined;
         if (!shader) return;
         const previous = this.previousModelMatrices.get(mesh) ?? mesh.matrixWorld;
-        (shader.uniforms.uAetherPreviousModelMatrix.value as THREE.Matrix4).copy(previous);
+        ((shader.uniforms.uAetherPreviousModelMatrix.value) as THREE.Matrix4).copy(previous);
         shader.uniforms.uAetherPreviousTransformValid.value =
           mesh.isInstancedMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
           (mesh.morphTargetInfluences && mesh.morphTargetInfluences.length > 0) ? 0 : 1;
@@ -152,7 +159,10 @@ export class MotionVectorPass extends Pass {
       renderer.setRenderTarget(this.target);
       renderer.autoClear = false;
       renderer.setClearColor(0x000000, 0);
-      renderer.clear(true, true, true);
+      // Reuse the deferred G-buffer depth attachment. This keeps velocity
+      // rasterization aligned with the exact visible surface, including
+      // unsupported animated materials, without a second depth prepass.
+      renderer.clear(true, false, false);
       renderer.render(this.scene, this.camera);
     } finally {
       this.scene.overrideMaterial = previousOverride;
