@@ -3,7 +3,6 @@ import {
   AETHER_GPU_BUFFER_USAGE,
   WebGPUComputeBackend,
   type AetherGPUAdapter,
-  type AetherGPUCommandEncoder,
   type AetherGPUDevice,
   type AetherGPUProvider,
 } from './WebGPUComputeBackend';
