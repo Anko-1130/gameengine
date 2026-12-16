@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { applyVegetationDensityScale, VegetationScatter } from './VegetationScatter';
+import { applyVegetationDensityScale, VegetationClusterScatter, VegetationScatter } from './VegetationScatter';
 
 describe('VegetationScatter foliage shading', () => {
   it('creates an owned double-sided foliage material without mutating the source material', () => {
@@ -11,6 +11,7 @@ describe('VegetationScatter foliage shading', () => {
       areaX: 4,
       areaZ: 4,
       heightAt: () => 0,
+      gpuCulling: true,
       foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4, transmissionWrap: 0.35, thicknessMap: new THREE.DataTexture(new Uint8Array([128]), 1, 1), absorptionColor: '#789b55', scatteringPower: 2.2 },
     });
     const material = batch.mesh.material as THREE.MeshStandardMaterial;
@@ -22,7 +23,7 @@ describe('VegetationScatter foliage shading', () => {
 
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <begin_vertex>\n#include <project_vertex>',
       fragmentShader: '#include <common>\n#include <lights_fragment_end>',
     };
     material.onBeforeCompile(shader as never, {} as never);
@@ -30,6 +31,7 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.uniforms.aetherFoliageScatteringPower.value).toBe(2.2);
     expect(shader.uniforms.aetherFoliageUseThicknessMap.value).toBe(1);
     expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
+    expect(shader.vertexShader).toContain('aetherInstanceVisible');
     expect(shader.fragmentShader).toContain('aetherFoliageTransmissionColor');
     expect(shader.fragmentShader).toContain('aetherFoliageScatterProfile');
     expect(shader.fragmentShader).toContain('aetherFoliageSurfaceThickness');
@@ -38,6 +40,8 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.fragmentShader).toContain('directionalLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('pointLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('spotLights[aetherLightIndex].color');
+    expect(shader.vertexShader).toContain('aetherInstanceVisible');
+    expect(shader.uniforms.aetherFrustumPlanes.value).toHaveLength(6);
     batch.dispose();
     geometry.dispose();
     sourceMaterial.dispose();
@@ -51,6 +55,7 @@ describe('VegetationScatter foliage shading', () => {
       areaX: 8,
       areaZ: 8,
       heightAt: () => 0,
+      gpuCulling: true,
       wind: { amplitude: 0.18, frequency: 0.12, speed: 1.1, gustStrength: 0.25 },
       foliage: { transmissionStrength: 0.7, thickness: 0.3, scatteringPower: 1.8 },
     });
@@ -58,7 +63,7 @@ describe('VegetationScatter foliage shading', () => {
     const material = batch.mesh.material as THREE.Material;
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <defaultnormal_vertex>\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <defaultnormal_vertex>\n#include <begin_vertex>\n#include <project_vertex>',
       fragmentShader: '#include <common>\n#include <lights_fragment_end>',
     };
     material.onBeforeCompile(shader as never, {} as never);
@@ -73,11 +78,12 @@ describe('VegetationScatter foliage shading', () => {
     expect(shadowMaterial?.side).toBe(THREE.DoubleSide);
     const shadowShader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <begin_vertex>\n#include <project_vertex>',
       fragmentShader: '',
     };
     shadowMaterial?.onBeforeCompile(shadowShader as never, {} as never);
     expect(shadowShader.vertexShader).toContain('aetherWindTime');
+    expect(shadowShader.vertexShader).toContain('aetherInstanceVisible');
 
     batch.dispose();
     geometry.dispose();
@@ -107,6 +113,39 @@ describe('VegetationScatter foliage shading', () => {
     batch.dispose();
     geometry.dispose();
     material.dispose();
+  });
+
+  it('partitions vegetation into bounded high/low detail clusters', () => {
+    const highGeometry = new THREE.ConeGeometry(0.2, 1, 8);
+    const lowGeometry = new THREE.ConeGeometry(0.2, 1, 3);
+    const highMaterial = new THREE.MeshStandardMaterial();
+    const lowMaterial = new THREE.MeshStandardMaterial();
+    const clusters = VegetationClusterScatter.create(highGeometry, highMaterial, {
+      count: 20,
+      areaX: 64,
+      areaZ: 64,
+      clusterSize: 32,
+      lodDistance: 80,
+      lowDetailGeometry: lowGeometry,
+      lowDetailMaterial: lowMaterial,
+      lowDetailDensity: 0.4,
+      heightAt: () => 0,
+    });
+    expect(clusters.lod.children).toHaveLength(4);
+    const totalHigh = clusters.lod.children.reduce((sum, cluster) => {
+      const lod = cluster.children[0] as THREE.LOD;
+      expect(lod.levels).toHaveLength(2);
+      expect(lod.levels[0].distance).toBe(0);
+      expect(lod.levels[1].distance).toBe(80);
+      return sum + (lod.levels[0].object as THREE.InstancedMesh).count;
+    }, 0);
+    expect(totalHigh).toBe(20);
+    expect(() => clusters.dispose()).not.toThrow();
+    clusters.dispose();
+    highGeometry.dispose();
+    lowGeometry.dispose();
+    highMaterial.dispose();
+    lowMaterial.dispose();
   });
 
   it('rejects invalid foliage transmission settings', () => {

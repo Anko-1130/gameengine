@@ -36,7 +36,7 @@ describe('deferred spot light shadows', () => {
     expect(pass.lightCount).toBe(1);
     expect(pass.spotShadowCount).toBe(0);
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('sampleSpotShadow');
-    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('penumbraScale');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('filterRadius');
     pass.dispose();
   });
 });

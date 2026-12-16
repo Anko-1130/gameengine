@@ -1,9 +1,9 @@
 name: Engine CI
 on:
   push:
-    branches: [main, aether-atmosphere-vegetation-gi-lighting]
+    branches: [main, aether-rendering-final]
   pull_request:
-    branches: [main]
+    branches: [main, aether-atmosphere-vegetation-gi-lighting]
 jobs:
   validate:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { InstancedMeshComponent } from './RenderComponents';
+import { InstancedMeshComponent, LODComponent } from './RenderComponents';
 
 export interface VegetationWindOptions {
   amplitude?: number;
@@ -36,6 +36,80 @@ export interface VegetationScatterOptions {
   hueJitter?: number;
   wind?: VegetationWindOptions;
   foliage?: VegetationFoliageOptions;
+  /** GPU per-instance frustum rejection; enabled by default for vegetation batches. */
+  gpuCulling?: boolean;
+}
+
+function installVegetationGpuFrustumCulling(
+  geometry: THREE.BufferGeometry,
+  materials: THREE.Material[],
+  deformationMargin = 0,
+): (camera: THREE.Camera) => void {
+  geometry.computeBoundingSphere();
+  const geometryRadius = (geometry.boundingSphere?.radius ?? 1) + Math.max(deformationMargin, 0);
+  const projectionView = new THREE.Matrix4();
+  const frustum = new THREE.Frustum();
+  const planes = Array.from({ length: 6 }, () => new THREE.Vector4());
+  const update = (camera: THREE.Camera): void => {
+    camera.updateMatrixWorld(true);
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    projectionView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projectionView);
+    for (let index = 0; index < 6; index++) {
+      const plane = frustum.planes[index];
+      planes[index].set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+    }
+    for (const material of materials) {
+      const shader = material.userData.aetherVegetationCullShader as {
+        uniforms: Record<string, { value: unknown }>;
+      } | undefined;
+      if (!shader) continue;
+      const target = shader.uniforms.aetherFrustumPlanes.value as THREE.Vector4[];
+      for (let index = 0; index < 6; index++) target[index].copy(planes[index]);
+    }
+  };
+  for (const material of materials) {
+    const originalCompile = material.onBeforeCompile;
+    const originalCacheKey = material.customProgramCacheKey;
+    material.onBeforeCompile = (shader, renderer) => {
+      originalCompile.call(material, shader, renderer);
+      shader.uniforms.aetherFrustumPlanes = {
+        value: Array.from({ length: 6 }, () => new THREE.Vector4()),
+      };
+      shader.uniforms.aetherCullRadius = { value: geometryRadius };
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        `#include <common>
+uniform vec4 aetherFrustumPlanes[6];
+uniform float aetherCullRadius;`,
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+#ifdef USE_INSTANCING
+  vec4 aetherInstanceWorldCenter = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  float aetherModelScale = max(length(modelMatrix[0].xyz),
+    max(length(modelMatrix[1].xyz), length(modelMatrix[2].xyz)));
+  float aetherInstanceScale = max(length(instanceMatrix[0].xyz),
+    max(length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)));
+  float aetherInstanceRadius = aetherCullRadius * aetherModelScale * aetherInstanceScale;
+  bool aetherInstanceVisible = true;
+  for (int aetherPlaneIndex = 0; aetherPlaneIndex < 6; aetherPlaneIndex++) {
+    if (dot(aetherFrustumPlanes[aetherPlaneIndex].xyz, aetherInstanceWorldCenter.xyz) +
+        aetherFrustumPlanes[aetherPlaneIndex].w < -aetherInstanceRadius) {
+      aetherInstanceVisible = false;
+    }
+  }
+  if (!aetherInstanceVisible) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif`,
+      );
+      material.userData.aetherVegetationCullShader = shader;
+    };
+    material.customProgramCacheKey = () =>
+      originalCacheKey.call(material) + '|aether-vegetation-gpu-frustum-cull-v1';
+    material.needsUpdate = true;
+  }
+  return update;
 }
 
 /** Deterministic, seeded vegetation placement using one GPU instanced batch. */
@@ -94,6 +168,7 @@ export class VegetationScatter {
       return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
     };
 
+    const gpuCulling = options.gpuCulling ?? count >= 1024;
     let activeMaterial = material;
     let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
@@ -342,10 +417,20 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
       depthMaterial.alphaTest = sourceMaterial.alphaTest;
     }
 
+    if (gpuCulling && activeMaterial === material) activeMaterial = material.clone();
+    if (gpuCulling && !depthMaterial) {
+      depthMaterial = new THREE.MeshDepthMaterial();
+      depthMaterial.side = THREE.DoubleSide;
+      const depthSource = activeMaterial as THREE.MeshStandardMaterial;
+      depthMaterial.map = depthSource.map;
+      depthMaterial.alphaMap = depthSource.alphaMap;
+      depthMaterial.alphaTest = depthSource.alphaTest;
+    }
+
     const batch = new InstancedMeshComponent(activeGeometry, activeMaterial, Math.max(1, count), 0);
-    if (wind || foliage) {
+    if (wind || foliage || gpuCulling) {
       if (wind) batch.ownGeometry(activeGeometry);
-      batch.ownMaterial(activeMaterial as THREE.Material);
+      if (wind || foliage || gpuCulling) batch.ownMaterial(activeMaterial as THREE.Material);
       if (windMaterialForDisposal && windMaterialForDisposal !== activeMaterial) {
         batch.ownMaterial(windMaterialForDisposal as THREE.Material);
       }
@@ -358,8 +443,25 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
         if (windTimeUniform) windTimeUniform.value = now;
         if (depthWindTimeUniform) depthWindTimeUniform.value = now;
       };
-      batch.mesh.onBeforeRender = updateWindTime;
-      batch.mesh.onBeforeShadow = updateWindTime;
+      let updateGpuCull: ((camera: THREE.Camera) => void) | undefined;
+      if (gpuCulling && depthMaterial) {
+        updateGpuCull = installVegetationGpuFrustumCulling(
+          activeGeometry, [activeMaterial, depthMaterial],
+          wind ? windAmplitude * 1.5 : 0,
+        );
+      }
+      const previousOnBeforeRender = batch.mesh.onBeforeRender;
+      const previousOnBeforeShadow = batch.mesh.onBeforeShadow;
+      batch.mesh.onBeforeRender = (renderer, scene, camera, renderGeometry, renderMaterial, group) => {
+        previousOnBeforeRender.call(batch.mesh, renderer, scene, camera, renderGeometry, renderMaterial, group);
+        updateWindTime();
+        updateGpuCull?.(camera);
+      };
+      batch.mesh.onBeforeShadow = (renderer, object, camera, shadowCamera, renderGeometry, renderMaterial, group) => {
+        previousOnBeforeShadow.call(batch.mesh, renderer, object, camera, shadowCamera, renderGeometry, renderMaterial, group);
+        updateWindTime();
+        updateGpuCull?.(shadowCamera);
+      };
     }
     const position = new THREE.Vector3();
     const rotation = new THREE.Quaternion();
@@ -418,6 +520,103 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
     batch.mesh.userData.aetherVegetationBudget = { baseCount: accepted, appliedScale: 1 };
     batch.commit();
     return batch;
+  }
+}
+
+export interface VegetationClusterOptions extends VegetationScatterOptions {
+  clusterSize?: number;
+  lodDistance?: number;
+  lowDetailGeometry: THREE.BufferGeometry;
+  lowDetailMaterial: THREE.Material;
+  lowDetailDensity?: number;
+}
+
+/**
+ * Spatially partitions vegetation into independently bounded instanced
+ * clusters. Each cluster owns a high/low detail pair and uses hysteretic LOD;
+ * Three.js frustum culling then rejects whole cluster bounds before submission.
+ */
+export class VegetationClusterScatter {
+  static create(
+    highDetailGeometry: THREE.BufferGeometry,
+    highDetailMaterial: THREE.Material,
+    options: VegetationClusterOptions,
+  ): LODComponent {
+    const clusterSize = options.clusterSize ?? 32;
+    const lodDistance = options.lodDistance ?? 72;
+    const lowDetailDensity = options.lowDetailDensity ?? 0.42;
+    if (!Number.isSafeInteger(options.count) || options.count < 0 || options.count > 1_000_000 ||
+        !Number.isFinite(options.areaX) || options.areaX <= 0 ||
+        !Number.isFinite(options.areaZ) || options.areaZ <= 0) {
+      throw new RangeError('Vegetation cluster count and area dimensions are invalid.');
+    }
+    if (!Number.isFinite(clusterSize) || clusterSize < 4 || clusterSize > 256 ||
+        !Number.isFinite(lodDistance) || lodDistance < clusterSize || lodDistance > 2000 ||
+        !Number.isFinite(lowDetailDensity) || lowDetailDensity < 0.1 || lowDetailDensity > 1) {
+      throw new RangeError('Vegetation cluster size, LOD distance, or low-detail density is invalid.');
+    }
+    const columns = Math.max(1, Math.ceil(options.areaX / clusterSize));
+    const rows = Math.max(1, Math.ceil(options.areaZ / clusterSize));
+    const clusterCount = columns * rows;
+    if (!Number.isSafeInteger(clusterCount) || clusterCount > 4096) {
+      throw new RangeError('Vegetation cluster count must not exceed 4096.');
+    }
+    const result = new LODComponent();
+    const baseSeed = options.seed ?? 0x6d2b79f5;
+    const position = new THREE.Vector3();
+
+    try {
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          const index = row * columns + column;
+          const count = Math.floor(options.count / clusterCount) +
+            (index < options.count % clusterCount ? 1 : 0);
+          if (count <= 0) continue;
+          const width = Math.min(clusterSize, options.areaX - column * clusterSize);
+          const depth = Math.min(clusterSize, options.areaZ - row * clusterSize);
+          const centerX = -options.areaX * 0.5 + column * clusterSize + width * 0.5;
+          const centerZ = -options.areaZ * 0.5 + row * clusterSize + depth * 0.5;
+          const clusterOptions: VegetationScatterOptions = {
+            ...options,
+            count,
+            areaX: width,
+            areaZ: depth,
+            seed: (baseSeed + Math.imul(index + 1, 0x9e3779b9)) >>> 0,
+            heightAt: (x, z) => options.heightAt(x + centerX, z + centerZ),
+            normalAt: options.normalAt
+              ? (x, z) => options.normalAt!(x + centerX, z + centerZ)
+              : undefined,
+            densityAt: options.densityAt
+              ? (x, z) => options.densityAt!(x + centerX, z + centerZ)
+              : undefined,
+          };
+          const highBatch = VegetationScatter.create(
+            highDetailGeometry, highDetailMaterial, clusterOptions,
+          );
+          result.own(highBatch);
+          const lowBatch = VegetationScatter.create(
+            options.lowDetailGeometry,
+            options.lowDetailMaterial,
+            { ...clusterOptions, count: Math.max(1, Math.floor(count * lowDetailDensity)) },
+          );
+          const cluster = new THREE.Group();
+          cluster.name = 'AETHER_VEGETATION_CLUSTER_' + index;
+          position.set(centerX, 0, centerZ);
+          cluster.position.copy(position);
+          const lod = new THREE.LOD();
+          lod.autoUpdate = true;
+          lod.addLevel(highBatch.createObject(), 0, clusterSize * 0.08);
+          lod.addLevel(lowBatch.createObject(), lodDistance, clusterSize * 0.12);
+          cluster.add(lod);
+          result.lod.add(cluster);
+          result.own(lowBatch);
+        }
+      }
+      return result;
+    } catch (error) {
+      result.dispose();
+      throw error;
+    }
   }
 }
 

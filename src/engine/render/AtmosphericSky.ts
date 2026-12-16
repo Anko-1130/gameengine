@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AtmosphereLut } from './AtmosphereLut';
 
 export interface AtmosphereLightingState {
   daylight: number;
@@ -25,6 +26,7 @@ export class AtmosphericSky {
   };
 
   private readonly cameraOffset = new THREE.Vector3();
+  private readonly atmosphereLut = new AtmosphereLut();
 
   constructor(radius = 900) {
     if (!Number.isFinite(radius) || radius < 100) {
@@ -37,6 +39,12 @@ export class AtmosphericSky {
         uRayleighStrength: { value: 1.0 },
         uMieStrength: { value: 0.85 },
         uExposure: { value: 1.0 },
+        uAtmosphereLut: { value: this.atmosphereLut.texture },
+        uAtmosphereLutSize: { value: new THREE.Vector2(this.atmosphereLut.width, this.atmosphereLut.height) },
+        uCloudTime: { value: 0 },
+        uCloudCoverage: { value: 0.52 },
+        uCloudDensity: { value: 0.68 },
+        uCloudSpeed: { value: 0.004 },
       },
       vertexShader: `
 varying vec3 vWorldDirection;
@@ -51,16 +59,44 @@ uniform float uSunIntensity;
 uniform float uRayleighStrength;
 uniform float uMieStrength;
 uniform float uExposure;
+uniform sampler2D uAtmosphereLut;
+uniform vec2 uAtmosphereLutSize;
+uniform float uCloudTime;
+uniform float uCloudCoverage;
+uniform float uCloudDensity;
+uniform float uCloudSpeed;
 varying vec3 vWorldDirection;
 
 const float PI = 3.141592653589793;
-const vec3 BETA_R = vec3(5.8e-3, 13.5e-3, 33.1e-3);
-const vec3 BETA_M = vec3(21.0e-3);
-
 float rayleighPhase(float cosine) {
   return 3.0 * (1.0 + cosine * cosine) / (16.0 * PI);
 }
 
+vec4 sampleAtmosphereLut(float cosine, float altitude) {
+  vec2 uv = vec2(clamp(cosine * 0.5 + 0.5, 0.0, 1.0), clamp(altitude, 0.0, 1.0));
+  vec2 pixel = uv * (uAtmosphereLutSize - 1.0);
+  vec2 base = floor(pixel);
+  vec2 f = fract(pixel);
+  vec2 invSize = 1.0 / uAtmosphereLutSize;
+  vec2 uv00 = (base + vec2(0.5, 0.5)) * invSize;
+  vec2 uv10 = (base + vec2(1.5, 0.5)) * invSize;
+  vec2 uv01 = (base + vec2(0.5, 1.5)) * invSize;
+  vec2 uv11 = (base + vec2(1.5, 1.5)) * invSize;
+  vec4 a = mix(texture2D(uAtmosphereLut, uv00), texture2D(uAtmosphereLut, uv10), f.x);
+  vec4 b = mix(texture2D(uAtmosphereLut, uv01), texture2D(uAtmosphereLut, uv11), f.x);
+  return mix(a, b, f.y);
+}
+float cloudHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float cloudNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(cloudHash(i), cloudHash(i + vec2(1.0, 0.0)), f.x),
+    mix(cloudHash(i + vec2(0.0, 1.0)), cloudHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float cloudFbm(vec2 p) {
+  float value = 0.0; float amplitude = 0.5; mat2 octave = mat2(1.62, 1.18, -1.18, 1.62);
+  for (int i = 0; i < 4; i++) { value += cloudNoise(p) * amplitude; p = octave * p; amplitude *= 0.5; }
+  return value;
+}
 float miePhase(float cosine) {
   const float g = 0.76;
   float g2 = g * g;
@@ -77,17 +113,21 @@ void main() {
 
   // A bounded optical path approximation avoids the horizon singularity of
   // an infinite plane-parallel atmosphere while retaining the long-path glow.
-  float horizonPath = 1.0 / max(abs(viewDirection.y) + 0.12, 0.12);
   float viewHeight = max(viewDirection.y, 0.0);
   float zenithFade = pow(max(viewHeight, 0.0), 0.42);
-  vec3 transmittance = exp(-BETA_R * horizonPath * 0.42 - BETA_M * horizonPath * 0.12);
+  vec4 viewLut = sampleAtmosphereLut(viewDirection.y, 0.025);
+  vec4 sunLut = sampleAtmosphereLut(elevation, 0.025);
+  vec3 transmittance = viewLut.rgb;
+  vec3 sunTransmittance = sunLut.rgb;
 
   float phaseR = rayleighPhase(mu);
   float phaseM = miePhase(mu);
-  vec3 rayleigh = (1.0 - transmittance) * vec3(0.34, 0.58, 1.0) *
-    phaseR * uRayleighStrength * 145.0;
-  vec3 mie = (1.0 - transmittance) * vec3(1.0, 0.72, 0.48) *
-    phaseM * uMieStrength * 2.6;
+  vec3 rayleigh = (1.0 - transmittance) * sunTransmittance *
+    vec3(0.34, 0.58, 1.0) * phaseR * uRayleighStrength * 190.0;
+  vec3 mie = (1.0 - transmittance) * sunTransmittance *
+    vec3(1.0, 0.72, 0.48) * phaseM * uMieStrength * 3.2;
+  vec3 multipleScattering = vec3(0.34, 0.58, 1.0) *
+    (viewLut.a + sunLut.a * 0.5) * daylight * 0.42;
 
   vec3 zenithColor = mix(vec3(0.006, 0.012, 0.035), vec3(0.035, 0.16, 0.43), daylight);
   vec3 horizonColor = mix(vec3(0.018, 0.022, 0.045), vec3(0.72, 0.79, 0.88), daylight);
@@ -111,7 +151,20 @@ void main() {
   // night sky instead of clamping to a flat daytime gradient.
   vec3 nightFloor = vec3(0.0025, 0.004, 0.012) *
     (0.35 + 0.65 * (1.0 - abs(viewDirection.y)));
-  vec3 skyRadiance = baseSky + inScattering + diskRadiance;
+  vec3 skyRadiance = baseSky + inScattering + diskRadiance + multipleScattering;
+  vec2 cloudUv = viewDirection.xz / max(viewDirection.y + 0.2, 0.2);
+  cloudUv = cloudUv * 0.038 + vec2(uCloudTime * uCloudSpeed, uCloudTime * uCloudSpeed * 0.31);
+  float cloudField = cloudFbm(cloudUv);
+  float cloudShape = smoothstep(uCloudCoverage, uCloudCoverage + 0.22,
+    cloudField * uCloudDensity + (1.0 - uCloudDensity) * 0.5);
+  float cloudHorizonFade = smoothstep(0.015, 0.12, viewDirection.y) *
+    (1.0 - smoothstep(0.48, 0.82, viewDirection.y));
+  float cloudAlpha = clamp(cloudShape * cloudHorizonFade, 0.0, 0.92);
+  float cloudSilverLining = pow(max(mu, 0.0), 18.0) * 0.45;
+  vec3 cloudLighting = mix(vec3(0.19, 0.22, 0.27), sunColor,
+    clamp(daylight * (0.48 + cloudSilverLining), 0.0, 0.88));
+  cloudLighting *= 0.72 + sunTransmittance * 0.28;
+  skyRadiance = mix(skyRadiance, cloudLighting, cloudAlpha);
   skyRadiance = mix(nightFloor + skyRadiance * 0.12, skyRadiance, daylight);
   gl_FragColor = vec4(max(skyRadiance * uExposure, vec3(0.0)), 1.0);
   #include <tonemapping_fragment>
@@ -142,6 +195,7 @@ void main() {
     this.sunDirection.copy(sunDirection).normalize();
     this.mesh.material.uniforms.uSunDirection.value.copy(this.sunDirection);
 
+    this.mesh.material.uniforms.uCloudTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
     const elevation = this.sunDirection.y;
     const daylight = THREE.MathUtils.smoothstep(elevation, -0.12, 0.16);
     const dusk = (1 - THREE.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.32)) *
@@ -165,5 +219,6 @@ void main() {
   dispose(): void {
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
+    this.atmosphereLut.dispose();
   }
 }

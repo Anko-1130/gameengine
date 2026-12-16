@@ -120,6 +120,8 @@ precision highp float;
 uniform sampler2D tCurrentGI;
 uniform sampler2D tHistoryGI;
 uniform sampler2D tHistoryNormal;
+uniform sampler2D tMotionVectors;
+uniform int uMotionVectorsValid;
 uniform sampler2D tNormalRoughness;
 uniform sampler2D tDepth;
 uniform mat4 uInverseProjection;
@@ -196,9 +198,13 @@ void main() {
   vec3 accumulatedGI = currentGI;
   if (uHistoryValid == 1) {
     vec4 previousClip = uPreviousViewProjection * vec4(worldPosition, 1.0);
-    vec2 previousUv = previousClip.xy / max(abs(previousClip.w), 0.000001) * 0.5 + 0.5;
-    float previousViewDepth = -(uPreviousView * vec4(worldPosition, 1.0)).z;
-    bool inside = previousClip.w > 0.0 &&
+    vec4 motionData = texture(tMotionVectors, vUv);
+    bool hasObjectMotion = uMotionVectorsValid == 1 && motionData.a > 0.5;
+    vec2 cameraReprojectedUv = previousClip.xy / max(abs(previousClip.w), 0.000001) * 0.5 + 0.5;
+    vec2 previousUv = hasObjectMotion ? vUv - motionData.xy : cameraReprojectedUv;
+    float cameraReprojectedDepth = -(uPreviousView * vec4(worldPosition, 1.0)).z;
+    float previousViewDepth = hasObjectMotion ? motionData.z : cameraReprojectedDepth;
+    bool inside = (hasObjectMotion || previousClip.w > 0.0) &&
       previousUv.x > 0.002 && previousUv.x < 0.998 &&
       previousUv.y > 0.002 && previousUv.y < 0.998;
     if (inside) {
@@ -257,8 +263,11 @@ void main() {
         );
         float normalConfidence = smoothstep(0.88, 0.98, normalAgreement);
         float neighborhoodConfidence = smoothstep(2.0, 6.0, neighborhoodCount);
+        float motionConfidence = uMotionVectorsValid == 1
+          ? (hasObjectMotion ? 1.0 - smoothstep(0.02, 0.14, length(motionData.xy)) * 0.35 : 0.18)
+          : 1.0;
         float temporalConfidence = depthConfidence * normalConfidence *
-          max(neighborhoodConfidence, 0.25);
+          max(neighborhoodConfidence, 0.25) * motionConfidence;
         float effectiveHistoryWeight = clamp(
           uHistoryWeight * temporalConfidence, 0.0, 0.97
         );
@@ -378,6 +387,8 @@ export class DeferredSSGIPass extends Pass {
         tCurrentGI: { value: null },
         tHistoryGI: { value: null },
         tHistoryNormal: { value: null },
+        tMotionVectors: { value: null },
+        uMotionVectorsValid: { value: 0 },
         tNormalRoughness: { value: null },
         tDepth: { value: null },
         uInverseProjection: { value: new THREE.Matrix4() },
@@ -415,6 +426,11 @@ export class DeferredSSGIPass extends Pass {
   get currentIntensity(): number { return this.intensity; }
   get currentHistoryWeight(): number { return this.historyWeight; }
   get hasValidHistory(): boolean { return this.historyIsValid; }
+
+  setMotionVectorTexture(texture: THREE.Texture | null): void {
+    this.temporalMaterial.uniforms.tMotionVectors.value = texture;
+    this.temporalMaterial.uniforms.uMotionVectorsValid.value = texture ? 1 : 0;
+  }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
     if (quality !== 'mobile' && quality !== 'balanced' && quality !== 'high') {
