@@ -233,7 +233,8 @@ void main() {
  * Depth-aware screen-space volumetric fog approximation. It ray-marches the
  * camera-to-depth segment with height density and Henyey-Greenstein phase
  * scattering. It requires the deferred depth buffer and is not a froxel or
- * shadowed volumetric implementation.
+ * volumetric lighting supports local point/spot scattering and cascaded directional
+ * shadow sampling when valid shadow depth textures are available.
  */
 export class VolumetricFogPass extends Pass {
   private readonly material: THREE.ShaderMaterial;
@@ -245,8 +246,8 @@ export class VolumetricFogPass extends Pass {
   constructor(
     private readonly gBuffer: DeferredGBuffer,
     private readonly camera: THREE.Camera,
-    private readonly scene?: THREE.Scene,
     settings: Partial<VolumetricFogSettings> = {},
+    private readonly scene?: THREE.Scene,
   ) {
     super();
     this.settings = validateVolumetricFogSettings({
