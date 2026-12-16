@@ -359,6 +359,7 @@ export class EngineRenderer {
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
+    if (this.deferredSSGIEnabled !== enabled) this.deferredSSGIPass.invalidateHistory();
     this.deferredSSGIEnabled = enabled;
     this.deferredSSGIPass.enabled = this.deferredLightingEnabled && enabled;
   }
@@ -369,6 +370,7 @@ export class EngineRenderer {
 
   setDeferredGBufferEnabled(enabled: boolean): boolean {
     if (enabled && !this.deferredGBuffer.supported) return false;
+    if (this.deferredLightingEnabled !== enabled) this.deferredSSGIPass.invalidateHistory();
     this.deferredLightingEnabled = enabled;
     this.deferredLightingPass.enabled = enabled;
     this.updateRenderPath();
