@@ -127,10 +127,10 @@ export class GIProbeVolume {
     this.shTexture.unpackAlignment = 1;
     this.shTexture.colorSpace = THREE.NoColorSpace;
 
-    // One RGBA texel per probe: encoded bent normal (RGB) and visibility (A).
+    // Two RGBA texels per probe: bent normal + visibility, then a presence flag.
     this.occlusionTexture = new THREE.DataTexture(
-      new Float32Array(count * 4),
-      1,
+      new Float32Array(count * 8),
+      2,
       count,
       THREE.RGBAFormat,
       THREE.FloatType,
@@ -245,7 +245,10 @@ export class GIProbeVolume {
     for (const entry of weights) {
       const probe = this.probes[entry.index];
       if (!probe) continue;
-      const direction = position.clone().sub(this.probePositions[entry.index]).normalize();
+      const toSurface = position.clone().sub(this.probePositions[entry.index]);
+      const direction = toSurface.lengthSq() > 1e-8
+        ? toSurface.normalize()
+        : this.bentNormals[entry.index];
       const directionalVisibility = THREE.MathUtils.lerp(
         1,
         Math.max(this.bentNormals[entry.index].dot(direction), 0.05),
@@ -286,11 +289,15 @@ export class GIProbeVolume {
     const data = this.occlusionTexture.image.data as Float32Array;
     for (let i = 0; i < this.probeCount; i++) {
       const normal = this.bentNormals[i];
-      const offset = i * 4;
+      const offset = i * 8;
       data[offset] = normal.x * 0.5 + 0.5;
       data[offset + 1] = normal.y * 0.5 + 0.5;
       data[offset + 2] = normal.z * 0.5 + 0.5;
-      data[offset + 3] = this.probes[i] ? this.visibility[i] : 0;
+      data[offset + 3] = this.visibility[i];
+      data[offset + 4] = 0;
+      data[offset + 5] = 0;
+      data[offset + 6] = 0;
+      data[offset + 7] = this.probes[i] ? 1 : 0;
     }
     this.occlusionTexture.needsUpdate = true;
   }

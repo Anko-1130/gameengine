@@ -221,7 +221,9 @@ vec3 evaluateGIVolumeSH(vec3 n, vec3 worldPosition, out float coverage) {
         float probeIndex = corner.x +
           uGIProbeGridResolution.x * (corner.y + uGIProbeGridResolution.y * corner.z);
         float row = (probeIndex + 0.5) / max(uGIProbeCount, 1.0);
-        vec4 occlusion = texture2D(tGIProbeOcclusion, vec2(0.5, row));
+        vec4 occlusion = texture2D(tGIProbeOcclusion, vec2(0.25, row));
+        vec4 availabilityData = texture2D(tGIProbeOcclusion, vec2(0.75, row));
+        float probeAvailable = step(0.5, availabilityData.a);
         vec3 bentNormal = normalize(occlusion.rgb * 2.0 - 1.0);
         vec3 probePosition = uGIProbeBoundsMin +
           (corner / (uGIProbeGridResolution - 1.0)) * extent;
@@ -230,7 +232,7 @@ vec3 evaluateGIVolumeSH(vec3 n, vec3 worldPosition, out float coverage) {
           1.0, max(dot(bentNormal, toSurface), 0.05), uGIProbeLeakReduction
         );
         float scalarVisibility = mix(1.0, occlusion.a, uGIProbeLeakReduction);
-        float weight = trilinearWeight * directionalVisibility * scalarVisibility;
+        float weight = trilinearWeight * directionalVisibility * scalarVisibility * probeAvailable;
         irradiance += evaluateGIProbeSH(n, probeIndex) * weight;
         weightSum += weight;
       }
@@ -523,7 +525,6 @@ export class DeferredLightingPass extends Pass {
   }
 
   setGIProbeVolume(volume: import('./GIProbeVolume').GIProbeVolume | null): void {
-    this.giProbeVolume = volume;
     this.material.uniforms.uGIProbeEnabled.value = volume && !volume.isDisposed ? 1 : 0;
     this.material.uniforms.tGIProbeSHData.value = volume && !volume.isDisposed ? volume.shTexture : null;
     this.material.uniforms.tGIProbeOcclusion.value = volume && !volume.isDisposed ? volume.occlusionTexture : null;

@@ -33,6 +33,8 @@ describe('GIProbeVolume', () => {
     expect(sh[0]).toBeCloseTo(0.3);
     const occlusion = volume.occlusionTexture.image.data as Float32Array;
     expect(occlusion[3]).toBeCloseTo(0.65);
+    expect(occlusion[7]).toBe(1);
+    expect(occlusion[15]).toBe(0);
     expect(() => volume.setProbeOcclusion(0, { visibility: 2 })).toThrow(RangeError);
     volume.dispose();
     expect(volume.isDisposed).toBe(true);
