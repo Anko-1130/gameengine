@@ -20,6 +20,7 @@ uniform float uAetherPreviousWindSpeed;
 uniform float uAetherPreviousWindGust;
 uniform float uAetherPreviousWindBaseY;
 uniform float uAetherPreviousWindTopY;
+uniform float uAetherPreviousMorphInfluences[8];
 varying vec4 vAetherPreviousClip;
 varying float vAetherPreviousLinearDepth;
 varying float vAetherMotionValid;
@@ -56,6 +57,64 @@ if (uAetherPreviousWindEnabled > 0.5) {
   aetherPreviousPosition.x += (wave + detail + gust) * heightWeight;
   aetherPreviousPosition.z += (wave * 0.38 + detail * 0.62 + gust * 0.25) * heightWeight;
 }
+#ifdef USE_MORPHTARGETS
+  #if MORPHTARGETS_COUNT > 0
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget0 * uAetherPreviousMorphInfluences[0];
+    #else
+      aetherPreviousPosition += (morphTarget0 - position) * uAetherPreviousMorphInfluences[0];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 1
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget1 * uAetherPreviousMorphInfluences[1];
+    #else
+      aetherPreviousPosition += (morphTarget1 - position) * uAetherPreviousMorphInfluences[1];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 2
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget2 * uAetherPreviousMorphInfluences[2];
+    #else
+      aetherPreviousPosition += (morphTarget2 - position) * uAetherPreviousMorphInfluences[2];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 3
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget3 * uAetherPreviousMorphInfluences[3];
+    #else
+      aetherPreviousPosition += (morphTarget3 - position) * uAetherPreviousMorphInfluences[3];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 4
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget4 * uAetherPreviousMorphInfluences[4];
+    #else
+      aetherPreviousPosition += (morphTarget4 - position) * uAetherPreviousMorphInfluences[4];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 5
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget5 * uAetherPreviousMorphInfluences[5];
+    #else
+      aetherPreviousPosition += (morphTarget5 - position) * uAetherPreviousMorphInfluences[5];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 6
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget6 * uAetherPreviousMorphInfluences[6];
+    #else
+      aetherPreviousPosition += (morphTarget6 - position) * uAetherPreviousMorphInfluences[6];
+    #endif
+  #endif
+  #if MORPHTARGETS_COUNT > 7
+    #ifdef MORPHTARGETS_RELATIVE
+      aetherPreviousPosition += morphTarget7 * uAetherPreviousMorphInfluences[7];
+    #else
+      aetherPreviousPosition += (morphTarget7 - position) * uAetherPreviousMorphInfluences[7];
+    #endif
+  #endif
+#endif
 vec4 aetherPreviousLocalPosition = vec4(aetherPreviousPosition, 1.0);
 #ifdef USE_SKINNING
   vec4 previousSkinVertex = bindMatrix * aetherPreviousLocalPosition;
@@ -118,6 +177,7 @@ export class MotionVectorPass extends Pass {
   private readonly previousSkeletonTextures = new Map<THREE.Skeleton, THREE.DataTexture>();
   private readonly previousSkeletonMatrices = new Map<THREE.Skeleton, Float32Array>();
   private readonly previousWindTimes = new Map<THREE.Mesh, number>();
+  private readonly previousMorphInfluences = new Map<THREE.Mesh, Float32Array>();
   private readonly dummyBoneTexture = new THREE.DataTexture(new Float32Array(16), 4, 1, THREE.RGBAFormat, THREE.FloatType);
   private historyValid = false;
   private disposed = false;
@@ -158,6 +218,7 @@ export class MotionVectorPass extends Pass {
       shader.uniforms.uAetherPreviousWindGust = { value: 0 };
       shader.uniforms.uAetherPreviousWindBaseY = { value: 0 };
       shader.uniforms.uAetherPreviousWindTopY = { value: 1 };
+      shader.uniforms.uAetherPreviousMorphInfluences = { value: new Float32Array(8) };
       injectMotionVectorShader(shader);
       this.material.userData.aetherCompiledShader = shader;
     };
@@ -228,8 +289,14 @@ export class MotionVectorPass extends Pass {
         if (!shader) return;
         const previous = this.previousModelMatrices.get(mesh) ?? mesh.matrixWorld;
         (shader.uniforms.uAetherPreviousModelMatrix.value as THREE.Matrix4).copy(previous);
-        const morphAnimated = Boolean(mesh.morphTargetInfluences && mesh.morphTargetInfluences.length > 0);
-        shader.uniforms.uAetherPreviousTransformValid.value = morphAnimated ? 0 : 1;
+        const morphInfluences = mesh.morphTargetInfluences;
+        const previousMorph = this.previousMorphInfluences.get(mesh);
+        const morphUniform = shader.uniforms.uAetherPreviousMorphInfluences.value as Float32Array;
+        for (let morphIndex = 0; morphIndex < morphUniform.length; morphIndex++) {
+          morphUniform[morphIndex] = previousMorph?.[morphIndex] ??
+            morphInfluences?.[morphIndex] ?? 0;
+        }
+        shader.uniforms.uAetherPreviousTransformValid.value = 1;
 
         const skinned = mesh as THREE.SkinnedMesh;
         if (skinned.isSkinnedMesh && skinned.skeleton) {
@@ -317,9 +384,23 @@ export class MotionVectorPass extends Pass {
       const wind = mesh.userData.aetherWindMotion as WindMotionState | undefined;
       if (wind) this.previousWindTimes.set(mesh, wind.time);
       else this.previousWindTimes.delete(mesh);
+      const influences = mesh.morphTargetInfluences;
+      if (influences?.length) {
+        const previous = this.previousMorphInfluences.get(mesh) ?? new Float32Array(8);
+        previous.fill(0);
+        for (let index = 0; index < Math.min(influences.length, previous.length); index++) {
+          previous[index] = influences[index];
+        }
+        this.previousMorphInfluences.set(mesh, previous);
+      } else {
+        this.previousMorphInfluences.delete(mesh);
+      }
     }
     for (const mesh of this.previousWindTimes.keys()) {
       if (!this.activeMeshes.has(mesh)) this.previousWindTimes.delete(mesh);
+    }
+    for (const mesh of this.previousMorphInfluences.keys()) {
+      if (!this.activeMeshes.has(mesh)) this.previousMorphInfluences.delete(mesh);
     }
     for (const skeleton of this.activeSkeletons) {
       const previous = this.previousSkeletonMatrices.get(skeleton);
@@ -360,6 +441,7 @@ export class MotionVectorPass extends Pass {
     this.activeMeshes.clear();
     this.activeSkeletons.clear();
     this.previousWindTimes.clear();
+    this.previousMorphInfluences.clear();
     for (const texture of this.previousSkeletonTextures.values()) texture.dispose();
     this.previousSkeletonTextures.clear();
     this.previousSkeletonMatrices.clear();
