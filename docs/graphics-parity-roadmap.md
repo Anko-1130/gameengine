@@ -13,6 +13,14 @@ This roadmap uses Unity HDRP as a comparison target, not as an engine dependency
 - Height-field terrain LOD, adaptive render scale, and GPU timer-query benchmark support where available.
 - Optional depth-aware volumetric fog ray marching with height density and anisotropic phase scattering.
 
+## PR30: coordinated radiance and vegetation budgeting
+
+- AETHER Radiance Budget Governor (ARBG) now coordinates SSGI ray/step budgets, temporal history weight, vegetation instance density, volumetric ray-march samples, render scale, GI probe capture scheduling, and reflection-probe PMREM refreshes.
+- A fast/slow frame-time predictor and asymmetric attack/recovery response reduce quality oscillation.
+- Camera movement and dynamic-object notifications influence temporal GI reuse; applications can provide scene-level importance hints and optional GPU timing.
+- This is a policy layer over the existing renderer systems, not a new GI solver or a replacement for the WebGL2/WebGPU backends.
+- Remaining validation: physical-GPU frame pacing, visual regression captures, and controlled comparison against the fixed-quality baseline. Per-pixel importance maps, object motion-vector GI reprojection, neural irradiance inference, and GPU-generated tree geometry remain future work.
+
 ## Gaps relative to Unity HDRP
 
 | Area | Aether status | Remaining work |
