@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -81,6 +80,8 @@ export class EngineRenderer {
   private readonly dirtyReflectionProbeIds = new Set<number>();
   private readonly cascadedShadows: CascadedShadowSystem;
   private readonly atmosphereSky: AtmosphericSky;
+  private readonly atmosphereCaptureScene: THREE.Scene;
+  private readonly atmosphereCaptureGeometry: THREE.SphereGeometry;
   private readonly hemisphereLight: THREE.HemisphereLight;
   private readonly atmosphereSunPosition = new THREE.Vector3();
   private readonly atmosphereTargetPosition = new THREE.Vector3();
@@ -192,20 +193,26 @@ export class EngineRenderer {
     this.atmosphereSky = new AtmosphericSky();
     this.world.add(this.atmosphereSky.mesh);
     this.updateAtmosphere();
+    // Capture a compact sky dome from inside the atmosphere. The 50-unit
+    // capture sphere stays inside the irradiance CubeCamera far plane while
+    // sharing the exact same scattering material and sun direction as the view.
+    this.atmosphereCaptureScene = new THREE.Scene();
+    this.atmosphereCaptureGeometry = new THREE.SphereGeometry(50, 48, 24);
+    this.atmosphereCaptureScene.add(new THREE.Mesh(
+      this.atmosphereCaptureGeometry, this.atmosphereSky.mesh.material,
+    ));
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
-    const roomEnvironment = new RoomEnvironment();
-    this.environmentTarget = this.pmrem.fromScene(roomEnvironment, 0.04);
+    this.environmentTarget = this.pmrem.fromScene(this.atmosphereCaptureScene, 0.04);
     this.world.environment = this.environmentTarget.texture;
     this.environmentIrradiance = new EnvironmentIrradiance(
       this.renderer,
       this.world,
       this.capabilities.supportsFloatColorBuffer,
     );
-    void this.environmentIrradiance.updateFromScene(roomEnvironment)
-      .catch(() => false)
-      .finally(() => roomEnvironment.dispose());
+    void this.environmentIrradiance.updateFromScene(this.atmosphereCaptureScene)
+      .catch(() => false);
 
     this.deferredGBuffer = new DeferredGBuffer(this.capabilities, 1, 1);
     this.deferredLightingPass = new DeferredLightingPass(this.deferredGBuffer, this.world, this.camera);
@@ -964,6 +971,7 @@ export class EngineRenderer {
     this.giCaptureScheduler.dispose();
     this.cascadedShadows.dispose();
     this.atmosphereSky.dispose();
+    this.atmosphereCaptureGeometry.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
     for (const target of this.reflectionProbePMREMs.values()) target.dispose();
