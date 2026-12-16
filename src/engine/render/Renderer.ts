@@ -125,7 +125,7 @@ export class EngineRenderer {
   private budgetCameraInitialized = false;
   private dynamicChangePulse = 0;
   private lastAppliedVegetationScale = 1;
-  private activeQuality: RenderQuality = 'balanced';
+  private activeQuality: RenderQuality = 'high';
   private radianceBudgetContext = {
     vegetationCoverage: 0.35,
     lightingComplexity: 0.35,
@@ -133,7 +133,7 @@ export class EngineRenderer {
     disocclusion: 0,
   };
 
-  constructor(private readonly canvas: HTMLCanvasElement, profile = SEMI_REAL_PROFILE) {
+  constructor(private readonly canvas: HTMLCanvasElement, profile = RENDER_PROFILES.high) {
     this.profile = { ...profile };
     this.renderer = new THREE.WebGLRenderer({
       canvas,
