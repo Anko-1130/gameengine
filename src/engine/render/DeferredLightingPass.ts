@@ -225,22 +225,34 @@ float sampleSpotShadow(vec3 worldPosition, vec3 worldNormal, int lightIndex) {
         coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
 
     vec2 texel = 1.0 / max(uSpotShadowMapSizes[shadowIndex], vec2(1.0));
-    // Receiver-distance-scaled PCF approximates contact hardening without
-    // requiring a second raw-depth atlas or a blocker-search pass.
-    float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
-    vec2 radius = texel * max(uSpotShadowParams[shadowIndex].z, 0.5) * penumbraScale;
     vec3 compareBase = vec3(
       coordinate.xy, coordinate.z + uSpotShadowParams[shadowIndex].x
     );
+    float baseRadius = max(uSpotShadowParams[shadowIndex].z, 0.5);
+    float coarseVisibility = 0.0;
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0, -1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0, -1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0,  1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0,  1.0, 0.0) * texel * baseRadius);
+    float blockerCoverage = 1.0 - coarseVisibility * 0.25;
+    float filterRadius = baseRadius * mix(0.8, 2.6, smoothstep(0.04, 0.92, blockerCoverage)) *
+      mix(0.85, 2.1, clamp(coordinate.z, 0.0, 1.0));
+    float rotation = fract(sin(dot(worldPosition.xz, vec2(39.346, 11.135))) * 24634.6345) * 6.2831853;
+    mat2 rotationMatrix = mat2(cos(rotation), -sin(rotation), sin(rotation), cos(rotation));
     float visibility = 0.0;
-    for (int y = -1; y <= 1; y++) {
-      for (int x = -1; x <= 1; x++) {
-        vec3 compareCoordinate = compareBase +
-          vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
-        visibility += sampleSpotShadowMap(shadowIndex, compareCoordinate);
+    float totalWeight = 0.0;
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        vec2 grid = (vec2(float(x), float(y)) - 1.5) / 1.5;
+        vec2 offset = rotationMatrix * grid;
+        float weight = ((x == 0 || x == 3) ? 0.72 : 1.0) *
+          ((y == 0 || y == 3) ? 0.72 : 1.0);
+        visibility += sampleSpotShadowMap(shadowIndex,
+          compareBase + vec3(offset * texel * filterRadius, 0.0)) * weight;
+        totalWeight += weight;
       }
     }
-    visibility /= 9.0;
+    visibility /= max(totalWeight, 0.0001);
     return mix(1.0, visibility, clamp(uSpotShadowParams[shadowIndex].w, 0.0, 1.0));
   }
   return 1.0;
