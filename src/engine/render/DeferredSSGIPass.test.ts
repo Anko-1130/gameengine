@@ -12,19 +12,23 @@ describe('DeferredSSGIPass', () => {
     expect(pass.rayCount).toBe(4);
     expect(pass.stepCount).toBe(8);
     expect(pass.currentIntensity).toBe(0.16);
+    expect(pass.currentHistoryWeight).toBe(0.88);
+    expect(pass.hasValidHistory).toBe(false);
 
     pass.setQuality('high');
     expect(pass.rayCount).toBe(8);
     expect(pass.stepCount).toBe(16);
     expect(pass.currentIntensity).toBe(0.22);
+    expect(pass.currentHistoryWeight).toBe(0.93);
 
     pass.setQuality('mobile');
     expect(pass.rayCount).toBe(2);
     expect(pass.stepCount).toBe(5);
+    expect(pass.currentHistoryWeight).toBe(0.76);
     pass.dispose();
   });
 
-  it('clamps intensity and disposes safely more than once', () => {
+  it('clamps intensity and temporal history weight', () => {
     const pass = new DeferredSSGIPass(
       new DeferredGBuffer({ supportsDeferredGBuffer: false }),
       new THREE.PerspectiveCamera(),
@@ -33,7 +37,13 @@ describe('DeferredSSGIPass', () => {
     expect(pass.currentIntensity).toBe(0.5);
     pass.setIntensity(-1);
     expect(pass.currentIntensity).toBe(0);
+    pass.setHistoryWeight(2);
+    expect(pass.currentHistoryWeight).toBe(0.97);
+    pass.setHistoryWeight(-1);
+    expect(pass.currentHistoryWeight).toBe(0);
     expect(() => pass.setSize(0, 0)).not.toThrow();
+    pass.invalidateHistory();
+    expect(pass.hasValidHistory).toBe(false);
     pass.dispose();
     pass.dispose();
   });
