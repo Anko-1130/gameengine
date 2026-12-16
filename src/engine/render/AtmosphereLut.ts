@@ -48,7 +48,15 @@ export class AtmosphereLut {
       const originRadius = EARTH_RADIUS_KM + altitudeKm;
       for (let x = 0; x < this.width; x++) {
         const mu = x / (this.width - 1) * 2 - 1;
-        const distance = raySphereDistance(originRadius, mu, EARTH_RADIUS_KM + ATMOSPHERE_HEIGHT_KM);
+        const atmosphereDistance = raySphereDistance(
+          originRadius, mu, EARTH_RADIUS_KM + ATMOSPHERE_HEIGHT_KM,
+        );
+        const groundDiscriminant = originRadius * originRadius * (mu * mu - 1) +
+          EARTH_RADIUS_KM * EARTH_RADIUS_KM;
+        const groundDistance = mu < 0 && groundDiscriminant >= 0
+          ? -originRadius * mu - Math.sqrt(groundDiscriminant)
+          : Number.POSITIVE_INFINITY;
+        const distance = Math.min(atmosphereDistance, groundDistance);
         let opticalR = 0, opticalM = 0;
         const stepLength = distance / steps;
         for (let step = 0; step < steps; step++) {
