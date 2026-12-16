@@ -442,6 +442,19 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
         const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
         if (windTimeUniform) windTimeUniform.value = now;
         if (depthWindTimeUniform) depthWindTimeUniform.value = now;
+        if (wind) {
+          // The motion-vector pass consumes this exact deformation state and
+          // retains the previous frame's time independently of the color pass.
+          batch.mesh.userData.aetherWindMotion = {
+            time: now,
+            amplitude: windAmplitude,
+            frequency: windFrequency,
+            speed: windSpeed,
+            gust: windGust,
+            baseY,
+            topY,
+          };
+        }
       };
       let updateGpuCull: ((camera: THREE.Camera) => void) | undefined;
       if (gpuCulling && depthMaterial) {
