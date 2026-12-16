@@ -66,7 +66,7 @@ describe('WebGPUComputeBackend', () => {
       size: 16,
       usage: AETHER_GPU_BUFFER_USAGE.STORAGE | AETHER_GPU_BUFFER_USAGE.COPY_DST | AETHER_GPU_BUFFER_USAGE.VERTEX,
     }));
-    backend!.createIndirectDrawBuffer('drawIndexed', [36, 100, 0, 0, 0]);
+    backend!.createIndirectDrawBuffer('drawIndexed', [36, 100, 0, -2, 0]);
     expect(mock.device.createBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
       size: 20,
       usage: AETHER_GPU_BUFFER_USAGE.INDIRECT | AETHER_GPU_BUFFER_USAGE.STORAGE | AETHER_GPU_BUFFER_USAGE.COPY_DST,
