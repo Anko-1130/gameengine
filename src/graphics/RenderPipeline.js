@@ -41,8 +41,8 @@ export class RenderGraph {
     }
     const ready = entries.filter(pass => indegree.get(pass.name) === 0).map(pass => pass.name);
     const order = [];
-    while (ready.length) {
-      const name = ready.shift();
+    for (let cursor = 0; cursor < ready.length; cursor++) {
+      const name = ready[cursor];
       order.push(name);
       for (const target of outgoing.get(name)) {
         indegree.set(target, indegree.get(target) - 1);
