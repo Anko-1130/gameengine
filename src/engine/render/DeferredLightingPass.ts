@@ -38,6 +38,9 @@ uniform sampler2D tAlbedoMetalness;
 uniform sampler2D tEmissive;
 uniform sampler2D tFoliageSSSProfile;
 uniform sampler2D tDepth;
+uniform sampler2D uCloudShadowMap;
+uniform float uCloudShadowWorldScale;
+uniform float uCloudShadowStrength;
 uniform mat4 uInverseProjection;
 uniform mat4 uInverseView;
 uniform int uLightCount;
@@ -563,6 +566,9 @@ void main() {
     vec3 radiance = colorIntensity.rgb * colorIntensity.a * attenuation;
     if (uLightUsesCSM[i] > 0.5) {
       radiance *= sampleCSMShadow(worldPosition, worldNormal, -viewPosition.z);
+      vec2 cloudShadowUv = fract(worldPosition.xz / max(uCloudShadowWorldScale, 1.0) + 0.5);
+      float cloudTransmittance = texture2D(uCloudShadowMap, cloudShadowUv).r;
+      radiance *= mix(1.0, cloudTransmittance, uCloudShadowStrength);
     } else if (positionType.w > 1.5) {
       radiance *= sampleSpotShadow(worldPosition, worldNormal, i);
     }
@@ -626,6 +632,9 @@ export class DeferredLightingPass extends Pass {
         tEmissive: { value: null },
         tFoliageSSSProfile: { value: null },
         tDepth: { value: null },
+        uCloudShadowMap: { value: null },
+        uCloudShadowWorldScale: { value: 256 },
+        uCloudShadowStrength: { value: 0.65 },
         uInverseProjection: { value: new THREE.Matrix4() },
         uInverseView: { value: new THREE.Matrix4() },
         uLightCount: { value: 0 },
@@ -707,6 +716,16 @@ export class DeferredLightingPass extends Pass {
 
   get spotShadowCount(): number {
     return this.material.uniforms.uSpotShadowCount.value as number;
+  }
+
+  setCloudShadowMap(texture: THREE.Texture, worldScale = 256, strength = 0.65): void {
+    if (!Number.isFinite(worldScale) || worldScale <= 0 ||
+        !Number.isFinite(strength) || strength < 0 || strength > 1) {
+      throw new RangeError('Cloud shadow world scale must be positive and strength must be in [0, 1].');
+    }
+    this.material.uniforms.uCloudShadowMap.value = texture;
+    this.material.uniforms.uCloudShadowWorldScale.value = worldScale;
+    this.material.uniforms.uCloudShadowStrength.value = strength;
   }
 
   setGIProbeVolume(volume: import('./GIProbeVolume').GIProbeVolume | null): void {
