@@ -68,9 +68,6 @@ uniform float uCloudSpeed;
 varying vec3 vWorldDirection;
 
 const float PI = 3.141592653589793;
-const vec3 BETA_R = vec3(5.8e-3, 13.5e-3, 33.1e-3);
-const vec3 BETA_M = vec3(21.0e-3);
-
 float rayleighPhase(float cosine) {
   return 3.0 * (1.0 + cosine * cosine) / (16.0 * PI);
 }
@@ -116,7 +113,6 @@ void main() {
 
   // A bounded optical path approximation avoids the horizon singularity of
   // an infinite plane-parallel atmosphere while retaining the long-path glow.
-  float horizonPath = 1.0 / max(abs(viewDirection.y) + 0.12, 0.12);
   float viewHeight = max(viewDirection.y, 0.0);
   float zenithFade = pow(max(viewHeight, 0.0), 0.42);
   vec4 viewLut = sampleAtmosphereLut(viewDirection.y, 0.025);
