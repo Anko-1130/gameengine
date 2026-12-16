@@ -23,6 +23,7 @@ import { RenderGraph } from './RenderGraph';
 import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
 import { DeferredGBuffer } from './DeferredGBuffer';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { AtmosphericSky } from './AtmosphericSky';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
@@ -79,6 +80,11 @@ export class EngineRenderer {
   private readonly reflectionProbePMREMs = new Map<number, THREE.WebGLCubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
   private readonly cascadedShadows: CascadedShadowSystem;
+  private readonly atmosphereSky: AtmosphericSky;
+  private readonly hemisphereLight: THREE.HemisphereLight;
+  private readonly atmosphereSunPosition = new THREE.Vector3();
+  private readonly atmosphereTargetPosition = new THREE.Vector3();
+  private readonly atmosphereSunDirection = new THREE.Vector3();
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
@@ -149,7 +155,7 @@ export class EngineRenderer {
     this.renderer.shadowMap.enabled = profile.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.world.background = new THREE.Color(profile.background);
+    this.world.background = null;
     this.world.fog = new THREE.FogExp2('#aeb9c5', 0.006);
     this.camera.position.set(7, 6, 9);
     this.camera.lookAt(0, 0.8, 0);
@@ -170,8 +176,8 @@ export class EngineRenderer {
     this.transformControls.addEventListener('objectChange', () => this.commitTransform());
     this.world.add(this.transformControls.getHelper());
 
-    const hemi = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.55);
-    this.world.add(hemi);
+    this.hemisphereLight = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.35);
+    this.world.add(this.hemisphereLight);
     this.world.add(new THREE.AmbientLight(0xffffff, 0.16));
     this.cascadedShadows = new CascadedShadowSystem(this.camera, this.world, {
       cascades: 3,
@@ -182,6 +188,10 @@ export class EngineRenderer {
       lightIntensity: 1,
       fade: true,
     });
+
+    this.atmosphereSky = new AtmosphericSky();
+    this.world.add(this.atmosphereSky.mesh);
+    this.updateAtmosphere();
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
@@ -244,7 +254,10 @@ export class EngineRenderer {
       id: 'cascaded-shadows',
       reads: ['scene', 'camera'],
       writes: ['shadow-state'],
-      execute: () => this.cascadedShadows.update(),
+      execute: () => {
+        this.cascadedShadows.update();
+        this.updateAtmosphere();
+      },
     });
     this.renderGraph.addPass({
       id: 'deferred-gbuffer',
@@ -321,6 +334,29 @@ export class EngineRenderer {
       execute: () => this.composer.render(),
     });
     this.resize();
+  }
+
+  private updateAtmosphere(): void {
+    const sun = this.cascadedShadows.csm.lights[0];
+    if (sun) {
+      sun.updateMatrixWorld(true);
+      sun.target.updateMatrixWorld(true);
+      sun.getWorldPosition(this.atmosphereSunPosition);
+      sun.target.getWorldPosition(this.atmosphereTargetPosition);
+      this.atmosphereSunDirection.copy(this.atmosphereSunPosition)
+        .sub(this.atmosphereTargetPosition).normalize();
+    } else {
+      this.atmosphereSunDirection.set(0.3, 0.82, 0.48).normalize();
+    }
+    const lighting = this.atmosphereSky.update(this.camera.position, this.atmosphereSunDirection);
+    this.hemisphereLight.color.copy(lighting.skyColor);
+    this.hemisphereLight.groundColor.copy(lighting.groundColor);
+    this.hemisphereLight.intensity = lighting.hemisphereIntensity;
+    const fog = this.world.fog;
+    if (fog instanceof THREE.FogExp2) {
+      fog.color.copy(lighting.skyColor).lerp(lighting.groundColor, 0.28);
+      fog.density = THREE.MathUtils.lerp(0.0018, 0.006, lighting.daylight);
+    }
   }
 
   resize(): void {
@@ -688,6 +724,7 @@ export class EngineRenderer {
 
   async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
     if (this.disposed) throw new Error('EngineRenderer has been disposed.');
+    this.atmosphereSky.mesh.visible = !showAsBackground;
     const hdr = await new RGBELoader().loadAsync(url);
     if (this.disposed) {
       hdr.dispose();
@@ -926,6 +963,7 @@ export class EngineRenderer {
     this.environmentIrradiance.dispose();
     this.giCaptureScheduler.dispose();
     this.cascadedShadows.dispose();
+    this.atmosphereSky.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
     for (const target of this.reflectionProbePMREMs.values()) target.dispose();
