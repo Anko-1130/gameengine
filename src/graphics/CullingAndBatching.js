@@ -4,6 +4,8 @@ export class FrustumCuller {
   constructor() {
     this.frustum = new THREE.Frustum();
     this.projectionView = new THREE.Matrix4();
+    this.boundsSphere = new THREE.Sphere();
+    this.worldPosition = new THREE.Vector3();
     this.visibleCount = 0;
     this.testedCount = 0;
   }
@@ -21,14 +23,13 @@ export class FrustumCuller {
     this.testedCount++;
     if (!object.visible) return false;
     if (!object.geometry) {
-      const visible = this.frustum.containsPoint(object.getWorldPosition(new THREE.Vector3()));
+      const visible = this.frustum.containsPoint(object.getWorldPosition(this.worldPosition));
       if (visible) this.visibleCount++;
       return visible;
     }
     if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
-    const sphere = object.geometry.boundingSphere.clone();
-    sphere.applyMatrix4(object.matrixWorld);
-    const visible = this.frustum.intersectsSphere(sphere);
+    this.boundsSphere.copy(object.geometry.boundingSphere).applyMatrix4(object.matrixWorld);
+    const visible = this.frustum.intersectsSphere(this.boundsSphere);
     if (visible) this.visibleCount++;
     return visible;
   }
