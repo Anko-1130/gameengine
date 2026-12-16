@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { DeferredLightingPass, MAX_DEFERRED_LIGHTS } from './DeferredLightingPass';
+import { DeferredLightingPass, DEFERRED_LIGHTING_FRAGMENT_SHADER, MAX_DEFERRED_LIGHTS } from './DeferredLightingPass';
 import { DeferredGBuffer } from './DeferredGBuffer';
 
 describe('DeferredLightingPass', () => {
+  it('evaluates foliage back-light scattering in the deferred direct-light loop', () => {
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('tFoliageSSSProfile');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('tFoliageSSSParams');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('backFaceNdotL = max(dot(-n, lightDirection), 0.0)');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('pow(backFaceNdotL, scatteringPower)');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('foliageSSSProfile.rgb * radiance * transmission');
+  });
+
   it('collects direct lights, hemispheric lighting and diffuse probes', () => {
     const scene = new THREE.Scene();
     scene.add(new THREE.AmbientLight(0xffffff, 0.2));

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { injectDeferredGBufferOutputs, DeferredGBuffer } from './DeferredGBuffer';
 
 describe('DeferredGBuffer', () => {
-  it('adds three MRT material outputs after the built-in forward output', () => {
+  it('adds material, foliage SSS and compatibility MRT outputs after the built-in forward output', () => {
     const source = 'void main() {\n#include <opaque_fragment>\n}';
     const result = injectDeferredGBufferOutputs(source);
 
@@ -10,8 +10,13 @@ describe('DeferredGBuffer', () => {
     expect(result).toContain('layout(location = 1)');
     expect(result).toContain('layout(location = 2)');
     expect(result).toContain('layout(location = 3)');
+    expect(result).toContain('layout(location = 4)');
+    expect(result).toContain('layout(location = 5)');
     expect(result).toContain('aetherGBufferNormalRoughness = vec4(normalize(normal)');
     expect(result).toContain('max(roughnessFactor, 0.04)');
+    expect(result).toContain('#ifdef AETHER_FOLIAGE_SSS');
+    expect(result).toContain('aetherFoliageScatterProfile()');
+    expect(result).toContain('aetherGBufferFoliageSSS = vec4(');
     expect(result).toContain('#include <opaque_fragment>');
     expect(result!.indexOf('#include <opaque_fragment>')).toBeLessThan(
       result!.indexOf('aetherGBufferNormalRoughness ='),
