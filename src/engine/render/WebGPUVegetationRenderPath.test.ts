@@ -87,7 +87,7 @@ describe('WebGPUVegetationRenderPath', () => {
       2,
       {},
       {},
-      new THREE.Matrix4().elements as unknown as Float32Array,
+      new Float32Array(new THREE.Matrix4().elements),
     );
     expect(fake.calls).toEqual([
       'compute-pipeline', 'compute-bind-group', 'dispatch:1', 'compute-end',
