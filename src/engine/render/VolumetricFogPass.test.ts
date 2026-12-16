@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { DeferredGBuffer } from './DeferredGBuffer';
 import {
   DEFAULT_VOLUMETRIC_FOG_SETTINGS,
   validateVolumetricFogSettings,
+  VolumetricFogPass,
 } from './VolumetricFogPass';
 
 describe('volumetric fog settings', () => {
@@ -20,6 +22,17 @@ describe('volumetric fog settings', () => {
     });
     expect(settings.lightDirection.toArray()).toEqual([0, 1, 0]);
     expect(direction.toArray()).toEqual([0, 5, 0]);
+  });
+
+  it('supports adaptive volumetric sample budgets', () => {
+    const pass = new VolumetricFogPass(
+      new DeferredGBuffer({ supportsDeferredGBuffer: false }),
+      new THREE.PerspectiveCamera(),
+    );
+    pass.setBudgetSamples(12);
+    expect(pass.currentSampleCount).toBe(12);
+    expect(() => pass.setBudgetSamples(7)).toThrow(RangeError);
+    pass.dispose();
   });
 
   it('rejects invalid density, distance, anisotropy, and sample counts', () => {
