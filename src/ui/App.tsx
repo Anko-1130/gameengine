@@ -11,6 +11,7 @@ import { SceneSerializer } from '../engine/serialization/SceneSerializer';
 import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
+import { GIProbeVolume } from '../engine/render/GIProbeVolume';
 
 type Tab = 'scene' | 'game' | 'assets';
 type Drawer = 'none' | 'hierarchy' | 'inspector' | 'assets';
@@ -65,6 +66,7 @@ export default function App() {
     let cancelled = false;
     let unregisterPhysics: (() => void) | undefined;
     let physics: PhysicsWorld | null = null;
+    let giVolume: GIProbeVolume | null = null;
     const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
     const renderer = new EngineRenderer(canvas, RENDER_PROFILES.balanced);
     const input = new EngineInput(window);
@@ -92,6 +94,23 @@ export default function App() {
     const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
     grid.position.y = 0.005;
     renderer.world.add(grid);
+
+    // Build a compact probe volume for the sample scene only on GPUs that
+    // support the five-target deferred path. Captures are spread across frames.
+    if (renderer.capabilities.supportsDeferredGBuffer) {
+      renderer.sync(engine.scene);
+      giVolume = new GIProbeVolume({
+        bounds: new THREE.Box3(
+          new THREE.Vector3(-10, 0.25, -10),
+          new THREE.Vector3(10, 4.5, 10),
+        ),
+        spacing: new THREE.Vector3(10, 4.25, 10),
+        captureResolution: 32,
+        captureRadius: 18,
+      });
+      renderer.setGIProbeVolume(giVolume);
+    }
+
     const resize = () => renderer.resize();
     window.addEventListener('resize', resize);
 
@@ -159,6 +178,7 @@ export default function App() {
       window.removeEventListener('resize', resize);
       engine.dispose();
       renderer.dispose();
+      giVolume?.dispose();
       rendererRef.current = null;
       engineRef.current = null;
       if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
