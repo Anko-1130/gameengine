@@ -169,9 +169,13 @@ export class WebGPUVegetationCompaction {
     if (instanceCount > this.capacity) {
       throw new RangeError('Instance sphere data exceeds the allocated GPU capacity.');
     }
-    if (frustumPlanes.length !== 24 ||
-        !Array.from(frustumPlanes).every(Number.isFinite)) {
+    if (frustumPlanes.length !== 24) {
       throw new RangeError('Six finite frustum planes are required.');
+    }
+    for (let planeValue = 0; planeValue < frustumPlanes.length; planeValue++) {
+      if (!Number.isFinite(frustumPlanes[planeValue])) {
+        throw new RangeError('Six finite frustum planes are required.');
+      }
     }
     if (!Number.isSafeInteger(indexCount) || indexCount < 0) {
       throw new RangeError('Indirect index count must be a non-negative integer.');
