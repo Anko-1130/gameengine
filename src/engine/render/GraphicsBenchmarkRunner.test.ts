@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { graphicsBenchmarkReportsToCSV, type GraphicsBenchmarkReport } from './GraphicsBenchmarkRunner';
+import { graphicsBenchmarkReportsToCSV, summarizeGpuFrameTimes, type GraphicsBenchmarkReport } from './GraphicsBenchmarkRunner';
+
+describe('summarizeGpuFrameTimes', () => {
+  it('summarizes only completed valid asynchronous GPU samples', () => {
+    expect(summarizeGpuFrameTimes([7, 5, 9, Number.NaN, -1])).toEqual({ average: 7, p50: 7, p95: 9, p99: 9, min: 5, max: 9 });
+    expect(summarizeGpuFrameTimes([])).toBeNull();
+  });
+});
 
 describe('graphicsBenchmarkReportsToCSV', () => {
   it('exports comparable CPU/GPU percentiles and quotes CSV fields', () => {
@@ -9,6 +16,7 @@ describe('graphicsBenchmarkReportsToCSV', () => {
       qualityProfile: 'high',
       resolution: '1920x1080',
       gpuTimerAvailable: true,
+      gpuSampleCount: 600,
       warmupFrames: 120,
       sampleFrames: 600,
       capturedAt: '2026-12-16T00:00:00.000Z',
@@ -28,6 +36,7 @@ describe('graphicsBenchmarkReportsToCSV', () => {
     expect(csv).toContain('"engine","scene"');
     expect(csv).toContain('"Aether, local"');
     expect(csv).toContain('"12","11","16","18","7","6.8","9"');
+    expect(csv).toContain('"true","600","600"');
     expect(csv.split('\n')).toHaveLength(2);
   });
 
@@ -38,6 +47,7 @@ describe('graphicsBenchmarkReportsToCSV', () => {
       qualityProfile: 'balanced',
       resolution: '1280x720',
       gpuTimerAvailable: false,
+      gpuSampleCount: 0,
       warmupFrames: 30,
       sampleFrames: 30,
       capturedAt: '2026-12-16T00:00:00.000Z',
