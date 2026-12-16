@@ -1,0 +1,28 @@
+# Unity generated files
+Unity/AetherHighEnd/[Ll]ibrary/
+Unity/AetherHighEnd/[Tt]emp/
+Unity/AetherHighEnd/[Oo]bj/
+Unity/AetherHighEnd/[Bb]uild/
+Unity/AetherHighEnd/[Bb]uilds/
+Unity/AetherHighEnd/[Ll]ogs/
+Unity/AetherHighEnd/[Uu]ser[Ss]ettings/
+Unity/AetherHighEnd/MemoryCaptures/
+
+# IDE and generated project files
+.vs/
+.idea/
+.vscode/
+*.csproj
+*.sln
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+
+# OS files
+.DS_Store
+Thumbs.db
