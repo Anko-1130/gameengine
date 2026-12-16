@@ -5,12 +5,24 @@ const OUTPUT_DECLARATIONS = `
 layout(location = 1) out vec4 aetherGBufferNormalRoughness;
 layout(location = 2) out vec4 aetherGBufferAlbedoMetalness;
 layout(location = 3) out vec4 aetherGBufferEmissiveAO;
+layout(location = 4) out vec4 aetherGBufferFoliageSSS;
+layout(location = 5) out vec4 aetherGBufferFoliageSSSParams;
 `;
 
 const OUTPUT_WRITES = `
 aetherGBufferNormalRoughness = vec4(normalize(normal) * 0.5 + 0.5, max(roughnessFactor, 0.04));
 aetherGBufferAlbedoMetalness = vec4(diffuseColor.rgb, metalnessFactor);
 aetherGBufferEmissiveAO = vec4(totalEmissiveRadiance, 1.0);
+#ifdef AETHER_FOLIAGE_SSS
+aetherGBufferFoliageSSS = vec4(
+  aetherFoliageTransmissionColor * aetherFoliageScatterProfile() * aetherFoliageTransmissionStrength,
+  aetherFoliageScatteringPower
+);
+aetherGBufferFoliageSSSParams = vec4(aetherFoliageTransmissionWrap, 1.0, 0.0, 0.0);
+#else
+aetherGBufferFoliageSSS = vec4(0.0);
+aetherGBufferFoliageSSSParams = vec4(0.0);
+#endif
 `;
 
 /**
@@ -37,11 +49,11 @@ interface OriginalMaterialHooks {
 }
 
 /**
- * Optional four-target material buffer for the hybrid deferred pipeline.
+ * Optional six-target material buffer for the hybrid deferred pipeline.
  *
  * Attachment 0 retains Three.js' original lit color for compatibility.
  * Attachments 1-3 store view normal/roughness, base color/metalness, and
- * emissive/AO. Non-standard materials and transparent materials remain on the
+ * emissive/AO. Attachments 4-5 carry optional per-pixel foliage SSS profile data. Non-standard materials and transparent materials remain on the
  * established forward path. The G-buffer is opt-in to avoid extra GPU work on
  * projects that do not consume it yet.
  */
@@ -120,7 +132,7 @@ export class DeferredGBuffer {
       Math.max(1, Math.floor(width)),
       Math.max(1, Math.floor(height)),
       {
-        count: 4,
+        count: 6,
         format: THREE.RGBAFormat,
         type: THREE.HalfFloatType,
         minFilter: THREE.NearestFilter,
@@ -136,6 +148,8 @@ export class DeferredGBuffer {
       'Aether View Normal + Roughness',
       'Aether Base Color + Metalness',
       'Aether Emissive + AO',
+      'Aether Foliage SSS Profile (RGB Transmission, A Scattering Power)',
+      'Aether Foliage SSS Parameters (R Wrap, G Enabled)',
     ];
     for (let index = 0; index < this.target.textures.length; index++) {
       this.target.textures[index].name = names[index] ?? `Aether G-Buffer ${index}`;
