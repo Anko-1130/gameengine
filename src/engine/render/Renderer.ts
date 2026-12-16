@@ -244,6 +244,7 @@ export class EngineRenderer {
             texture: filtered.texture,
             position: probe.position,
             influenceRadius: probe.influenceRadius,
+            boxHalfExtents: probe.boxHalfExtents,
             maxLod: Math.max(0, filtered.texture.mipmaps.length - 1),
             isDisposed: probe.isDisposed,
           } : undefined;
@@ -262,6 +263,7 @@ export class EngineRenderer {
               texture: nextPMREM.texture,
               position: entry.probe.position,
               influenceRadius: entry.probe.influenceRadius,
+              boxHalfExtents: entry.probe.boxHalfExtents,
               maxLod: Math.max(0, nextPMREM.texture.mipmaps.length - 1),
               isDisposed: entry.probe.isDisposed,
             };

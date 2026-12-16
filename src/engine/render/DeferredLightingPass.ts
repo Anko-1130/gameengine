@@ -42,6 +42,7 @@ uniform float uGIProbeLeakReduction;
 uniform samplerCube uReflectionProbe0;
 uniform samplerCube uReflectionProbe1;
 uniform vec4 uReflectionProbePositionRadius[2];
+uniform vec3 uReflectionProbeBoxHalfExtents[2];
 uniform int uReflectionProbeCount;
 uniform vec3 uAmbientColor;
 uniform vec3 uHemisphereSky;
@@ -239,6 +240,35 @@ vec3 evaluateGIVolumeSH(vec3 n, vec3 worldPosition, out float coverage) {
   return weightSum > 0.0001 ? irradiance / weightSum : vec3(0.0);
 }
 
+vec3 boxProjectReflectionDirection(int probeIndex, vec3 worldPosition, vec3 reflectionDirection) {
+  vec3 halfExtents = uReflectionProbeBoxHalfExtents[probeIndex];
+  if (max(max(halfExtents.x, halfExtents.y), halfExtents.z) <= 0.0001) {
+    return normalize(reflectionDirection);
+  }
+  vec3 center = uReflectionProbePositionRadius[probeIndex].xyz;
+  vec3 safeDirection = sign(reflectionDirection) * max(abs(reflectionDirection), vec3(0.00001));
+  vec3 t0 = (center - halfExtents - worldPosition) / safeDirection;
+  vec3 t1 = (center + halfExtents - worldPosition) / safeDirection;
+  vec3 tFar = max(t0, t1);
+  float tExit = min(tFar.x, min(tFar.y, tFar.z));
+  vec3 hitPosition = worldPosition + reflectionDirection * max(tExit, 0.0);
+  return normalize(hitPosition - center);
+}
+
+float reflectionProbeInfluence(int probeIndex, vec3 worldPosition) {
+  vec3 halfExtents = uReflectionProbeBoxHalfExtents[probeIndex];
+  vec3 center = uReflectionProbePositionRadius[probeIndex].xyz;
+  if (max(max(halfExtents.x, halfExtents.y), halfExtents.z) > 0.0001) {
+    vec3 boxRatio = abs(worldPosition - center) / halfExtents;
+    float edgeRatio = max(boxRatio.x, max(boxRatio.y, boxRatio.z));
+    return 1.0 - smoothstep(0.82, 1.0, edgeRatio);
+  }
+  float distanceRatio = distance(worldPosition, center) /
+    max(uReflectionProbePositionRadius[probeIndex].w, 0.001);
+  float weight = 1.0 - smoothstep(0.55, 1.0, distanceRatio);
+  return weight * weight;
+}
+
 vec3 sampleProbeSpecular(int probeIndex, vec3 direction, float roughness) {
   float spread = roughness * roughness * 0.24;
   vec3 upAxis = abs(direction.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -325,10 +355,11 @@ void main() {
   for (int reflectionIndex = 0; reflectionIndex < 2; reflectionIndex++) {
     if (reflectionIndex >= uReflectionProbeCount) break;
     vec4 probe = uReflectionProbePositionRadius[reflectionIndex];
-    float distanceRatio = distance(worldPosition, probe.xyz) / max(probe.w, 0.001);
-    float weight = 1.0 - smoothstep(0.55, 1.0, distanceRatio);
-    weight *= weight;
-    probeSpecular += sampleProbeSpecular(reflectionIndex, worldReflectionDirection, roughness) * weight;
+    float weight = reflectionProbeInfluence(reflectionIndex, worldPosition);
+    vec3 projectedDirection = boxProjectReflectionDirection(
+      reflectionIndex, worldPosition, worldReflectionDirection
+    );
+    probeSpecular += sampleProbeSpecular(reflectionIndex, projectedDirection, roughness) * weight;
     reflectionWeight += weight;
   }
   if (reflectionWeight > 0.0001) {
@@ -451,6 +482,7 @@ export class DeferredLightingPass extends Pass {
         uReflectionProbe0: { value: null },
         uReflectionProbe1: { value: null },
         uReflectionProbePositionRadius: { value: Array.from({ length: 2 }, () => new THREE.Vector4()) },
+        uReflectionProbeBoxHalfExtents: { value: Array.from({ length: 2 }, () => new THREE.Vector3()) },
         uReflectionProbeCount: { value: 0 },
         uAmbientColor: { value: new THREE.Vector3() },
         uHemisphereSky: { value: new THREE.Vector3() },
@@ -553,7 +585,7 @@ export class DeferredLightingPass extends Pass {
     let probeCount = 0;
     let lightCount = 0;
     const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
-    const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
+    const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number; boxHalfExtents: THREE.Vector3 | null }> = [];
 
     const worldPosition = new THREE.Vector3();
     const worldDirection = new THREE.Vector3();
@@ -567,6 +599,7 @@ export class DeferredLightingPass extends Pass {
         texture?: THREE.CubeTexture;
         position?: THREE.Vector3;
         influenceRadius?: number;
+        boxHalfExtents?: THREE.Vector3 | null;
         isDisposed?: boolean;
       } | undefined;
       if (reflectionProbe?.texture && reflectionProbe.position && !reflectionProbe.isDisposed) {
@@ -577,6 +610,7 @@ export class DeferredLightingPass extends Pass {
             position: reflectionProbe.position.clone(),
             radius,
             distanceSquared: reflectionProbe.position.distanceToSquared(cameraWorldPosition),
+            boxHalfExtents: reflectionProbe.boxHalfExtents?.clone() ?? null,
           });
         }
       }
@@ -736,14 +770,17 @@ export class DeferredLightingPass extends Pass {
     reflectionProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
     const reflectionCount = Math.min(2, reflectionProbes.length);
     const reflectionPositions = this.material.uniforms.uReflectionProbePositionRadius.value as THREE.Vector4[];
+    const reflectionBoxHalfExtents = this.material.uniforms.uReflectionProbeBoxHalfExtents.value as THREE.Vector3[];
     for (let i = 0; i < 2; i++) {
       reflectionPositions[i].set(0, 0, 0, 0);
+      reflectionBoxHalfExtents[i].set(0, 0, 0);
     }
     this.material.uniforms.uReflectionProbe0.value = reflectionCount > 0 ? reflectionProbes[0].texture : null;
     this.material.uniforms.uReflectionProbe1.value = reflectionCount > 1 ? reflectionProbes[1].texture : null;
     for (let i = 0; i < reflectionCount; i++) {
       const entry = reflectionProbes[i];
       reflectionPositions[i].set(entry.position.x, entry.position.y, entry.position.z, entry.radius);
+      if (entry.boxHalfExtents) reflectionBoxHalfExtents[i].copy(entry.boxHalfExtents);
     }
     this.material.uniforms.uReflectionProbeCount.value = reflectionCount;
 

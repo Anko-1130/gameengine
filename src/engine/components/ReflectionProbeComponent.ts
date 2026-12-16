@@ -9,6 +9,7 @@ export interface ReflectionProbeOptions {
   updateMode?: ReflectionProbeUpdateMode;
   intervalSeconds?: number;
   influenceRadius?: number;
+  boxHalfExtents?: THREE.Vector3;
 }
 
 /**
@@ -22,6 +23,7 @@ export class ReflectionProbeComponent {
   readonly updateMode: ReflectionProbeUpdateMode;
   readonly intervalSeconds: number;
   readonly influenceRadius: number;
+  readonly boxHalfExtents: THREE.Vector3 | null;
 
   private elapsed = 0;
   private dirty = true;
@@ -33,6 +35,7 @@ export class ReflectionProbeComponent {
     const far = options.far ?? 100;
     const interval = options.intervalSeconds ?? 1;
     const influenceRadius = options.influenceRadius ?? 24;
+    const boxHalfExtents = options.boxHalfExtents?.clone() ?? null;
 
     if (!Number.isInteger(resolution) || resolution < 16 || resolution > 2048) {
       throw new RangeError('Reflection probe resolution must be an integer from 16 to 2048.');
@@ -43,6 +46,9 @@ export class ReflectionProbeComponent {
     if (!Number.isFinite(influenceRadius) || influenceRadius <= 0) {
       throw new RangeError('Reflection probe influenceRadius must be positive.');
     }
+    if (boxHalfExtents && ![boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z].every(value => Number.isFinite(value) && value > 0)) {
+      throw new RangeError('Reflection probe boxHalfExtents must contain finite positive values.');
+    }
     if (!Number.isFinite(interval) || interval <= 0) {
       throw new RangeError('Reflection probe intervalSeconds must be positive.');
     }
@@ -50,6 +56,7 @@ export class ReflectionProbeComponent {
     this.updateMode = options.updateMode ?? 'on-demand';
     this.intervalSeconds = interval;
     this.influenceRadius = influenceRadius;
+    this.boxHalfExtents = boxHalfExtents;
     this.renderTarget = new THREE.WebGLCubeRenderTarget(resolution, {
       generateMipmaps: true,
       minFilter: THREE.LinearMipmapLinearFilter,
