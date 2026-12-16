@@ -238,7 +238,7 @@ export class GIProbeVolume {
       throw new RangeError('Occlusion estimation position and range must be finite and positive.');
     }
     if (occluders.length === 0) {
-      return { visibility: 1, bentNormal: new THREE.Vector3(0, 1, 0) };
+      return { visibility: 1, bentNormal: new THREE.Vector3(0, 1, 0), bentNormalStrength: 0 };
     }
 
     const raycaster = new THREE.Raycaster();
