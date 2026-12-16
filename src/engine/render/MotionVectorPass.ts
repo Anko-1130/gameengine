@@ -55,6 +55,7 @@ export class MotionVectorPass extends Pass {
   private readonly currentViewProjection = new THREE.Matrix4();
   private readonly previousModelMatrices = new Map<THREE.Mesh, THREE.Matrix4>();
   private readonly originalCallbacks = new Map<THREE.Mesh, MeshRenderCallback>();
+  private readonly wrappedCallbacks = new Map<THREE.Mesh, MeshRenderCallback>();
   private readonly activeMeshes = new Set<THREE.Mesh>();
   private historyValid = false;
   private disposed = false;
@@ -136,17 +137,20 @@ export class MotionVectorPass extends Pass {
       if (this.originalCallbacks.has(mesh)) return;
       const original = mesh.onBeforeRender;
       this.originalCallbacks.set(mesh, original);
-      mesh.onBeforeRender = (activeRenderer, activeScene, activeCamera, geometry, material, group) => {
+      const wrapped: MeshRenderCallback = (activeRenderer, activeScene, activeCamera, geometry, material, group) => {
         original.call(mesh, activeRenderer, activeScene, activeCamera, geometry, material, group);
         if (activeScene.overrideMaterial !== this.material) return;
         const shader = this.material.userData.aetherCompiledShader as { uniforms: Record<string, { value: unknown }> } | undefined;
         if (!shader) return;
         const previous = this.previousModelMatrices.get(mesh) ?? mesh.matrixWorld;
-        ((shader.uniforms.uAetherPreviousModelMatrix.value) as THREE.Matrix4).copy(previous);
+        (shader.uniforms.uAetherPreviousModelMatrix.value as THREE.Matrix4).copy(previous);
         shader.uniforms.uAetherPreviousTransformValid.value =
-          mesh.isInstancedMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
+          (mesh as THREE.InstancedMesh).isInstancedMesh ||
+          (mesh as THREE.SkinnedMesh).isSkinnedMesh ||
           (mesh.morphTargetInfluences && mesh.morphTargetInfluences.length > 0) ? 0 : 1;
       };
+      this.wrappedCallbacks.set(mesh, wrapped);
+      mesh.onBeforeRender = wrapped;
     });
 
     const previousTarget = renderer.getRenderTarget();
@@ -182,6 +186,12 @@ export class MotionVectorPass extends Pass {
     for (const mesh of this.previousModelMatrices.keys()) {
       if (!this.activeMeshes.has(mesh)) this.previousModelMatrices.delete(mesh);
     }
+    for (const [mesh, original] of this.originalCallbacks) {
+      if (this.activeMeshes.has(mesh)) continue;
+      if (mesh.onBeforeRender === this.wrappedCallbacks.get(mesh)) mesh.onBeforeRender = original;
+      this.originalCallbacks.delete(mesh);
+      this.wrappedCallbacks.delete(mesh);
+    }
     this.previousViewProjection.copy(this.currentViewProjection);
     this.previousView.copy(this.camera.matrixWorldInverse);
     this.historyValid = true;
@@ -191,10 +201,10 @@ export class MotionVectorPass extends Pass {
     if (this.disposed) return;
     this.disposed = true;
     for (const [mesh, original] of this.originalCallbacks) {
-      const current = mesh.onBeforeRender;
-      if (current) mesh.onBeforeRender = original;
+      if (mesh.onBeforeRender === this.wrappedCallbacks.get(mesh)) mesh.onBeforeRender = original;
     }
     this.originalCallbacks.clear();
+    this.wrappedCallbacks.clear();
     this.previousModelMatrices.clear();
     this.activeMeshes.clear();
     this.target?.dispose();
