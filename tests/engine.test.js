@@ -158,6 +158,8 @@ describe("World streaming", () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(streaming.stats().active).toBe(1);
     streaming.update([100, 0, 0]);
+    // Keep the chunk outside the interest radius for a second update so unload hysteresis can expire.
+    streaming.update([100, 0, 0]);
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(streaming.stats().active).toBe(1);
     expect(events.some(value => value.startsWith("unload:"))).toBe(true);
