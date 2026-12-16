@@ -138,27 +138,33 @@ vec3 reconstructViewPosition(vec2 uv, float depth) {
   vec4 viewPosition = uInverseProjection * clipPosition;
   return viewPosition.xyz / max(abs(viewPosition.w), 0.000001);
 }
-vec3 rgbToYCoCg(vec3 c) {
-  return vec3(c.r * 0.25 + c.g * 0.5 + c.b * 0.25,
-              c.r * 0.5 - c.b * 0.5,
-             -c.r * 0.25 + c.g * 0.5 - c.b * 0.25);
-}
 vec3 yCoCgToRgb(vec3 c) {
   return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
-vec3 spatialDenoise(vec2 uv, float centerDepth, vec3 centerNormal) {
+float linearViewDepth(vec2 uv, float depth) {
+  vec4 clipPosition = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 viewPosition = uInverseProjection * clipPosition;
+  return abs(viewPosition.z / max(abs(viewPosition.w), 0.000001));
+}
+vec3 spatialDenoise(vec2 uv, float centerLinearDepth, vec3 centerNormal) {
   vec2 texel = 1.0 / max(uResolution, vec2(1.0));
   vec3 sum = vec3(0.0);
   float weightSum = 0.0;
+  float depthSigma = max(0.015, centerLinearDepth * 0.02);
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      vec2 sampleUv = uv + vec2(float(x), float(y)) * texel;
+      vec2 sampleUv = clamp(
+        uv + vec2(float(x), float(y)) * texel,
+        texel * 0.5,
+        vec2(1.0) - texel * 0.5
+      );
       float sampleDepth = texture(tDepth, sampleUv).r;
       if (sampleDepth >= 0.999999) continue;
+      float sampleLinearDepth = linearViewDepth(sampleUv, sampleDepth);
       vec3 sampleNormal = normalize(texture(tNormalRoughness, sampleUv).xyz * 2.0 - 1.0);
-      float depthWeight = exp(-abs(sampleDepth - centerDepth) * 180.0);
-      float normalWeight = pow(max(dot(centerNormal, sampleNormal), 0.0), 16.0);
-      float spatialWeight = (x == 0 && y == 0) ? 1.0 : 0.55;
+      float depthWeight = exp(-abs(sampleLinearDepth - centerLinearDepth) / depthSigma);
+      float normalWeight = pow(max(dot(centerNormal, sampleNormal), 0.0), 24.0);
+      float spatialWeight = (x == 0 && y == 0) ? 1.0 : 0.5;
       float weight = depthWeight * normalWeight * spatialWeight;
       sum += texture(tCurrentGI, sampleUv).rgb * weight;
       weightSum += weight;
@@ -179,7 +185,8 @@ void main() {
   vec3 worldPosition = (uCameraWorld * vec4(viewPosition, 1.0)).xyz;
   vec3 viewNormal = normalize(normalRoughness.xyz * 2.0 - 1.0);
   vec3 worldNormal = normalize(mat3(uCameraWorld) * viewNormal);
-  vec3 currentGI = spatialDenoise(vUv, depth, viewNormal);
+  float currentLinearDepth = max(-viewPosition.z, 0.0);
+  vec3 currentGI = spatialDenoise(vUv, currentLinearDepth, viewNormal);
 
   vec3 accumulatedGI = currentGI;
   if (uHistoryValid == 1) {
@@ -205,14 +212,18 @@ void main() {
         vec3 neighborhoodSecondMoment = vec3(0.0);
         float neighborhoodCount = 0.0;
         vec2 texel = 1.0 / max(uResolution, vec2(1.0));
-        float sampleDepthTolerance = max(0.001, depth * 0.015);
+        float sampleDepthTolerance = max(0.02, currentLinearDepth * 0.02);
         for (int y = -1; y <= 1; y++) {
           for (int x = -1; x <= 1; x++) {
-            vec2 sampleUv = clamp(vUv + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
+            vec2 sampleUv = clamp(
+              vUv + vec2(float(x), float(y)) * texel,
+              texel * 0.5,
+              vec2(1.0) - texel * 0.5
+            );
             float sampleDepth = texture(tDepth, sampleUv).r;
             vec4 sampleNormalData = texture(tNormalRoughness, sampleUv);
             if (sampleDepth >= 0.999999 || sampleNormalData.a <= 0.0 ||
-                abs(sampleDepth - depth) > sampleDepthTolerance) continue;
+                abs(linearViewDepth(sampleUv, sampleDepth) - currentLinearDepth) > sampleDepthTolerance) continue;
             vec3 sampleNormal = normalize(sampleNormalData.xyz * 2.0 - 1.0);
             if (dot(sampleNormal, viewNormal) < 0.82) continue;
 
