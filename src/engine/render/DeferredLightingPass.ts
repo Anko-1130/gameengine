@@ -9,8 +9,8 @@ uniform sampler2D tForwardColor;
 uniform sampler2D tNormalRoughness;
 uniform sampler2D tAlbedoMetalness;
 uniform sampler2D tEmissive;
-uniform sampler2D tFoliageSSS;
-uniform sampler2D tFoliageSSSParams;
+uniform sampler2D tFoliageSSSProfile;
+uniform sampler2D tFoliageSSSProfileParams;
 uniform sampler2D tDepth;
 uniform mat4 uInverseProjection;
 uniform mat4 uInverseView;
@@ -325,8 +325,8 @@ void main() {
   float metalness = clamp(albedoMetalness.a, 0.0, 1.0);
   float roughness = clamp(normalRoughness.a, 0.04, 1.0);
   vec3 emissive = texture2D(tEmissive, vUv).rgb;
-  vec4 foliageSSSProfile = texture2D(tFoliageSSS, vUv);
-  vec4 foliageSSSParams = texture2D(tFoliageSSSParams, vUv);
+  vec4 foliageSSSProfile = texture2D(tFoliageSSSProfile, vUv);
+  vec4 foliageSSSParams = texture2D(tFoliageSSSProfileParams, vUv);
   bool foliageSSSEnabled = foliageSSSParams.g > 0.5 && foliageSSSProfile.a > 0.0;
 
   vec3 f0 = mix(vec3(0.04), albedo, metalness);
@@ -472,8 +472,8 @@ export class DeferredLightingPass extends Pass {
         tNormalRoughness: { value: null },
         tAlbedoMetalness: { value: null },
         tEmissive: { value: null },
-        tFoliageSSS: { value: null },
-        tFoliageSSSParams: { value: null },
+        tFoliageSSSProfile: { value: null },
+        tFoliageSSSProfileParams: { value: null },
         tDepth: { value: null },
         uInverseProjection: { value: new THREE.Matrix4() },
         uInverseView: { value: new THREE.Matrix4() },
@@ -833,8 +833,8 @@ export class DeferredLightingPass extends Pass {
     this.material.uniforms.tNormalRoughness.value = textures[1];
     this.material.uniforms.tAlbedoMetalness.value = textures[2];
     this.material.uniforms.tEmissive.value = textures[3];
-    this.material.uniforms.tFoliageSSS.value = textures[4] ?? null;
-    this.material.uniforms.tFoliageSSSParams.value = textures[5] ?? null;
+    this.material.uniforms.tFoliageSSSProfile.value = textures[4] ?? null;
+    this.material.uniforms.tFoliageSSSProfileParams.value = textures[5] ?? null;
     this.material.uniforms.tDepth.value = this.gBuffer.depthTexture;
     this.material.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
     this.material.uniforms.uInverseView.value.copy(this.camera.matrixWorld);
