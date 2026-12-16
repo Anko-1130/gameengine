@@ -11,6 +11,7 @@ describe('VegetationScatter foliage shading', () => {
       areaX: 4,
       areaZ: 4,
       heightAt: () => 0,
+      gpuCulling: true,
       foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4, transmissionWrap: 0.35, thicknessMap: new THREE.DataTexture(new Uint8Array([128]), 1, 1), absorptionColor: '#789b55', scatteringPower: 2.2 },
     });
     const material = batch.mesh.material as THREE.MeshStandardMaterial;
@@ -30,6 +31,7 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.uniforms.aetherFoliageScatteringPower.value).toBe(2.2);
     expect(shader.uniforms.aetherFoliageUseThicknessMap.value).toBe(1);
     expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
+    expect(shader.vertexShader).toContain('aetherInstanceVisible');
     expect(shader.fragmentShader).toContain('aetherFoliageTransmissionColor');
     expect(shader.fragmentShader).toContain('aetherFoliageScatterProfile');
     expect(shader.fragmentShader).toContain('aetherFoliageSurfaceThickness');
@@ -38,6 +40,8 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.fragmentShader).toContain('directionalLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('pointLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('spotLights[aetherLightIndex].color');
+    expect(shader.vertexShader).toContain('aetherInstanceVisible');
+    expect(shader.uniforms.aetherFrustumPlanes.value).toHaveLength(6);
     batch.dispose();
     geometry.dispose();
     sourceMaterial.dispose();
@@ -51,6 +55,7 @@ describe('VegetationScatter foliage shading', () => {
       areaX: 8,
       areaZ: 8,
       heightAt: () => 0,
+      gpuCulling: true,
       wind: { amplitude: 0.18, frequency: 0.12, speed: 1.1, gustStrength: 0.25 },
       foliage: { transmissionStrength: 0.7, thickness: 0.3, scatteringPower: 1.8 },
     });
@@ -78,6 +83,7 @@ describe('VegetationScatter foliage shading', () => {
     };
     shadowMaterial?.onBeforeCompile(shadowShader as never, {} as never);
     expect(shadowShader.vertexShader).toContain('aetherWindTime');
+    expect(shadowShader.vertexShader).toContain('aetherInstanceVisible');
 
     batch.dispose();
     geometry.dispose();
