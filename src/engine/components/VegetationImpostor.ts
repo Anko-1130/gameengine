@@ -32,6 +32,8 @@ export class VegetationImpostor {
   private disposed = false;
   private readonly cameraPosition = new THREE.Vector3();
   private readonly worldPosition = new THREE.Vector3();
+  private readonly cameraWorldQuaternion = new THREE.Quaternion();
+  private readonly parentWorldQuaternion = new THREE.Quaternion();
 
   constructor(readonly texture: THREE.Texture, options: VegetationImpostorOptions) {
     if (!texture?.isTexture) throw new TypeError('Vegetation impostor requires an atlas texture.');
@@ -82,6 +84,8 @@ export class VegetationImpostor {
           vec4 texel = texture2D(tImpostorAtlas, atlasUv);
           if (texel.a < uAlphaTest) discard;
           gl_FragColor = vec4(texel.rgb * uTint, texel.a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
       transparent: true,
@@ -104,7 +108,14 @@ export class VegetationImpostor {
       const normalizedElevation = THREE.MathUtils.clamp(elevation / (Math.PI * 0.5) * 0.5 + 0.5, 0, 1);
       const row = Math.min(options.rows - 1, Math.round(normalizedElevation * (options.rows - 1)));
       this.material.uniforms.uAtlasFrame.value = row * options.columns + column;
-      this.mesh.quaternion.copy(camera.quaternion);
+      camera.getWorldQuaternion(this.cameraWorldQuaternion);
+      if (this.mesh.parent) {
+        this.mesh.parent.getWorldQuaternion(this.parentWorldQuaternion).invert();
+        this.mesh.quaternion.copy(this.parentWorldQuaternion.multiply(this.cameraWorldQuaternion));
+      } else {
+        this.mesh.quaternion.copy(this.cameraWorldQuaternion);
+      }
+      this.mesh.updateMatrixWorld(true);
     };
   }
 
