@@ -47,7 +47,7 @@ interface OriginalMaterialHooks {
 }
 
 /**
- * Optional six-target material buffer for the hybrid deferred pipeline.
+ * Optional five-target material buffer for the hybrid deferred pipeline.
  *
  * Attachment 0 retains Three.js' original lit color for compatibility.
  * Attachments 1-3 store view normal/roughness, base color/metalness, and

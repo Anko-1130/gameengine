@@ -26,7 +26,7 @@ describe('RenderCapabilities', () => {
       MAX_TEXTURE_SIZE: 1,
       MAX_DRAW_BUFFERS: 2,
       MAX_COLOR_ATTACHMENTS: 3,
-      getParameter: (parameter: number) => parameter === 1 ? 4096 : parameter === 2 ? 5 : 5,
+      getParameter: (parameter: number) => parameter === 1 ? 4096 : parameter === 2 ? 4 : 5,
       getExtension: () => ({}),
     } as unknown as WebGL2RenderingContext;
 
