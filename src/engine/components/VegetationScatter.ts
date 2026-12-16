@@ -181,7 +181,9 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
         throw new RangeError('Foliage transmission strength must be in [0, 2], thickness and wrap in [0, 1], and scatteringPower in [0.25, 8].');
       }
       const transmissionColor = new THREE.Color(foliage.transmissionColor ?? '#b7e58a');
-      const foliageMaterial = activeMaterial.clone();
+      // Wind already owns an isolated material; extend that same material so its
+      // onBeforeCompile hook is preserved when foliage shading is composed.
+      const foliageMaterial = wind ? activeMaterial : activeMaterial.clone();
       foliageMaterial.side = THREE.DoubleSide;
       foliageMaterial.defines = {
         ...(foliageMaterial.defines ?? {}),
