@@ -175,7 +175,7 @@ export class EngineRenderer {
     this.deferredSSRPass.enabled = false;
     this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
     this.deferredSSGIPass.enabled = false;
-    this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera);
+    this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera, this.world);
     this.volumetricFogPass.enabled = false;
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.world, this.camera);
