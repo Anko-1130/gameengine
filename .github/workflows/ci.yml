@@ -15,3 +15,10 @@ jobs:
       - run: npm install
       - run: npm run build
       - run: npm test
+      - name: Validate Unity HDRP project metadata
+        run: |
+          node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('Unity/AetherHighEnd/Packages/manifest.json', 'utf8')); if (manifest.dependencies['com.unity.render-pipelines.high-definition'] !== '17.7.0') throw new Error('Unexpected HDRP package version'); const version = fs.readFileSync('Unity/AetherHighEnd/ProjectSettings/ProjectVersion.txt', 'utf8'); if (!version.includes('6000.7.0f1')) throw new Error('Unexpected Unity Editor version');"
+          test -f Unity/AetherHighEnd/Assets/Aether/Runtime/Graphics/AetherInstancedVegetation.cs
+          test -f Unity/AetherHighEnd/Assets/Aether/Runtime/Graphics/AetherGraphicsBenchmarkRunner.cs
+          test -f Unity/AetherHighEnd/Assets/Aether/Editor/AetherHDRPProjectValidator.cs
+          test -f Unity/AetherHighEnd/Assets/Aether/Editor/AetherBenchmarkSceneBuilder.cs
