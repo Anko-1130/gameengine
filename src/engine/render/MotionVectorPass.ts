@@ -240,7 +240,12 @@ export class MotionVectorPass extends Pass {
           if (!previousTexture || !previousMatrices) {
             const boneCount = Math.max(1, skeleton.bones.length);
             previousMatrices = new Float32Array(boneCount * 16);
-            previousMatrices.set(skeleton.boneMatrices.subarray(0, previousMatrices.length));
+            const currentBoneMatrices = skeleton.boneMatrices;
+            if (currentBoneMatrices) {
+              previousMatrices.set(currentBoneMatrices.subarray(0, previousMatrices.length));
+            } else {
+              shader.uniforms.uAetherPreviousTransformValid.value = 0;
+            }
             previousTexture = new THREE.DataTexture(
               previousMatrices, 4, boneCount, THREE.RGBAFormat, THREE.FloatType,
             );
@@ -320,8 +325,11 @@ export class MotionVectorPass extends Pass {
       const previous = this.previousSkeletonMatrices.get(skeleton);
       const texture = this.previousSkeletonTextures.get(skeleton);
       if (!previous || !texture) continue;
-      previous.set(skeleton.boneMatrices.subarray(0, previous.length));
-      texture.needsUpdate = true;
+      const currentBoneMatrices = skeleton.boneMatrices;
+      if (currentBoneMatrices) {
+        previous.set(currentBoneMatrices.subarray(0, previous.length));
+        texture.needsUpdate = true;
+      }
     }
     for (const [skeleton, texture] of this.previousSkeletonTextures) {
       if (this.activeSkeletons.has(skeleton)) continue;
