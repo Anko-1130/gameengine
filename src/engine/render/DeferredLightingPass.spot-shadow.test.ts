@@ -40,6 +40,8 @@ describe('deferred spot light shadows', () => {
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('findSpotBlockerDepth');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('averageBlockerDepth');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('iteration < 8');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('uCloudShadowMap');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('cloudShadowUv');
     pass.dispose();
   });
 });
