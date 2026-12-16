@@ -39,10 +39,10 @@ export class GraphicsBenchmarkRunner {
   private readonly previousInfoAutoReset: boolean;
   private readonly gl: WebGL2RenderingContext;
   private readonly timerExtension: DisjointTimerQueryWebGL2 | null;
-  private readonly pendingQueries: WebGLQuery[] = [];
+  private readonly pendingQueries: Array<{ query: WebGLQuery; measured: boolean }> = [];
   private readonly gpuSamples: Float64Array;
   private gpuSampleCount = 0;
-  private activeQuery: WebGLQuery | null = null;
+  private activeQuery: { query: WebGLQuery; measured: boolean } | null = null;
   private frameIndex = 0;
   private recordedFrames = 0;
   private disposed = false;
@@ -152,10 +152,10 @@ export class GraphicsBenchmarkRunner {
     this.disposed = true;
     if (this.activeQuery) {
       if (this.timerExtension) this.gl.endQuery(this.timerExtension.TIME_ELAPSED_EXT);
-      this.gl.deleteQuery(this.activeQuery);
+      this.gl.deleteQuery(this.activeQuery.query);
       this.activeQuery = null;
     }
-    for (const query of this.pendingQueries) this.gl.deleteQuery(query);
+    for (const entry of this.pendingQueries) this.gl.deleteQuery(entry.query);
     this.pendingQueries.length = 0;
     this.renderer.info.reset();
     this.renderer.info.autoReset = this.previousInfoAutoReset;
@@ -167,7 +167,7 @@ export class GraphicsBenchmarkRunner {
     const query = this.gl.createQuery();
     if (!query) return;
     this.gl.beginQuery(this.timerExtension.TIME_ELAPSED_EXT, query);
-    this.activeQuery = query;
+    this.activeQuery = { query, measured: this.frameIndex >= this.warmupFrames };
   }
 
   private endGpuQuery(): void {
@@ -180,12 +180,13 @@ export class GraphicsBenchmarkRunner {
   private pollGpuQueries(): void {
     if (!this.timerExtension || this.pendingQueries.length === 0) return;
     if (this.gl.getParameter(this.timerExtension.GPU_DISJOINT_EXT)) {
-      for (const query of this.pendingQueries) this.gl.deleteQuery(query);
+      for (const entry of this.pendingQueries) this.gl.deleteQuery(entry.query);
       this.pendingQueries.length = 0;
       return;
     }
     for (let index = 0; index < this.pendingQueries.length;) {
-      const query = this.pendingQueries[index];
+      const entry = this.pendingQueries[index];
+      const query = entry.query;
       if (!this.gl.getQueryParameter(query, this.gl.QUERY_RESULT_AVAILABLE)) {
         index++;
         continue;
@@ -193,7 +194,7 @@ export class GraphicsBenchmarkRunner {
       const nanoseconds = this.gl.getQueryParameter(query, this.gl.QUERY_RESULT) as number;
       this.gl.deleteQuery(query);
       this.pendingQueries.splice(index, 1);
-      if (Number.isFinite(nanoseconds) && nanoseconds >= 0 && this.gpuSampleCount < this.gpuSamples.length) {
+      if (entry.measured && Number.isFinite(nanoseconds) && nanoseconds >= 0 && this.gpuSampleCount < this.gpuSamples.length) {
         this.gpuSamples[this.gpuSampleCount++] = nanoseconds / 1_000_000;
       }
     }
