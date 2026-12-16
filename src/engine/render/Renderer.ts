@@ -253,7 +253,10 @@ export class EngineRenderer {
       id: 'gi-capture-budget',
       reads: ['scene', 'renderer'],
       writes: ['gi-capture-state'],
-      execute: () => { void this.giCaptureScheduler.processFrame(this.currentRadianceBudget.giCaptureBudget); },
+      execute: () => {
+        const budget = this.currentRadianceBudget.giCaptureBudget;
+        if (budget > 0) void this.giCaptureScheduler.processFrame(budget);
+      },
     });
     this.renderGraph.addPass({
       id: 'reflection-probes',
