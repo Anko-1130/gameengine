@@ -59,6 +59,35 @@ describe('DeferredLightingPass', () => {
     expect(cascades).toHaveLength(3);
   });
 
+  it('prioritizes high-contribution lights instead of scene traversal order', () => {
+    const scene = new THREE.Scene();
+    for (let index = 0; index < MAX_DEFERRED_LIGHTS + 1; index++) {
+      const light = new THREE.PointLight(0xffffff, 0.1, 0, 2);
+      light.position.set(index + 2, 0, 0);
+      scene.add(light);
+    }
+    const strongest = new THREE.PointLight(0xffffff, 100, 0, 2);
+    strongest.position.set(1, 0, 0);
+    scene.add(strongest);
+
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    const pass = new DeferredLightingPass(
+      new DeferredGBuffer({ supportsDeferredGBuffer: false }),
+      scene,
+      camera,
+    );
+    pass.updateLightingState();
+
+    const material = (pass as unknown as { material: THREE.ShaderMaterial }).material;
+    const selected = material.uniforms.uLightPositionType.value as THREE.Vector4[];
+    expect(pass.lightCount).toBe(MAX_DEFERRED_LIGHTS);
+    expect(selected[0].x).toBeCloseTo(1);
+
+    pass.dispose();
+  });
+
   it('keeps spatial light probes separate from the global irradiance probe', () => {
     const scene = new THREE.Scene();
     const globalProbe = new THREE.LightProbe();
