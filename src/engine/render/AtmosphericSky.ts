@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AtmosphereLut } from './AtmosphereLut';
+import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
 
 export interface AtmosphereLightingState {
   daylight: number;
@@ -27,6 +28,7 @@ export class AtmosphericSky {
 
   private readonly cameraOffset = new THREE.Vector3();
   private readonly atmosphereLut = new AtmosphereLut();
+  private readonly scatteringLut = new AtmosphereScatteringLut();
 
   constructor(radius = 900) {
     if (!Number.isFinite(radius) || radius < 100) {
@@ -41,6 +43,8 @@ export class AtmosphericSky {
         uExposure: { value: 1.0 },
         uAtmosphereLut: { value: this.atmosphereLut.texture },
         uAtmosphereLutSize: { value: new THREE.Vector2(this.atmosphereLut.width, this.atmosphereLut.height) },
+        uAtmosphereScatteringLut: { value: this.scatteringLut.texture },
+        uAtmosphereScatteringLutSize: { value: new THREE.Vector3(this.scatteringLut.width, this.scatteringLut.height, this.scatteringLut.sunSlices) },
         uCloudTime: { value: 0 },
         uCloudCoverage: { value: 0.52 },
         uCloudDensity: { value: 0.68 },
@@ -61,6 +65,8 @@ uniform float uMieStrength;
 uniform float uExposure;
 uniform sampler2D uAtmosphereLut;
 uniform vec2 uAtmosphereLutSize;
+uniform sampler2D uAtmosphereScatteringLut;
+uniform vec3 uAtmosphereScatteringLutSize;
 uniform float uCloudTime;
 uniform float uCloudCoverage;
 uniform float uCloudDensity;
@@ -85,6 +91,35 @@ vec4 sampleAtmosphereLut(float cosine, float altitude) {
   vec4 a = mix(texture2D(uAtmosphereLut, uv00), texture2D(uAtmosphereLut, uv10), f.x);
   vec4 b = mix(texture2D(uAtmosphereLut, uv01), texture2D(uAtmosphereLut, uv11), f.x);
   return mix(a, b, f.y);
+}
+vec4 sampleAtmosphereScatteringSlice(float viewCosine, float altitude, float sliceIndex) {
+  vec2 dimensions = uAtmosphereScatteringLutSize.xy;
+  vec2 pixel = vec2(clamp(viewCosine * 0.5 + 0.5, 0.0, 1.0),
+    clamp(altitude, 0.0, 1.0)) * (dimensions - 1.0);
+  vec2 base = floor(pixel);
+  vec2 f = fract(pixel);
+  float rowBase = sliceIndex * dimensions.y;
+  vec2 uv00 = vec2(base.x + 0.5, rowBase + base.y + 0.5) /
+    vec2(dimensions.x, dimensions.y * uAtmosphereScatteringLutSize.z);
+  vec2 uv10 = uv00 + vec2(1.0 / dimensions.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, 1.0 / (dimensions.y * uAtmosphereScatteringLutSize.z));
+  vec2 uv11 = uv01 + vec2(1.0 / dimensions.x, 0.0);
+  vec4 a = mix(texture2D(uAtmosphereScatteringLut, uv00),
+    texture2D(uAtmosphereScatteringLut, uv10), f.x);
+  vec4 b = mix(texture2D(uAtmosphereScatteringLut, uv01),
+    texture2D(uAtmosphereScatteringLut, uv11), f.x);
+  return mix(a, b, f.y);
+}
+vec4 sampleAtmosphereScattering(float viewCosine, float altitude, float sunCosine) {
+  float slicePosition = clamp(sunCosine * 0.5 + 0.5, 0.0, 1.0) *
+    (uAtmosphereScatteringLutSize.z - 1.0);
+  float lowerSlice = floor(slicePosition);
+  float upperSlice = min(lowerSlice + 1.0, uAtmosphereScatteringLutSize.z - 1.0);
+  return mix(
+    sampleAtmosphereScatteringSlice(viewCosine, altitude, lowerSlice),
+    sampleAtmosphereScatteringSlice(viewCosine, altitude, upperSlice),
+    fract(slicePosition)
+  );
 }
 float cloudHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float cloudNoise(vec2 p) {
@@ -120,14 +155,9 @@ void main() {
   vec3 transmittance = viewLut.rgb;
   vec3 sunTransmittance = sunLut.rgb;
 
-  float phaseR = rayleighPhase(mu);
-  float phaseM = miePhase(mu);
-  vec3 rayleigh = (1.0 - transmittance) * sunTransmittance *
-    vec3(0.34, 0.58, 1.0) * phaseR * uRayleighStrength * 190.0;
-  vec3 mie = (1.0 - transmittance) * sunTransmittance *
-    vec3(1.0, 0.72, 0.48) * phaseM * uMieStrength * 3.2;
-  vec3 multipleScattering = vec3(0.34, 0.58, 1.0) *
-    (viewLut.a + sunLut.a * 0.5) * daylight * 0.42;
+  vec4 precomputedScattering = sampleAtmosphereScattering(
+    viewDirection.y, 0.025, elevation
+  );
 
   vec3 zenithColor = mix(vec3(0.006, 0.012, 0.035), vec3(0.035, 0.16, 0.43), daylight);
   vec3 horizonColor = mix(vec3(0.018, 0.022, 0.045), vec3(0.72, 0.79, 0.88), daylight);
@@ -137,7 +167,7 @@ void main() {
   float sunset = (1.0 - smoothstep(-0.08, 0.24, elevation)) *
     smoothstep(-0.28, -0.02, elevation);
   vec3 sunsetTint = vec3(1.0, 0.34, 0.12);
-  vec3 inScattering = (rayleigh + mie) * uSunIntensity;
+  vec3 inScattering = (precomputedScattering.rgb + vec3(precomputedScattering.a * 0.12)) * uSunIntensity;
   inScattering = mix(inScattering, inScattering * sunsetTint, sunset * 0.72);
 
   float sunDisk = smoothstep(cos(0.0093), cos(0.00465), mu);
@@ -151,7 +181,7 @@ void main() {
   // night sky instead of clamping to a flat daytime gradient.
   vec3 nightFloor = vec3(0.0025, 0.004, 0.012) *
     (0.35 + 0.65 * (1.0 - abs(viewDirection.y)));
-  vec3 skyRadiance = baseSky + inScattering + diskRadiance + multipleScattering;
+  vec3 skyRadiance = baseSky + inScattering + diskRadiance;
   vec2 cloudUv = viewDirection.xz / max(viewDirection.y + 0.2, 0.2);
   cloudUv = cloudUv * 0.038 + vec2(uCloudTime * uCloudSpeed, uCloudTime * uCloudSpeed * 0.31);
   float cloudField = cloudFbm(cloudUv);
@@ -220,5 +250,6 @@ void main() {
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
     this.atmosphereLut.dispose();
+    this.scatteringLut.dispose();
   }
 }
