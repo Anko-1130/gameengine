@@ -158,7 +158,8 @@ float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal)
       coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
 
   vec2 texel = 1.0 / max(uCSMShadowMapSizes[cascadeIndex], vec2(1.0));
-  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5);
+  float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
+  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5) * penumbraScale;
   vec3 compareCoordinate = vec3(coordinate.xy, coordinate.z + uCSMShadowParams[cascadeIndex].x);
   float visibility = 1.0;
   if (cascadeIndex == 0) {
