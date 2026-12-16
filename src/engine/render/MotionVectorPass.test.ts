@@ -29,5 +29,7 @@ describe('motion vector shader injection', () => {
     expect(shader.vertexShader).toContain('skinWeight');
     expect(shader.vertexShader).toContain('uAetherPreviousWindTime');
     expect(shader.vertexShader).toContain('uAetherPreviousWindEnabled');
+    expect(shader.vertexShader).toContain('uAetherPreviousMorphInfluences');
+    expect(shader.vertexShader).toContain('MORPHTARGETS_COUNT > 7');
   });
 });
