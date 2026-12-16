@@ -58,7 +58,7 @@ describe('VegetationScatter foliage shading', () => {
     const material = batch.mesh.material as THREE.Material;
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <defaultnormal_vertex>\n#include <begin_vertex>',
       fragmentShader: '#include <common>\n#include <lights_fragment_end>',
     };
     material.onBeforeCompile(shader as never, {} as never);
