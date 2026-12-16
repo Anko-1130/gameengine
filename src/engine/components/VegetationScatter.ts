@@ -155,15 +155,25 @@ float aetherWindWavePhase = aetherWindPhase + position.y * 0.45;
 float aetherWindWave = sin(aetherWindWavePhase) * aetherWindAmplitude;
 float aetherWindWaveDerivative = cos(aetherWindWavePhase) *
   0.45 * aetherWindAmplitude;
+// A second, shorter-wavelength gust breaks the synchronized billboard-like
+// motion of dense foliage while keeping the deformation deterministic.
+float aetherWindDetailPhase = aetherWindPhase * 1.37 + position.y * 1.13 +
+  dot(position.xz, vec2(0.17, -0.13));
+float aetherWindDetail = sin(aetherWindDetailPhase) * aetherWindAmplitude * 0.22;
+float aetherWindDetailDerivative = cos(aetherWindDetailPhase) *
+  1.13 * aetherWindAmplitude * 0.22;
 float aetherWindGustWave = sin(aetherWindTime * aetherWindSpeed * 0.31 +
   dot(aetherWindOrigin.xz, vec2(0.031, -0.047))) *
   aetherWindAmplitude * aetherWindGust;
-float aetherWindNormalSlopeX = aetherWindWaveDerivative * aetherWindHeight +
-  (aetherWindWave + aetherWindGustWave) * aetherWindHeightDerivative;
-float aetherWindNormalSlopeZ = aetherWindWaveDerivative * 0.38 * aetherWindHeight +
-  (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeightDerivative;`;
-          const windDisplacement = `transformed.x += (aetherWindWave + aetherWindGustWave) * aetherWindHeight;
-transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeight;`;
+float aetherWindCombined = aetherWindWave + aetherWindDetail + aetherWindGustWave;
+float aetherWindNormalSlopeX = (aetherWindWaveDerivative + aetherWindDetailDerivative) * aetherWindHeight +
+  aetherWindCombined * aetherWindHeightDerivative;
+float aetherWindNormalSlopeZ = (aetherWindWaveDerivative * 0.38 + aetherWindDetailDerivative * 0.62) *
+  aetherWindHeight + (aetherWindWave * 0.38 + aetherWindDetail * 0.62 +
+  aetherWindGustWave * 0.25) * aetherWindHeightDerivative;`;
+          const windDisplacement = `transformed.x += aetherWindCombined * aetherWindHeight;
+transformed.z += (aetherWindWave * 0.38 + aetherWindDetail * 0.62 +
+  aetherWindGustWave * 0.25) * aetherWindHeight;`;
           if (shader.vertexShader.includes('#include <defaultnormal_vertex>')) {
             // Apply the inverse-transpose approximation of the bend Jacobian
             // after morph/skin normal transforms but before view-space conversion.
