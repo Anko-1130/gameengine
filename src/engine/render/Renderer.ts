@@ -26,6 +26,7 @@ import { AtmosphericSky } from './AtmosphericSky';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
+import { MotionVectorPass } from './MotionVectorPass';
 import { VolumetricFogPass, type VolumetricFogSettings } from './VolumetricFogPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
@@ -104,6 +105,7 @@ export class EngineRenderer {
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
   private readonly deferredSSGIPass: DeferredSSGIPass;
+  private readonly motionVectorPass: MotionVectorPass;
   private readonly volumetricFogPass: VolumetricFogPass;
   private volumetricFogEnabled = false;
   private readonly environmentIrradiance: EnvironmentIrradiance;
@@ -221,6 +223,7 @@ export class EngineRenderer {
     this.deferredLightingPass.enabled = false;
     this.deferredSSRPass = new DeferredSSRPass(this.deferredGBuffer, this.camera);
     this.deferredSSRPass.enabled = false;
+    this.motionVectorPass = new MotionVectorPass(this.world, this.camera, this.deferredGBuffer);
     this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
     this.deferredSSGIPass.enabled = false;
     this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera, {}, this.world);
@@ -247,6 +250,7 @@ export class EngineRenderer {
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.ssrPass);
     this.composer.addPass(this.deferredLightingPass);
+    this.composer.addPass(this.motionVectorPass);
     this.composer.addPass(this.deferredSSGIPass);
     this.composer.addPass(this.deferredSSRPass);
     this.composer.addPass(this.gtaoPass);
@@ -977,6 +981,7 @@ export class EngineRenderer {
     this.deferredLightingPass.dispose();
     this.deferredSSRPass.dispose();
     this.deferredSSGIPass.dispose();
+    this.motionVectorPass.dispose();
     this.volumetricFogPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
