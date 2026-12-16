@@ -180,7 +180,16 @@ namespace Aether.Editor
             camera.farClipPlane = 300f;
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(0.045f, 0.055f, 0.07f);
-            cameraObject.AddComponent<HDAdditionalCameraData>();
+
+            HDAdditionalCameraData cameraData = cameraObject.AddComponent<HDAdditionalCameraData>();
+            cameraData.customRenderingSettings = true;
+            ref FrameSettings cameraFrameSettings = ref cameraData.renderingPathCustomFrameSettings;
+            cameraFrameSettings.SetEnabled(FrameSettingsField.SSGI, true);
+            cameraFrameSettings.SetEnabled(FrameSettingsField.ContactShadows, true);
+            ref FrameSettingsOverrideMask cameraFrameSettingsMask =
+                ref cameraData.renderingPathCustomFrameSettingsOverrideMask;
+            cameraFrameSettingsMask.mask[(uint)FrameSettingsField.SSGI] = true;
+            cameraFrameSettingsMask.mask[(uint)FrameSettingsField.ContactShadows] = true;
 
             GameObject runnerObject = new GameObject("AETHER Graphics Benchmark Runner");
             runnerObject.AddComponent<Aether.Graphics.AetherGraphicsBenchmarkRunner>();
