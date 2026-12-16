@@ -87,6 +87,21 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('uses configurable uniform-sphere visibility sampling for probe quality', () => {
+    const standard = new GIProbeVolume({ bounds, spacing: 4 });
+    const fast = new GIProbeVolume({ bounds, spacing: 4, occlusionSamples: 14 });
+    const ultra = new GIProbeVolume({ bounds, spacing: 4, occlusionSamples: 64 });
+    expect(standard.occlusionSampleCount).toBe(42);
+    expect(fast.occlusionSampleCount).toBe(14);
+    expect(ultra.occlusionSampleCount).toBe(64);
+    expect(() => new GIProbeVolume({
+      bounds, spacing: 4, occlusionSamples: 20 as never,
+    })).toThrow(RangeError);
+    standard.dispose();
+    fast.dispose();
+    ultra.dispose();
+  });
+
   it('rejects volumes which exceed the explicit allocation budget', () => {
     expect(() => new GIProbeVolume({
       bounds: new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 100, 100)),
