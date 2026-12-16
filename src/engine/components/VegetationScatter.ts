@@ -370,7 +370,29 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
     }
 
     batch.setCount(accepted);
+    batch.mesh.userData.aetherVegetationBudget = { baseCount: accepted, appliedScale: 1 };
     batch.commit();
     return batch;
   }
+}
+
+/**
+ * Applies a stable, deterministic density tier to meshes created by
+ * VegetationScatter. Placement data and instance transforms remain resident;
+ * only the submitted instance prefix changes, so recovery needs no rebuild.
+ */
+export function applyVegetationDensityScale(root: THREE.Object3D, scale: number): void {
+  if (!Number.isFinite(scale) || scale < 0 || scale > 1) {
+    throw new RangeError('Vegetation density scale must be in [0, 1].');
+  }
+  root.traverse(object => {
+    const mesh = object as THREE.InstancedMesh;
+    if (!mesh.isInstancedMesh) return;
+    const budget = mesh.userData.aetherVegetationBudget as
+      { baseCount?: number; appliedScale?: number } | undefined;
+    if (!budget || !Number.isSafeInteger(budget.baseCount) ||
+        (budget.baseCount as number) < 0 || budget.appliedScale === scale) return;
+    mesh.count = Math.min(mesh.instanceMatrix.count, Math.floor((budget.baseCount as number) * scale));
+    budget.appliedScale = scale;
+  });
 }
