@@ -24,14 +24,12 @@ export class AtmosphericSky {
     hemisphereIntensity: 1.25,
   };
 
-  private readonly radius: number;
   private readonly cameraOffset = new THREE.Vector3();
 
   constructor(radius = 900) {
     if (!Number.isFinite(radius) || radius < 100) {
       throw new RangeError('Atmosphere sky radius must be at least 100.');
     }
-    this.radius = radius;
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uSunDirection: { value: this.sunDirection },
