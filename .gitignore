@@ -1,3 +1,8 @@
+# Root browser prototype build output
+node_modules/
+dist/
+coverage/
+
 # Unity generated files
 Unity/AetherHighEnd/[Ll]ibrary/
 Unity/AetherHighEnd/[Tt]emp/
