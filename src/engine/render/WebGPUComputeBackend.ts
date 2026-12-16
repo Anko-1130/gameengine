@@ -2,7 +2,9 @@
 export interface AetherGPUBuffer {
   destroy(): void;
 }
-export interface AetherGPUComputePipeline {}
+export interface AetherGPUComputePipeline {
+  getBindGroupLayout(index: number): unknown;
+}
 export interface AetherGPUBindGroup {}
 export interface AetherGPUCommandEncoder {
   beginComputePass(): {
@@ -27,6 +29,11 @@ export interface AetherGPUDevice {
     label?: string;
   }): AetherGPUComputePipeline;
   createCommandEncoder(descriptor?: { label?: string }): AetherGPUCommandEncoder;
+  createBindGroup(descriptor: {
+    layout: unknown;
+    entries: Array<{ binding: number; resource: { buffer: AetherGPUBuffer } }>;
+    label?: string;
+  }): AetherGPUBindGroup;
   createBuffer(descriptor: {
     size: number;
     usage: number;
@@ -44,6 +51,7 @@ export interface AetherGPUProvider {
 
 export const AETHER_GPU_BUFFER_USAGE = {
   COPY_DST: 8,
+  UNIFORM: 64,
   VERTEX: 32,
   INDEX: 16,
   STORAGE: 128,
@@ -136,6 +144,43 @@ export class WebGPUComputeBackend {
     });
     this.device.queue.writeBuffer(buffer, 0, data);
     return buffer;
+  }
+
+  createUniformBuffer(data: ArrayBufferView, label = 'Aether uniform buffer'): AetherGPUBuffer {
+    this.assertReady();
+    if (data.byteLength === 0 || data.byteLength % 4 !== 0) {
+      throw new RangeError('Uniform buffer data must be non-empty and four-byte aligned.');
+    }
+    const buffer = this.device.createBuffer({
+      size: data.byteLength,
+      usage: AETHER_GPU_BUFFER_USAGE.UNIFORM | AETHER_GPU_BUFFER_USAGE.COPY_DST,
+      label,
+    });
+    this.device.queue.writeBuffer(buffer, 0, data);
+    return buffer;
+  }
+
+  createBindGroup(
+    pipeline: AetherGPUComputePipeline,
+    buffers: readonly AetherGPUBuffer[],
+    label = 'Aether compute bind group',
+  ): AetherGPUBindGroup {
+    this.assertReady();
+    if (buffers.length === 0) throw new RangeError('A compute bind group requires at least one buffer.');
+    return this.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })),
+      label,
+    });
+  }
+
+  writeBuffer(buffer: AetherGPUBuffer, offset: number, data: ArrayBufferView): void {
+    this.assertReady();
+    if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0 ||
+        data.byteLength === 0 || data.byteLength % 4 !== 0) {
+      throw new RangeError('GPU buffer writes require non-empty four-byte aligned data and offset.');
+    }
+    this.device.queue.writeBuffer(buffer, offset, data);
   }
 
   createIndirectDrawBuffer(kind: IndirectDrawKind, argumentsData: readonly number[]): AetherGPUBuffer {
