@@ -25,3 +25,67 @@ GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT
 - Temporal SSGI reprojects camera motion but does not yet have per-object motion vectors; moving objects can still produce temporal artifacts.
 - GI probe volume captures are queued progressively. Wait until readyProbeCount equals probeCount before measuring.
 - Box-projected reflection probes currently use world-axis-aligned boxes; oriented rotated boxes are not yet supported.
+
+## Aether run example
+
+Set the renderer resolution before constructing the runner. The report records the actual drawing-buffer resolution unless an explicit label is supplied.
+
+```ts
+const engineRenderer = new EngineRenderer(canvas);
+engineRenderer.setQuality('high');
+engineRenderer.setDeferredGBufferEnabled(true);
+
+const benchmarkScene = createGraphicsBenchmarkScene(engineRenderer.world);
+engineRenderer.camera.position.set(0, 4.5, 21);
+engineRenderer.camera.lookAt(0, 2.2, -5);
+engineRenderer.transformControls.getHelper().visible = false;
+
+const volume = new GIProbeVolume({
+  bounds: new THREE.Box3(
+    new THREE.Vector3(-12, 0.2, -10),
+    new THREE.Vector3(12, 5.5, -1),
+  ),
+  spacing: 4,
+  captureResolution: 32,
+});
+engineRenderer.setGIProbeVolume(volume);
+
+const runner = new GraphicsBenchmarkRunner(engineRenderer.renderer, {
+  engineLabel: 'Aether',
+  qualityProfile: 'high',
+  warmupFrames: 120,
+  sampleFrames: 600,
+});
+
+function renderFrame(deltaSeconds: number): boolean {
+  runner.measureFrame(
+    () => engineRenderer.render(deltaSeconds),
+    engineRenderer.world,
+  );
+  return runner.progress.complete;
+}
+
+// After 120 warmup + 600 measured frames:
+const json = runner.exportJSON();
+const csv = graphicsBenchmarkReportsToCSV([runner.createReport()]);
+
+runner.dispose();
+volume.dispose();
+benchmarkScene.dispose();
+engineRenderer.dispose();
+```
+
+For local box reflections, create a ReflectionProbeComponent on an ECS entity and sync that scene with EngineRenderer:
+
+```ts
+const probeEntity = ecsScene.createEntity('Benchmark Corridor Box Probe');
+probeEntity.add(new Transform()).position.set(0, 2.5, -5);
+probeEntity.add(new ReflectionProbeComponent({
+  resolution: 256,
+  influenceRadius: 9,
+  boxHalfExtents: new THREE.Vector3(4.2, 2.5, 8),
+}));
+engineRenderer.sync(ecsScene);
+```
+
+The volume and probe capture budgets are intentionally progressive. Wait for volume.isComplete before recording; the reflection probe performs its first capture as part of the renderer's probe update pass.
