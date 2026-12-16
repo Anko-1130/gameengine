@@ -443,7 +443,7 @@ export class VegetationClusterLOD extends LODComponent {
     this.batches.push(batch);
   }
 
-  override dispose(): void {
+  dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     for (const batch of this.batches) batch.dispose();
