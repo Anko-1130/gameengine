@@ -25,6 +25,7 @@ import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
+import { VolumetricFogPass, type VolumetricFogSettings } from './VolumetricFogPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
 
@@ -82,6 +83,8 @@ export class EngineRenderer {
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
   private readonly deferredSSGIPass: DeferredSSGIPass;
+  private readonly volumetricFogPass: VolumetricFogPass;
+  private volumetricFogEnabled = false;
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private readonly giCaptureScheduler = new GICaptureScheduler();
   private giProbeVolume: GIProbeVolume | null = null;
@@ -171,6 +174,8 @@ export class EngineRenderer {
     this.deferredSSRPass.enabled = false;
     this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
     this.deferredSSGIPass.enabled = false;
+    this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera);
+    this.volumetricFogPass.enabled = false;
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.world, this.camera);
     this.ssrPass = new SSRPass({
@@ -196,6 +201,7 @@ export class EngineRenderer {
     this.composer.addPass(this.deferredSSGIPass);
     this.composer.addPass(this.deferredSSRPass);
     this.composer.addPass(this.gtaoPass);
+    this.composer.addPass(this.volumetricFogPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
     this.bloomPass.threshold = 0.88;
     this.bloomPass.radius = 0.45;
@@ -311,6 +317,7 @@ export class EngineRenderer {
     this.ssrPass.resolutionScale = quality === 'high' ? 0.8 : quality === 'balanced' ? 0.55 : 0.32;
     this.deferredSSRPass.setQuality(quality);
     this.deferredSSGIPass.setQuality(quality);
+    this.volumetricFogPass.setQuality(quality);
     this.gtaoPass.updateGtaoMaterial({
       samples: quality === 'high' ? 16 : quality === 'balanced' ? 8 : 4,
       radius: quality === 'high' ? 0.65 : quality === 'balanced' ? 0.5 : 0.35,
@@ -358,6 +365,18 @@ export class EngineRenderer {
     this.gtaoPass.enabled = enabled;
   }
 
+  /** Enables depth-aware volumetric fog when the deferred depth buffer is active. */
+  setVolumetricFogEnabled(enabled: boolean): boolean {
+    if (enabled && (!this.deferredGBuffer.supported || !this.deferredLightingEnabled)) return false;
+    this.volumetricFogEnabled = enabled;
+    this.volumetricFogPass.enabled = enabled;
+    return true;
+  }
+
+  setVolumetricFogSettings(settings: Partial<VolumetricFogSettings>): void {
+    this.volumetricFogPass.setSettings(settings);
+  }
+
   setDeferredSSGIEnabled(enabled: boolean): void {
     if (this.deferredSSGIEnabled !== enabled) this.deferredSSGIPass.invalidateHistory();
     this.deferredSSGIEnabled = enabled;
@@ -383,6 +402,7 @@ export class EngineRenderer {
     this.deferredLightingPass.enabled = this.deferredLightingEnabled;
     this.deferredSSGIPass.enabled = this.deferredLightingEnabled && this.deferredSSGIEnabled;
     this.deferredSSRPass.enabled = this.deferredLightingEnabled && this.ssrEnabled;
+    this.volumetricFogPass.enabled = this.deferredLightingEnabled && this.volumetricFogEnabled;
   }
 
   async captureDynamicGI(): Promise<boolean> {
@@ -692,6 +712,7 @@ export class EngineRenderer {
     this.deferredLightingPass.dispose();
     this.deferredSSRPass.dispose();
     this.deferredSSGIPass.dispose();
+    this.volumetricFogPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
     this.outputPass.dispose();
