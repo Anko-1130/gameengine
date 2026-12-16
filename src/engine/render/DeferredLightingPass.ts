@@ -4,11 +4,12 @@ import { DeferredGBuffer } from './DeferredGBuffer';
 
 export const MAX_DEFERRED_LIGHTS = 8;
 
-const fragmentShader = `
+export const DEFERRED_LIGHTING_FRAGMENT_SHADER = `
 uniform sampler2D tForwardColor;
 uniform sampler2D tNormalRoughness;
 uniform sampler2D tAlbedoMetalness;
 uniform sampler2D tEmissive;
+uniform sampler2D tFoliageSSSProfile;
 uniform sampler2D tDepth;
 uniform mat4 uInverseProjection;
 uniform mat4 uInverseView;
@@ -322,7 +323,11 @@ void main() {
   vec3 albedo = max(albedoMetalness.rgb, vec3(0.0));
   float metalness = clamp(albedoMetalness.a, 0.0, 1.0);
   float roughness = clamp(normalRoughness.a, 0.04, 1.0);
-  vec3 emissive = texture2D(tEmissive, vUv).rgb;
+  vec4 emissiveAO = texture2D(tEmissive, vUv);
+  vec3 emissive = emissiveAO.rgb;
+  vec4 foliageSSSProfile = texture2D(tFoliageSSSProfile, vUv);
+  bool foliageSSSEnabled = foliageSSSProfile.a > 0.0;
+  float foliageSSSWrap = clamp(emissiveAO.a, 0.0, 1.0);
 
   vec3 f0 = mix(vec3(0.04), albedo, metalness);
   float nDotV = max(dot(n, v), 0.0);
@@ -410,15 +415,27 @@ void main() {
       radiance *= sampleCSMShadow(worldPosition, worldNormal, -viewPosition.z);
     }
     float nDotL = max(dot(n, lightDirection), 0.0);
-    if (nDotL <= 0.0) continue;
+    if (nDotL > 0.0) {
+      vec3 h = normalize(v + lightDirection);
+      vec3 f = fresnelSchlick(max(dot(h, v), 0.0), f0);
+      float d = distributionGGX(n, h, roughness);
+      float g = geometrySmith(n, v, lightDirection, roughness);
+      vec3 specular = (d * g * f) / max(4.0 * nDotV * nDotL, 0.001);
+      vec3 diffuse = (1.0 - f) * (1.0 - metalness) * albedo / PI;
+      color += (diffuse + specular) * radiance * nDotL;
+    }
 
-    vec3 h = normalize(v + lightDirection);
-    vec3 f = fresnelSchlick(max(dot(h, v), 0.0), f0);
-    float d = distributionGGX(n, h, roughness);
-    float g = geometrySmith(n, v, lightDirection, roughness);
-    vec3 specular = (d * g * f) / max(4.0 * nDotV * nDotL, 0.001);
-    vec3 diffuse = (1.0 - f) * (1.0 - metalness) * albedo / PI;
-    color += (diffuse + specular) * radiance * nDotL;
+    if (foliageSSSEnabled) {
+      float backFaceNdotL = max(dot(-n, lightDirection), 0.0);
+      if (backFaceNdotL > 0.0) {
+        float wrap = foliageSSSWrap;
+        float wrappedLobe = clamp((backFaceNdotL + wrap) / (1.0 + wrap), 0.0, 1.0);
+        float scatteringPower = clamp(foliageSSSProfile.a, 0.25, 8.0);
+        float directionalLobe = pow(backFaceNdotL, scatteringPower);
+        float transmission = directionalLobe + wrappedLobe * 0.25;
+        color += albedo * (1.0 - metalness) * foliageSSSProfile.rgb * radiance * transmission;
+      }
+    }
   }
 
   gl_FragColor = vec4(max(color, vec3(0.0)), forwardColor.a);
@@ -455,6 +472,7 @@ export class DeferredLightingPass extends Pass {
         tNormalRoughness: { value: null },
         tAlbedoMetalness: { value: null },
         tEmissive: { value: null },
+        tFoliageSSSProfile: { value: null },
         tDepth: { value: null },
         uInverseProjection: { value: new THREE.Matrix4() },
         uInverseView: { value: new THREE.Matrix4() },
@@ -498,7 +516,7 @@ export class DeferredLightingPass extends Pass {
         uSHIntensity: { value: 0 },
       },
       vertexShader,
-      fragmentShader,
+      fragmentShader: DEFERRED_LIGHTING_FRAGMENT_SHADER,
       depthTest: false,
       depthWrite: false,
       toneMapped: false,
@@ -814,6 +832,7 @@ export class DeferredLightingPass extends Pass {
     this.material.uniforms.tNormalRoughness.value = textures[1];
     this.material.uniforms.tAlbedoMetalness.value = textures[2];
     this.material.uniforms.tEmissive.value = textures[3];
+    this.material.uniforms.tFoliageSSSProfile.value = textures[4] ?? null;
     this.material.uniforms.tDepth.value = this.gBuffer.depthTexture;
     this.material.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
     this.material.uniforms.uInverseView.value.copy(this.camera.matrixWorld);

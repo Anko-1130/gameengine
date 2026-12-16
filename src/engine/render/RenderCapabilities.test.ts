@@ -3,7 +3,7 @@ import { detectWebGL2Capabilities } from './RenderCapabilities';
 
 describe('RenderCapabilities', () => {
   it('reports only features available from the active WebGL2 context', () => {
-    const limits = new Map<number, number>([[1, 8192], [2, 4], [3, 4]]);
+    const limits = new Map<number, number>([[1, 8192], [2, 5], [3, 5]]);
     const gl = {
       MAX_TEXTURE_SIZE: 1,
       MAX_DRAW_BUFFERS: 2,
@@ -26,10 +26,19 @@ describe('RenderCapabilities', () => {
       MAX_TEXTURE_SIZE: 1,
       MAX_DRAW_BUFFERS: 2,
       MAX_COLOR_ATTACHMENTS: 3,
-      getParameter: (parameter: number) => parameter === 1 ? 4096 : 2,
+      getParameter: (parameter: number) => parameter === 1 ? 4096 : parameter === 2 ? 4 : 5,
       getExtension: () => ({}),
     } as unknown as WebGL2RenderingContext;
 
     expect(detectWebGL2Capabilities(gl).supportsDeferredGBuffer).toBe(false);
+
+    const fourAttachments = {
+      MAX_TEXTURE_SIZE: 1,
+      MAX_DRAW_BUFFERS: 2,
+      MAX_COLOR_ATTACHMENTS: 3,
+      getParameter: (parameter: number) => parameter === 1 ? 4096 : 4,
+      getExtension: () => ({}),
+    } as unknown as WebGL2RenderingContext;
+    expect(detectWebGL2Capabilities(fourAttachments).supportsDeferredGBuffer).toBe(false);
   });
 });

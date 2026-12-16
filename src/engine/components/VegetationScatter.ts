@@ -183,7 +183,11 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
       const transmissionColor = new THREE.Color(foliage.transmissionColor ?? '#b7e58a');
       const foliageMaterial = activeMaterial.clone();
       foliageMaterial.side = THREE.DoubleSide;
-      foliageMaterial.defines = { ...(foliageMaterial.defines ?? {}), USE_UV: '' };
+      foliageMaterial.defines = {
+        ...(foliageMaterial.defines ?? {}),
+        USE_UV: '',
+        AETHER_FOLIAGE_SSS: '',
+      };
       const originalProgramCacheKey = foliageMaterial.customProgramCacheKey;
       const originalCompile = foliageMaterial.onBeforeCompile;
       foliageMaterial.onBeforeCompile = (shader, activeRenderer) => {
@@ -219,8 +223,10 @@ uniform float aetherFoliageUseThicknessMap;
 uniform vec3 aetherFoliageAbsorptionColor;
 uniform float aetherFoliageScatteringPower;
 float aetherFoliageSurfaceThickness() {
-  float mapThickness = mix(1.0, texture2D(aetherFoliageThicknessMap, vAetherFoliageUv).r,
-    aetherFoliageUseThicknessMap);
+  float mapThickness = 1.0;
+  if (aetherFoliageUseThicknessMap > 0.5) {
+    mapThickness = texture2D(aetherFoliageThicknessMap, vAetherFoliageUv).r;
+  }
   return clamp(aetherFoliageThickness * mapThickness, 0.0, 1.0);
 }
 vec3 aetherFoliageScatterProfile() {
@@ -279,7 +285,7 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
         );
       };
       foliageMaterial.customProgramCacheKey = () =>
-        originalProgramCacheKey.call(foliageMaterial) + '|aether-foliage-sss-v2-' + (thicknessMap ? 'map' : 'constant');
+        originalProgramCacheKey.call(foliageMaterial) + '|aether-foliage-sss-v3-deferred-' + (thicknessMap ? 'map' : 'constant');
       activeMaterial = foliageMaterial;
       if (!depthMaterial) depthMaterial = new THREE.MeshDepthMaterial();
       depthMaterial.side = THREE.DoubleSide;
