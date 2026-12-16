@@ -372,6 +372,11 @@ export class EngineRenderer {
     this.hemisphereLight.color.copy(lighting.skyColor);
     this.hemisphereLight.groundColor.copy(lighting.groundColor);
     this.hemisphereLight.intensity = lighting.hemisphereIntensity;
+    if (sun && this.volumetricFogPass) {
+      this.volumetricFogPass.setAtmosphereLighting(
+        lighting.skyColor, sun.color, this.atmosphereSunDirection,
+      );
+    }
     const fog = this.world.fog;
     if (fog instanceof THREE.FogExp2) {
       fog.color.copy(lighting.skyColor).lerp(lighting.groundColor, 0.28);
