@@ -13,7 +13,7 @@ import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/Physics
 import { EngineInput } from '../engine/input/EngineInput';
 
 type Tab = 'scene' | 'game' | 'assets';
-type Drawer = 'none' | 'hierarchy' | 'inspector';
+type Drawer = 'none' | 'hierarchy' | 'inspector' | 'assets';
 type Axis = 'x' | 'y' | 'z';
 type TransformField = 'position' | 'rotation' | 'scale';
 type PrimitiveKind = 'Cube' | 'Sphere' | 'Capsule' | 'Plane' | 'Point Light' | 'Directional Light';
@@ -468,7 +468,7 @@ export default function App() {
         </aside>
       </section>
 
-      <footer className="bottom-panel">
+      <footer className={'bottom-panel ' + (drawer === 'assets' ? 'mobile-assets-open' : '')}>
         <div className="bottom-tabs">
           <button className={tab === 'assets' ? 'selected' : ''} onClick={() => setTab('assets')}><FolderOpen size={14} /> PROJECT</button>
           <button><Activity size={14} /> CONSOLE <span className="count">0</span></button><button><Code2 size={14} /> PROFILER</button>
@@ -491,6 +491,7 @@ export default function App() {
         <button onClick={() => addPrimitive('Cube')}><Plus /> ADD</button>
         <button onClick={() => setRunning(value => !value)} className={running ? 'playing' : ''}>{running ? <Pause /> : <Play />} {running ? 'PAUSE' : 'PLAY'}</button>
         <button onClick={() => setDrawer(drawer === 'inspector' ? 'none' : 'inspector')}><Settings2 /> INSPECT</button>
+        <button onClick={() => setDrawer(drawer === 'assets' ? 'none' : 'assets')}><FolderOpen /> ASSETS</button>
       </div>
       {toast && <div className="toast">{toast}</div>}
     </main>
