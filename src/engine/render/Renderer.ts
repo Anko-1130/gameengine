@@ -78,6 +78,7 @@ export class EngineRenderer {
   private selectedTransform: Transform | undefined;
   private readonly pmrem: THREE.PMREMGenerator;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
+  private environmentBackgroundTexture: THREE.Texture | null = null;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly ssrPass: SSRPass;
@@ -683,11 +684,21 @@ export class EngineRenderer {
       await this.environmentIrradiance.updateFromTexture(hdr);
     } catch {
       // Keep the last valid diffuse probe if this device cannot read the capture target.
-    } finally {
+    }
+
+    // PMREM is the roughness-filtered IBL representation. Keep the original
+    // HDR source for the visible sky so sharp sun discs, cloud edges and
+    // horizon detail are not constrained by the lower-resolution PMREM atlas.
+    this.world.environment = target.texture;
+    if (showAsBackground) {
+      const previousBackground = this.environmentBackgroundTexture;
+      this.environmentBackgroundTexture = hdr;
+      this.world.background = hdr;
+      if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
+    } else {
       hdr.dispose();
     }
-    this.world.environment = target.texture;
-    if (showAsBackground) this.world.background = target.texture;
+
     this.environmentTarget?.dispose();
     this.environmentTarget = target;
   }
@@ -872,6 +883,13 @@ export class EngineRenderer {
     this.bloomPass.dispose();
     this.outputPass.dispose();
     this.environmentTarget?.dispose();
+    this.environmentTarget = null;
+    if (this.world.environment === this.environmentTarget?.texture) this.world.environment = null;
+    if (this.environmentBackgroundTexture) {
+      if (this.world.background === this.environmentBackgroundTexture) this.world.background = null;
+      this.environmentBackgroundTexture.dispose();
+      this.environmentBackgroundTexture = null;
+    }
     this.deferredGBuffer.dispose();
     this.environmentIrradiance.dispose();
     this.giCaptureScheduler.dispose();
