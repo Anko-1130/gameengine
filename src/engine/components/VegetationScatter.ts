@@ -537,29 +537,12 @@ export interface VegetationClusterOptions extends VegetationScatterOptions {
  * clusters. Each cluster owns a high/low detail pair and uses hysteretic LOD;
  * Three.js frustum culling then rejects whole cluster bounds before submission.
  */
-export class VegetationClusterLOD extends LODComponent {
-  private readonly batches: InstancedMeshComponent[] = [];
-  private disposed = false;
-
-  addBatch(batch: InstancedMeshComponent): void {
-    if (this.disposed) throw new Error('Cannot add vegetation batches after disposal.');
-    this.batches.push(batch);
-  }
-
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    for (const batch of this.batches) batch.dispose();
-    this.batches.length = 0;
-  }
-}
-
 export class VegetationClusterScatter {
   static create(
     highDetailGeometry: THREE.BufferGeometry,
     highDetailMaterial: THREE.Material,
     options: VegetationClusterOptions,
-  ): VegetationClusterLOD {
+  ): LODComponent {
     const clusterSize = options.clusterSize ?? 32;
     const lodDistance = options.lodDistance ?? 72;
     const lowDetailDensity = options.lowDetailDensity ?? 0.42;
@@ -579,7 +562,7 @@ export class VegetationClusterScatter {
     if (!Number.isSafeInteger(clusterCount) || clusterCount > 4096) {
       throw new RangeError('Vegetation cluster count must not exceed 4096.');
     }
-    const result = new VegetationClusterLOD();
+    const result = new LODComponent();
     const baseSeed = options.seed ?? 0x6d2b79f5;
     const position = new THREE.Vector3();
 
@@ -611,7 +594,7 @@ export class VegetationClusterScatter {
           const highBatch = VegetationScatter.create(
             highDetailGeometry, highDetailMaterial, clusterOptions,
           );
-          result.addBatch(highBatch);
+          result.own(highBatch);
           const lowBatch = VegetationScatter.create(
             options.lowDetailGeometry,
             options.lowDetailMaterial,
@@ -627,7 +610,7 @@ export class VegetationClusterScatter {
           lod.addLevel(lowBatch.createObject(), lodDistance, clusterSize * 0.12);
           cluster.add(lod);
           result.lod.add(cluster);
-          result.addBatch(lowBatch);
+          result.own(lowBatch);
         }
       }
       return result;
