@@ -448,8 +448,10 @@ void main() {
     reflectionWeight += weight;
   }
   if (reflectionWeight > 0.0001) {
+    float reflectionCoverage = clamp(reflectionWeight, 0.0, 1.0);
     probeSpecular /= reflectionWeight;
-    color += probeSpecular * fresnelSchlick(nDotV, f0) * (1.0 - roughness * 0.55);
+    color += probeSpecular * fresnelSchlick(nDotV, f0) *
+      (1.0 - roughness * 0.55) * reflectionCoverage;
   }
   vec3 fAmbient = fresnelSchlick(nDotV, f0);
   vec3 diffuseAmbient = (1.0 - fAmbient) * (1.0 - metalness) * albedo / PI;
