@@ -46,6 +46,7 @@ export class VolumetricCloudField {
   private readonly shadowResolution: number;
   private readonly shadowData: Uint8Array;
   private readonly lastSunDirection = new THREE.Vector3(0, -1, 0);
+  private readonly sunDirectionScratch = new THREE.Vector3();
   private lastShadowTime = Number.NEGATIVE_INFINITY;
   private disposed = false;
 
@@ -138,7 +139,7 @@ export class VolumetricCloudField {
       throw new RangeError('Cloud shadow sun direction must be finite and non-zero.');
     }
     if (!Number.isFinite(timeSeconds)) throw new RangeError('Cloud shadow time must be finite.');
-    const sun = direction.clone().normalize();
+    const sun = this.sunDirectionScratch.copy(direction).normalize();
     if (sun.dot(this.lastSunDirection) > 0.99995 && Math.abs(timeSeconds - this.lastShadowTime) < 0.5) return;
     this.lastSunDirection.copy(sun);
     this.lastShadowTime = timeSeconds;
