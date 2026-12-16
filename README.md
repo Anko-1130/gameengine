@@ -4,7 +4,7 @@ AETHER is moving its high-end game-production target to **Unity 6.7 LTS + HDRP**
 
 Start with [the Unity HDRP migration and validation plan](docs/unity-hdrp-roadmap.md). Open `Unity/AetherHighEnd` with Unity 6000.7.0f1, complete the HDRP Wizard, and then use the AETHER Graphics menu items described in that document.
 
-Aether is a browser-first 3D editor and runtime built around Three.js r187, WebGL2, and modular ES modules. The current editor, renderer, GI systems, and simulation integration are retained; the runtime modules in this change provide a separate data-oriented foundation that can be adopted incrementally.
+The legacy browser prototype is built around Three.js r187, WebGL2, and modular ES modules. It remains available for reference and controlled comparisons while the Unity HDRP production project is developed separately.
 
 ## Run
 
