@@ -17,6 +17,12 @@ The scene builder fixes geometry, placements, material constants, and the random
 
 GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT_disjoint_timer_query_webgl2 results asynchronously. Only completed, valid queries contribute to GPU statistics; `gpuSampleCount` reports how many samples were actually collected. If GPU timer queries are unavailable or disjoint, GPU fields remain empty rather than being inferred from CPU time. graphicsBenchmarkReportsToCSV exports a common CSV format.
 
+## ARBG comparison mode
+
+For a fixed-quality baseline, call engineRenderer.setRadianceBudgetGovernorEnabled(false) and record the chosen quality profile. For an adaptive run, enable ARBG, use the same scene/camera path, and record engineRenderer.radianceBudgetMetrics alongside the normal benchmark report. Supply completed GPU timer-query samples with reportGpuFrameTimeMs() only when they are valid; do not substitute CPU time for GPU time.
+
+Report both runs separately. The adaptive run may change render scale and subsystem quality, so compare its output images as well as frame-time percentiles. ARBG does not by itself prove equivalent image quality at a lower cost.
+
 ## Interpretation limits
 
 - The runner measures Aether only. CI does not run a physical GPU benchmark.
