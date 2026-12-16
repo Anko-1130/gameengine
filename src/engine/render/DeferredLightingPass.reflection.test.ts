@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { reflectionProbeInfluenceAtPosition } from './DeferredLightingPass';
+import { DEFERRED_LIGHTING_FRAGMENT_SHADER, reflectionProbeInfluenceAtPosition } from './DeferredLightingPass';
 
 describe('reflectionProbeInfluenceAtPosition', () => {
   it('weights sphere probes smoothly by distance', () => {
@@ -19,6 +19,11 @@ describe('reflectionProbeInfluenceAtPosition', () => {
       .toBe(0);
     expect(() => reflectionProbeInfluenceAtPosition(center, center, 20, new THREE.Vector3(1, 0, 1)))
       .toThrow(RangeError);
+  });
+
+  it('preserves probe coverage after normalizing overlapping reflection weights', () => {
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('float reflectionCoverage = clamp(reflectionWeight, 0.0, 1.0)');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('(1.0 - roughness * 0.55) * reflectionCoverage');
   });
 
   it('rejects invalid radii and non-finite positions', () => {
