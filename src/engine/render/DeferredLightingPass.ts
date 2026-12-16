@@ -155,6 +155,21 @@ float sampleCSMDepth(int cascadeIndex, vec3 coordinate) {
   return texture(uCSMShadowMap3, coordinate);
 }
 
+float findCSMBlockerDepth(int cascadeIndex, vec2 uv, float receiverDepth) {
+  if (sampleCSMDepth(cascadeIndex, vec3(uv, receiverDepth)) > 0.5) return -1.0;
+  float lowDepth = 0.0;
+  float highDepth = receiverDepth;
+  // Binary-search the depth-comparison sampler to recover the stored blocker
+  // depth without requiring a second raw-depth texture or readback.
+  for (int iteration = 0; iteration < 8; iteration++) {
+    float middleDepth = (lowDepth + highDepth) * 0.5;
+    float visible = sampleCSMDepth(cascadeIndex, vec3(uv, middleDepth));
+    if (visible > 0.5) lowDepth = middleDepth;
+    else highDepth = middleDepth;
+  }
+  return (lowDepth + highDepth) * 0.5;
+}
+
 float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal) {
   vec3 biasedPosition = worldPosition + worldNormal * uCSMShadowParams[cascadeIndex].y;
   vec4 shadowPosition = uCSMShadowMatrices[cascadeIndex] * vec4(biasedPosition, 1.0);
@@ -167,20 +182,28 @@ float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal)
   vec2 texel = 1.0 / max(uCSMShadowMapSizes[cascadeIndex], vec2(1.0));
   vec3 compareBase = vec3(coordinate.xy,
     coordinate.z + uCSMShadowParams[cascadeIndex].x);
-  float baseRadius = max(uCSMShadowParams[cascadeIndex].z, 0.65);
-  // First estimate blocker coverage with a compact 4-tap search. The depth
-  // comparison sampler exposes visibility rather than raw depth, so this
-  // coverage estimate is a stable PCSS-style contact-hardening proxy.
-  float coarseVisibility = 0.0;
-  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3(-1.0, -1.0, 0.0) * texel * baseRadius);
-  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3( 1.0, -1.0, 0.0) * texel * baseRadius);
-  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3(-1.0,  1.0, 0.0) * texel * baseRadius);
-  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3( 1.0,  1.0, 0.0) * texel * baseRadius);
-  coarseVisibility *= 0.25;
-  float blockerCoverage = 1.0 - coarseVisibility;
-  float receiverScale = mix(0.8, 2.8, clamp(coordinate.z, 0.0, 1.0));
-  float contactHardening = mix(0.75, 2.35, smoothstep(0.04, 0.92, blockerCoverage));
-  float filterRadius = baseRadius * receiverScale * contactHardening;
+  float baseRadius = max(uCSMShadowParams[cascadeIndex].z, 0.5);
+  float blockerDepthSum = 0.0;
+  float blockerCount = 0.0;
+  // 8-tap blocker search. Each comparison sampler is binary-searched to
+  // recover actual blocker depth, not merely a binary coverage estimate.
+  for (int blockerIndex = 0; blockerIndex < 8; blockerIndex++) {
+    vec2 blockerGrid = vec2(float(blockerIndex % 4) - 1.5,
+      float(blockerIndex / 4) - 0.5);
+    vec2 blockerUv = compareBase.xy + blockerGrid * texel * baseRadius * 2.0;
+    if (any(lessThan(blockerUv, vec2(0.0))) ||
+        any(greaterThan(blockerUv, vec2(1.0)))) continue;
+    float blockerDepth = findCSMBlockerDepth(cascadeIndex, blockerUv, compareBase.z);
+    if (blockerDepth >= 0.0 && blockerDepth < compareBase.z) {
+      blockerDepthSum += blockerDepth;
+      blockerCount += 1.0;
+    }
+  }
+  if (blockerCount < 0.5) return 1.0;
+  float averageBlockerDepth = blockerDepthSum / blockerCount;
+  float penumbraRatio = max(compareBase.z - averageBlockerDepth, 0.0) /
+    max(averageBlockerDepth, 0.001);
+  float filterRadius = clamp(penumbraRatio * baseRadius * 24.0, 0.5, 16.0);
   float rotation = fract(sin(dot(worldPosition.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
   mat2 rotationMatrix = mat2(cos(rotation), -sin(rotation), sin(rotation), cos(rotation));
 
@@ -211,6 +234,19 @@ float sampleSpotShadowMap(int shadowIndex, vec3 coordinate) {
   return texture(uSpotShadowMap3, coordinate);
 }
 
+float findSpotBlockerDepth(int shadowIndex, vec2 uv, float receiverDepth) {
+  if (sampleSpotShadowMap(shadowIndex, vec3(uv, receiverDepth)) > 0.5) return -1.0;
+  float lowDepth = 0.0;
+  float highDepth = receiverDepth;
+  for (int iteration = 0; iteration < 8; iteration++) {
+    float middleDepth = (lowDepth + highDepth) * 0.5;
+    float visible = sampleSpotShadowMap(shadowIndex, vec3(uv, middleDepth));
+    if (visible > 0.5) lowDepth = middleDepth;
+    else highDepth = middleDepth;
+  }
+  return (lowDepth + highDepth) * 0.5;
+}
+
 float sampleSpotShadow(vec3 worldPosition, vec3 worldNormal, int lightIndex) {
   for (int shadowIndex = 0; shadowIndex < 4; shadowIndex++) {
     if (shadowIndex >= uSpotShadowCount) break;
@@ -229,14 +265,25 @@ float sampleSpotShadow(vec3 worldPosition, vec3 worldNormal, int lightIndex) {
       coordinate.xy, coordinate.z + uSpotShadowParams[shadowIndex].x
     );
     float baseRadius = max(uSpotShadowParams[shadowIndex].z, 0.5);
-    float coarseVisibility = 0.0;
-    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0, -1.0, 0.0) * texel * baseRadius);
-    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0, -1.0, 0.0) * texel * baseRadius);
-    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0,  1.0, 0.0) * texel * baseRadius);
-    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0,  1.0, 0.0) * texel * baseRadius);
-    float blockerCoverage = 1.0 - coarseVisibility * 0.25;
-    float filterRadius = baseRadius * mix(0.8, 2.6, smoothstep(0.04, 0.92, blockerCoverage)) *
-      mix(0.85, 2.1, clamp(coordinate.z, 0.0, 1.0));
+    float blockerDepthSum = 0.0;
+    float blockerCount = 0.0;
+    for (int blockerIndex = 0; blockerIndex < 8; blockerIndex++) {
+      vec2 blockerGrid = vec2(float(blockerIndex % 4) - 1.5,
+        float(blockerIndex / 4) - 0.5);
+      vec2 blockerUv = compareBase.xy + blockerGrid * texel * baseRadius * 2.0;
+      if (any(lessThan(blockerUv, vec2(0.0))) ||
+          any(greaterThan(blockerUv, vec2(1.0)))) continue;
+      float blockerDepth = findSpotBlockerDepth(shadowIndex, blockerUv, compareBase.z);
+      if (blockerDepth >= 0.0 && blockerDepth < compareBase.z) {
+        blockerDepthSum += blockerDepth;
+        blockerCount += 1.0;
+      }
+    }
+    if (blockerCount < 0.5) return 1.0;
+    float averageBlockerDepth = blockerDepthSum / blockerCount;
+    float penumbraRatio = max(compareBase.z - averageBlockerDepth, 0.0) /
+      max(averageBlockerDepth, 0.001);
+    float filterRadius = clamp(penumbraRatio * baseRadius * 24.0, 0.5, 16.0);
     float rotation = fract(sin(dot(worldPosition.xz, vec2(39.346, 11.135))) * 24634.6345) * 6.2831853;
     mat2 rotationMatrix = mat2(cos(rotation), -sin(rotation), sin(rotation), cos(rotation));
     float visibility = 0.0;
