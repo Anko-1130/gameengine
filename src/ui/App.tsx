@@ -159,14 +159,16 @@ export default function App() {
     window.addEventListener('resize', resize);
 
     let lastUiUpdate = 0;
+    let smoothedFrameMs = 1000 / 60;
     const frame = (delta: number) => {
+      if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
       renderer.updateAdaptiveResolution(delta);
       renderer.sync(engine.scene);
       renderer.render(delta);
       const now = performance.now();
       if (now - lastUiUpdate > 250) {
         lastUiUpdate = now;
-        setFps(Math.round(1 / Math.max(delta, 0.001)));
+        setFps(Math.round(1000 / Math.max(smoothedFrameMs, 1)));
         setDrawCalls(renderer.statistics.drawCalls);
         setTriangles(renderer.statistics.triangles);
         setRenderScale(Math.round(renderer.currentRenderScale * 100));
@@ -235,7 +237,9 @@ export default function App() {
     if (!running) engine.stop();
     else if (!engine.isRunning) {
       let lastUiUpdate = 0;
+      let smoothedFrameMs = 1000 / 60;
       engine.start((delta) => {
+        if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
         const renderer = rendererRef.current;
         const currentEngine = engineRef.current;
         if (!renderer || !currentEngine) return;
@@ -245,6 +249,7 @@ export default function App() {
         const now = performance.now();
         if (now - lastUiUpdate > 250) {
           lastUiUpdate = now;
+          setFps(Math.round(1000 / Math.max(smoothedFrameMs, 1)));
           setRenderScale(Math.round(renderer.currentRenderScale * 100));
         window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
           fps: Math.round(1 / Math.max(delta, 0.001)),
@@ -481,11 +486,11 @@ export default function App() {
               <div className="game-overlay">GAME PREVIEW</div>
               <div className="touch-controls">
                 <div className="touch-pad">
-                  <button onPointerDown={() => onVirtualMove('moveForward', true)} onPointerUp={() => onVirtualMove('moveForward', false)} onPointerCancel={() => onVirtualMove('moveForward', false)}>▲</button>
+                  <button onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); onVirtualMove('moveForward', true); }} onPointerUp={event => { onVirtualMove('moveForward', false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => onVirtualMove('moveForward', false)} onLostPointerCapture={() => onVirtualMove('moveForward', false)}>▲</button>
                   <div>
-                    <button onPointerDown={() => onVirtualMove('moveLeft', true)} onPointerUp={() => onVirtualMove('moveLeft', false)} onPointerCancel={() => onVirtualMove('moveLeft', false)}>◀</button>
-                    <button onPointerDown={() => onVirtualMove('moveBackward', true)} onPointerUp={() => onVirtualMove('moveBackward', false)} onPointerCancel={() => onVirtualMove('moveBackward', false)}>▼</button>
-                    <button onPointerDown={() => onVirtualMove('moveRight', true)} onPointerUp={() => onVirtualMove('moveRight', false)} onPointerCancel={() => onVirtualMove('moveRight', false)}>▶</button>
+                    <button onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); onVirtualMove('moveLeft', true); }} onPointerUp={event => { onVirtualMove('moveLeft', false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => onVirtualMove('moveLeft', false)} onLostPointerCapture={() => onVirtualMove('moveLeft', false)}>◀</button>
+                    <button onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); onVirtualMove('moveBackward', true); }} onPointerUp={event => { onVirtualMove('moveBackward', false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => onVirtualMove('moveBackward', false)} onLostPointerCapture={() => onVirtualMove('moveBackward', false)}>▼</button>
+                    <button onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); onVirtualMove('moveRight', true); }} onPointerUp={event => { onVirtualMove('moveRight', false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => onVirtualMove('moveRight', false)} onLostPointerCapture={() => onVirtualMove('moveRight', false)}>▶</button>
                   </div>
                 </div>
               </div>
