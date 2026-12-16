@@ -274,8 +274,9 @@ void main() {
     this.sunDirection.copy(sunDirection).normalize();
     this.mesh.material.uniforms.uSunDirection.value.copy(this.sunDirection);
 
-    this.mesh.material.uniforms.uCloudTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
-    this.cloudField.updateSunDirection(this.sunDirection);
+    const cloudTime = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    this.mesh.material.uniforms.uCloudTime.value = cloudTime;
+    this.cloudField.updateSunDirection(this.sunDirection, cloudTime);
     const elevation = this.sunDirection.y;
     const daylight = THREE.MathUtils.smoothstep(elevation, -0.12, 0.16);
     const dusk = (1 - THREE.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.32)) *
