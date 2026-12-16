@@ -6,7 +6,8 @@ import { SpatialHash, BVH, PhysicsEngine } from "../src/physics/PhysicsEngine.js
 import { WorldStreaming } from "../src/world/WorldStreaming.js";
 import { NavMesh, ActionNode, BehaviorStatus, BehaviorTree, ConditionNode, SequenceNode, WaitNode, CrowdSimulator } from "../src/ai/NavigationAndAI.js";
 import * as THREE from "three";
-import { HierarchicalDepthBuffer, InstanceBatcher, LODSelector } from "../src/graphics/CullingAndBatching.js";
+import { HierarchicalDepthBuffer, InstanceBatcher, LODSelector, FrustumCuller } from "../src/graphics/CullingAndBatching.js";
+import { RenderGraph } from "../src/graphics/RenderPipeline.js";
 import { AssetCache, AssetPipeline, WorkerPool } from "../src/assets/AssetPipeline.js";
 
 describe("EngineCore and event infrastructure", () => {
@@ -198,6 +199,35 @@ describe("Navigation and AI", () => {
 });
 
 describe("Graphics helpers and asset pipeline", () => {
+  it("compiles render passes in dependency order without changing insertion order", () => {
+    const graph = new RenderGraph();
+    const order = [];
+    graph.add({ name: "post", after: ["scene"], execute: () => order.push("post") });
+    graph.add({ name: "scene", execute: () => order.push("scene") });
+    graph.add({ name: "overlay", after: ["post"], execute: () => order.push("overlay") });
+    expect(graph.compile()).toEqual(["scene", "post", "overlay"]);
+    graph.execute({});
+    expect(order).toEqual(["scene", "post", "overlay"]);
+    expect(() => graph.add({ name: "cycle", after: ["cycle"], execute() {} }).compile()).toThrow(/cycle/);
+  });
+
+  it("reuses frustum bounds objects while testing meshes", () => {
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+    camera.position.set(0, 0, 5);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const geometry = new THREE.BoxGeometry();
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld();
+    const culler = new FrustumCuller();
+    culler.update(camera);
+    const scratch = culler.boundsSphere;
+    expect(culler.contains(mesh)).toBe(true);
+    expect(culler.boundsSphere).toBe(scratch);
+    geometry.dispose();
+    mesh.material.dispose();
+  });
+
   it("builds a conservative hierarchical depth buffer", () => {
     const hzb = new HierarchicalDepthBuffer().build(4, 4, new Float32Array(16).fill(0.2));
     expect(hzb.isOccluded(0, 0, 3, 3, 0.9)).toBe(true);
