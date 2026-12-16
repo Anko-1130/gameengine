@@ -633,6 +633,10 @@ export class DeferredLightingPass extends Pass {
     return this.currentReflectionProbeCount;
   }
 
+  get spotShadowCount(): number {
+    return this.material.uniforms.uSpotShadowCount.value as number;
+  }
+
   setGIProbeVolume(volume: import('./GIProbeVolume').GIProbeVolume | null): void {
     this.material.uniforms.uGIProbeEnabled.value = volume && !volume.isDisposed ? 1 : 0;
     this.material.uniforms.tGIProbeSHData.value = volume && !volume.isDisposed ? volume.shTexture : null;
