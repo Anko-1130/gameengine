@@ -9,9 +9,7 @@ export function injectMotionVectorShader(shader: { uniforms: Record<string, { va
 uniform mat4 uAetherPreviousModelMatrix;
 uniform mat4 uAetherPreviousViewProjection;
 uniform mat4 uAetherPreviousViewMatrix;
-uniform vec2 uAetherResolution;
 uniform float uAetherPreviousTransformValid;
-uniform vec2 uAetherResolution;
 varying vec4 vAetherPreviousClip;
 varying float vAetherPreviousLinearDepth;
 varying float vAetherMotionValid;`,
@@ -31,7 +29,7 @@ vAetherMotionValid = uAetherPreviousTransformValid;`,
   shader.fragmentShader = shader.fragmentShader.replace(
     '#include <common>',
     `#include <common>
-varying vec4 vAetherCurrentClip;
+uniform vec2 uAetherResolution;
 varying vec4 vAetherPreviousClip;
 varying float vAetherPreviousLinearDepth;
 varying float vAetherMotionValid;`,
