@@ -12,6 +12,7 @@ import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
 import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import { VegetationScatter } from '../engine/components/VegetationScatter';
 
 type Tab = 'scene' | 'game' | 'assets';
 type Drawer = 'none' | 'hierarchy' | 'inspector' | 'assets';
@@ -90,6 +91,49 @@ export default function App() {
       MaterialFactory.semiReal('#d7dce2', { roughness: 0.3, metalness: 0.18 }), new THREE.Vector3(-3, 1.1, 0));
     addMesh('Accent Sphere', new THREE.SphereGeometry(1, 48, 32),
       MaterialFactory.semiReal('#c18d70', { roughness: 0.48 }), new THREE.Vector3(3, 1, 0));
+
+    // A single instanced foliage batch exercises wind, leaf transmission,
+    // double-sided shading, and matching animated shadow deformation.
+    const grassGeometry = new THREE.PlaneGeometry(0.22, 0.9, 1, 4);
+    grassGeometry.translate(0, 0.45, 0);
+    const grassSourceMaterial = new THREE.MeshStandardMaterial({
+      color: '#5d7d45',
+      roughness: 0.9,
+      metalness: 0,
+    });
+    const grassBatch = VegetationScatter.create(grassGeometry, grassSourceMaterial, {
+      count: 420,
+      areaX: 18,
+      areaZ: 18,
+      seed: 0x4a37,
+      minScale: 0.7,
+      maxScale: 1.25,
+      minScaleY: 0.8,
+      maxScaleY: 1.3,
+      heightAt: () => 0.004,
+      densityAt: (x, z) => {
+        const clearOfHero = Math.hypot(x, z) > 2.4;
+        const clearOfBlock = Math.hypot(x + 3, z) > 2.0;
+        const clearOfSphere = Math.hypot(x - 3, z) > 1.8;
+        return clearOfHero && clearOfBlock && clearOfSphere ? 1 : 0;
+      },
+      colorJitter: 0.1,
+      hueJitter: 0.035,
+      wind: { amplitude: 0.075, frequency: 0.14, speed: 0.9, gustStrength: 0.22 },
+      foliage: {
+        transmissionStrength: 0.38,
+        transmissionColor: '#a8cf7c',
+        thickness: 0.22,
+        absorptionColor: '#587b40',
+        scatteringPower: 1.8,
+        transmissionWrap: 0.32,
+      },
+    });
+    grassGeometry.dispose();
+    grassSourceMaterial.dispose();
+    const grassEntity = engine.scene.createEntity('Wind-Swaying Grass');
+    grassEntity.add(new Transform());
+    grassEntity.add(grassBatch);
 
     const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
     grid.position.y = 0.005;
