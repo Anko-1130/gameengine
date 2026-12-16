@@ -460,6 +460,11 @@ export class VegetationClusterScatter {
     const clusterSize = options.clusterSize ?? 32;
     const lodDistance = options.lodDistance ?? 72;
     const lowDetailDensity = options.lowDetailDensity ?? 0.42;
+    if (!Number.isSafeInteger(options.count) || options.count < 0 || options.count > 1_000_000 ||
+        !Number.isFinite(options.areaX) || options.areaX <= 0 ||
+        !Number.isFinite(options.areaZ) || options.areaZ <= 0) {
+      throw new RangeError('Vegetation cluster count and area dimensions are invalid.');
+    }
     if (!Number.isFinite(clusterSize) || clusterSize < 4 || clusterSize > 256 ||
         !Number.isFinite(lodDistance) || lodDistance < clusterSize || lodDistance > 2000 ||
         !Number.isFinite(lowDetailDensity) || lowDetailDensity < 0.1 || lowDetailDensity > 1) {
@@ -468,6 +473,9 @@ export class VegetationClusterScatter {
     const columns = Math.max(1, Math.ceil(options.areaX / clusterSize));
     const rows = Math.max(1, Math.ceil(options.areaZ / clusterSize));
     const clusterCount = columns * rows;
+    if (!Number.isSafeInteger(clusterCount) || clusterCount > 4096) {
+      throw new RangeError('Vegetation cluster count must not exceed 4096.');
+    }
     const result = new VegetationClusterLOD();
     const baseSeed = options.seed ?? 0x6d2b79f5;
     const position = new THREE.Vector3();
@@ -500,6 +508,7 @@ export class VegetationClusterScatter {
           const highBatch = VegetationScatter.create(
             highDetailGeometry, highDetailMaterial, clusterOptions,
           );
+          result.addBatch(highBatch);
           const lowBatch = VegetationScatter.create(
             options.lowDetailGeometry,
             options.lowDetailMaterial,
@@ -515,7 +524,6 @@ export class VegetationClusterScatter {
           lod.addLevel(lowBatch.createObject(), lodDistance, clusterSize * 0.12);
           cluster.add(lod);
           result.lod.add(cluster);
-          result.addBatch(highBatch);
           result.addBatch(lowBatch);
         }
       }
