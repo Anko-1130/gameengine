@@ -49,10 +49,12 @@ namespace Aether.Graphics
                 (uint)timingBuffer.Length,
                 timingBuffer
             );
+            int timingCount = Math.Min((int)returned, timingBuffer.Length);
+            SortTimingsByTimestamp(timingCount);
 
-            // Unity returns the newest timing at index zero. Consume oldest first
-            // so timestamp ordering and the warmup boundary stay deterministic.
-            for (int index = (int)returned - 1; index >= 0; index--)
+            // Process timing records chronologically rather than relying on the
+            // undocumented ordering of the native timing buffer.
+            for (int index = 0; index < timingCount; index++)
             {
                 FrameTiming timing = timingBuffer[index];
                 if (timing.frameStartTimestamp == 0UL) continue;
@@ -133,6 +135,21 @@ namespace Aether.Graphics
                 $"AETHER benchmark cancelled after {cpuSamples.Count} of {sampleFrames} CPU samples.",
                 this
             );
+        }
+
+        private void SortTimingsByTimestamp(int count)
+        {
+            for (int i = 1; i < count; i++)
+            {
+                FrameTiming current = timingBuffer[i];
+                int j = i - 1;
+                while (j >= 0 && timingBuffer[j].frameStartTimestamp > current.frameStartTimestamp)
+                {
+                    timingBuffer[j + 1] = timingBuffer[j];
+                    j--;
+                }
+                timingBuffer[j + 1] = current;
+            }
         }
 
         private void CompleteBenchmark()
