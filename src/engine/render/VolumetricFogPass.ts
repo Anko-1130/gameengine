@@ -244,6 +244,15 @@ export class VolumetricFogPass extends Pass {
   private readonly settings: VolumetricFogSettings;
   private frameIndex = 0;
   private disposed = false;
+  private readonly cameraPositionScratch = new THREE.Vector3();
+  private readonly localLightCandidatePool: Array<{
+    light: THREE.PointLight | THREE.SpotLight;
+    position: THREE.Vector3;
+    direction: THREE.Vector3;
+    distanceSquared: number;
+    score: number;
+  }> = [];
+  private readonly activeLocalLightCandidates: typeof this.localLightCandidatePool = [];
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
@@ -399,12 +408,10 @@ export class VolumetricFogPass extends Pass {
       shadowParams[i].set(0, 0, 0, 0);
     }
 
-    const cameraPosition = this.camera.getWorldPosition(new THREE.Vector3());
-    const localLights: Array<{
-      light: THREE.PointLight | THREE.SpotLight;
-      position: THREE.Vector3;
-      distanceSquared: number;
-    }> = [];
+    const cameraPosition = this.camera.getWorldPosition(this.cameraPositionScratch);
+    const localLights = this.activeLocalLightCandidates;
+    localLights.length = 0;
+    let candidateIndex = 0;
     const cascades: Array<{
       index: number;
       texture: THREE.Texture;
@@ -451,15 +458,47 @@ export class VolumetricFogPass extends Pass {
       }
       if (!light.isPointLight && !light.isSpotLight) return;
       const local = light as THREE.PointLight | THREE.SpotLight;
-      const position = local.getWorldPosition(new THREE.Vector3());
-      localLights.push({
-        light: local,
-        position,
-        distanceSquared: position.distanceToSquared(cameraPosition),
-      });
+      let candidate = this.localLightCandidatePool[candidateIndex];
+      if (!candidate) {
+        candidate = {
+          light: local,
+          position: new THREE.Vector3(),
+          direction: new THREE.Vector3(),
+          distanceSquared: 0,
+          score: 0,
+        };
+        this.localLightCandidatePool.push(candidate);
+      }
+      candidateIndex++;
+      candidate.light = local;
+      local.getWorldPosition(candidate.position);
+      candidate.distanceSquared = candidate.position.distanceToSquared(cameraPosition);
+      const distance = Math.sqrt(candidate.distanceSquared);
+      const range = local.distance > 0 ? local.distance : this.settings.maxDistance;
+      const normalizedDistance = distance / Math.max(range, 0.001);
+      const rangeFalloff = Math.pow(Math.max(1 - Math.pow(normalizedDistance, 4), 0), 2);
+      const physicalAttenuation = rangeFalloff /
+        Math.max(1 + candidate.distanceSquared * 0.025, 1);
+      let coneContribution = 1;
+      if ((local as THREE.SpotLight).isSpotLight) {
+        const spot = local as THREE.SpotLight;
+        spot.getWorldDirection(candidate.direction).normalize();
+        const towardCamera = cameraPosition.clone().sub(candidate.position);
+        const distanceToCamera = Math.max(towardCamera.length(), 0.001);
+        towardCamera.multiplyScalar(1 / distanceToCamera);
+        const outer = Math.cos(spot.angle);
+        const inner = Math.cos(spot.angle * (1 - spot.penumbra));
+        coneContribution = THREE.MathUtils.smoothstep(
+          candidate.direction.dot(towardCamera), outer, inner,
+        );
+      }
+      const luminance = local.color.r * 0.2126 + local.color.g * 0.7152 + local.color.b * 0.0722;
+      candidate.score = Math.max(local.intensity, 0) * Math.max(luminance, 0) *
+        physicalAttenuation * coneContribution;
+      localLights.push(candidate);
     });
 
-    localLights.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    localLights.sort((a, b) => b.score - a.score || a.distanceSquared - b.distanceSquared);
     const localCount = Math.min(4, localLights.length);
     for (let i = 0; i < localCount; i++) {
       const entry = localLights[i];
@@ -469,7 +508,7 @@ export class VolumetricFogPass extends Pass {
       colors[i].set(light.color.r, light.color.g, light.color.b, light.intensity);
       if ((light as THREE.SpotLight).isSpotLight) {
         const spot = light as THREE.SpotLight;
-        const direction = spot.getWorldDirection(new THREE.Vector3()).normalize();
+        const direction = spot.getWorldDirection(entry.direction).normalize();
         directions[i].set(direction.x, direction.y, direction.z, Math.cos(spot.angle));
         types[i] = 1;
       } else {
