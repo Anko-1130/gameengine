@@ -268,17 +268,38 @@ export class GIProbeVolume {
     raycaster.near = 0.01;
     raycaster.far = maxDistance;
     const intersections: THREE.Intersection[] = [];
+    const originalSides: Array<{ material: THREE.Material; side: THREE.Side }> = [];
+    // Probe rays represent visibility from both sides of a closed wall. Three.js
+    // mesh raycasting respects material.side, so temporarily make opaque blocker
+    // surfaces double-sided and restore every material before returning.
+    for (const root of occluders) {
+      root.traverse(object => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const material of materials) {
+          if (material.transparent || material.side === THREE.DoubleSide) continue;
+          originalSides.push({ material, side: material.side });
+          material.side = THREE.DoubleSide;
+        }
+      });
+    }
+
     let visibilitySum = 0;
     const bentNormal = new THREE.Vector3();
-    for (const direction of this.occlusionSampleDirections) {
-      raycaster.set(position, direction);
-      const blocked = raycaster.intersectObjects(occluders, true, intersections).length > 0;
-      intersections.length = 0;
-      // Visibility is a first-hit test, not a normalized blocker distance.
-      // Treating a close wall as fractionally visible was leaking GI through it.
-      const openness = blocked ? 0 : 1;
-      visibilitySum += openness;
-      bentNormal.addScaledVector(direction, openness);
+    try {
+      for (const direction of this.occlusionSampleDirections) {
+        raycaster.set(position, direction);
+        const blocked = raycaster.intersectObjects(occluders, true, intersections).length > 0;
+        intersections.length = 0;
+        // Visibility is a first-hit test, not a normalized blocker distance.
+        // Treating a close wall as fractionally visible was leaking GI through it.
+        const openness = blocked ? 0 : 1;
+        visibilitySum += openness;
+        bentNormal.addScaledVector(direction, openness);
+      }
+    } finally {
+      for (const entry of originalSides) entry.material.side = entry.side;
     }
     const bentNormalStrength = THREE.MathUtils.clamp(
       bentNormal.length() / Math.max(visibilitySum, 1e-6), 0, 1,
