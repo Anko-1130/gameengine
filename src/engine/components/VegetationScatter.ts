@@ -12,6 +12,9 @@ export interface VegetationFoliageOptions {
   transmissionStrength?: number;
   transmissionColor?: THREE.ColorRepresentation;
   thickness?: number;
+  thicknessMap?: THREE.Texture;
+  absorptionColor?: THREE.ColorRepresentation;
+  scatteringPower?: number;
   transmissionWrap?: number;
 }
 
@@ -168,14 +171,19 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
       const transmissionStrength = foliage.transmissionStrength ?? 0.65;
       const thickness = foliage.thickness ?? 0.35;
       const transmissionWrap = foliage.transmissionWrap ?? 0.3;
+      const thicknessMap = foliage.thicknessMap ?? null;
+      const absorptionColor = new THREE.Color(foliage.absorptionColor ?? '#6f9b50');
+      const scatteringPower = foliage.scatteringPower ?? 1.5;
       if (!Number.isFinite(transmissionStrength) || transmissionStrength < 0 || transmissionStrength > 2 ||
           !Number.isFinite(thickness) || thickness < 0 || thickness > 1 ||
-          !Number.isFinite(transmissionWrap) || transmissionWrap < 0 || transmissionWrap > 1) {
-        throw new RangeError('Foliage transmission strength must be in [0, 2], thickness and wrap in [0, 1].');
+          !Number.isFinite(transmissionWrap) || transmissionWrap < 0 || transmissionWrap > 1 ||
+          !Number.isFinite(scatteringPower) || scatteringPower < 0.25 || scatteringPower > 8) {
+        throw new RangeError('Foliage transmission strength must be in [0, 2], thickness and wrap in [0, 1], and scatteringPower in [0.25, 8].');
       }
       const transmissionColor = new THREE.Color(foliage.transmissionColor ?? '#b7e58a');
       const foliageMaterial = activeMaterial.clone();
       foliageMaterial.side = THREE.DoubleSide;
+      foliageMaterial.defines = { ...(foliageMaterial.defines ?? {}), USE_UV: '' };
       const originalProgramCacheKey = foliageMaterial.customProgramCacheKey;
       const originalCompile = foliageMaterial.onBeforeCompile;
       foliageMaterial.onBeforeCompile = (shader, activeRenderer) => {
@@ -184,18 +192,46 @@ transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWin
         shader.uniforms.aetherFoliageTransmissionStrength = { value: transmissionStrength };
         shader.uniforms.aetherFoliageThickness = { value: thickness };
         shader.uniforms.aetherFoliageTransmissionWrap = { value: transmissionWrap };
+        shader.uniforms.aetherFoliageThicknessMap = { value: thicknessMap };
+        shader.uniforms.aetherFoliageUseThicknessMap = { value: thicknessMap ? 1 : 0 };
+        shader.uniforms.aetherFoliageAbsorptionColor = { value: absorptionColor };
+        shader.uniforms.aetherFoliageScatteringPower = { value: scatteringPower };
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <common>',
+          `#include <common>
+varying vec2 vAetherFoliageUv;`,
+        );
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+vAetherFoliageUv = uv;`,
+        );
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <common>',
           `#include <common>
+varying vec2 vAetherFoliageUv;
 uniform vec3 aetherFoliageTransmissionColor;
 uniform float aetherFoliageTransmissionStrength;
 uniform float aetherFoliageThickness;
 uniform float aetherFoliageTransmissionWrap;
-float aetherFoliageBackLighting(vec3 lightDirection) {
-  float backFaceNdotL = max(dot(-normal, lightDirection), 0.0);
+uniform sampler2D aetherFoliageThicknessMap;
+uniform float aetherFoliageUseThicknessMap;
+uniform vec3 aetherFoliageAbsorptionColor;
+uniform float aetherFoliageScatteringPower;
+float aetherFoliageSurfaceThickness() {
+  float mapThickness = mix(1.0, texture2D(aetherFoliageThicknessMap, vAetherFoliageUv).r,
+    aetherFoliageUseThicknessMap);
+  return clamp(aetherFoliageThickness * mapThickness, 0.0, 1.0);
+}
+vec3 aetherFoliageScatterProfile() {
+  return exp(-aetherFoliageAbsorptionColor * aetherFoliageSurfaceThickness() * 4.0);
+}
+float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
+  float backFaceNdotL = max(dot(-surfaceNormal, lightDirection), 0.0);
   float wrapped = clamp((backFaceNdotL + aetherFoliageTransmissionWrap) /
     (1.0 + aetherFoliageTransmissionWrap), 0.0, 1.0);
-  return wrapped * exp(-aetherFoliageThickness * 2.0);
+  float directionalLobe = pow(backFaceNdotL, aetherFoliageScatteringPower);
+  return (directionalLobe + wrapped * 0.25) * exp(-aetherFoliageSurfaceThickness() * 2.0);
 }`,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -203,8 +239,8 @@ float aetherFoliageBackLighting(vec3 lightDirection) {
           `#include <lights_fragment_end>
 #if NUM_DIR_LIGHTS > 0
   for (int aetherLightIndex = 0; aetherLightIndex < NUM_DIR_LIGHTS; aetherLightIndex++) {
-    float transmittance = aetherFoliageBackLighting(directionalLights[aetherLightIndex].direction);
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+    float transmittance = aetherFoliageBackLighting(directionalLights[aetherLightIndex].direction, normal);
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
       directionalLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif
@@ -216,8 +252,8 @@ float aetherFoliageBackLighting(vec3 lightDirection) {
     float pointAttenuation = getDistanceAttenuation(
       pointDistance, pointLights[aetherLightIndex].distance, pointLights[aetherLightIndex].decay
     );
-    float transmittance = aetherFoliageBackLighting(pointDirection) * pointAttenuation;
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+    float transmittance = aetherFoliageBackLighting(pointDirection, normal) * pointAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
       pointLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif
@@ -235,15 +271,15 @@ float aetherFoliageBackLighting(vec3 lightDirection) {
     spotAttenuation *= getDistanceAttenuation(
       spotDistance, spotLights[aetherLightIndex].distance, spotLights[aetherLightIndex].decay
     );
-    float transmittance = aetherFoliageBackLighting(spotDirectionToLight) * spotAttenuation;
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor *
+    float transmittance = aetherFoliageBackLighting(spotDirectionToLight, normal) * spotAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
       spotLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif`,
         );
       };
       foliageMaterial.customProgramCacheKey = () =>
-        originalProgramCacheKey.call(foliageMaterial) + '|aether-foliage-transmission-v1';
+        originalProgramCacheKey.call(foliageMaterial) + '|aether-foliage-sss-v2-' + (thicknessMap ? 'map' : 'constant');
       activeMaterial = foliageMaterial;
       if (!depthMaterial) depthMaterial = new THREE.MeshDepthMaterial();
       depthMaterial.side = THREE.DoubleSide;
