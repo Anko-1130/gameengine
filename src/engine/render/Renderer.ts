@@ -28,6 +28,7 @@ import { DeferredSSGIPass } from './DeferredSSGIPass';
 import { VolumetricFogPass, type VolumetricFogSettings } from './VolumetricFogPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
+import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -473,6 +474,19 @@ export class EngineRenderer {
           // Keep the cell invalid; the volume blends available probes with global SH.
         });
     }
+  }
+
+  /** Exports the currently active, fully captured probe volume as a portable bake asset. */
+  exportGIBake(): GIBakeAsset {
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    return createGIBakeAsset(this.giProbeVolume);
+  }
+
+  /** Restores a validated bake into the active volume and refreshes deferred lighting bindings. */
+  restoreGIBake(asset: GIBakeAsset): void {
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    applyGIBakeAsset(this.giProbeVolume, asset);
+    this.deferredLightingPass.setGIProbeVolume(this.giProbeVolume);
   }
 
   get pendingGICaptures(): number {
