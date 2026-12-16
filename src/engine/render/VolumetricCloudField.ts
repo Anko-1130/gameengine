@@ -9,24 +9,25 @@ export interface VolumetricCloudFieldOptions {
   worldScale?: number;
 }
 
-function hash3(x: number, y: number, z: number): number {
-  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647);
+function hash3(x: number, y: number, z: number, period: number): number {
+  const wrap = (value: number): number => ((value % period) + period) % period;
+  let h = Math.imul(wrap(x), 374761393) + Math.imul(y, 668265263) + Math.imul(wrap(z), 2147483647);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 }
 
-function smoothNoise3(x: number, y: number, z: number): number {
+function smoothNoise3(x: number, y: number, z: number, period: number): number {
   const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
   const fx0 = x - ix, fy0 = y - iy, fz0 = z - iz;
   const fade = (v: number): number => v * v * (3 - 2 * v);
   const fx = fade(fx0), fy = fade(fy0), fz = fade(fz0);
   const a = THREE.MathUtils.lerp(
-    THREE.MathUtils.lerp(hash3(ix, iy, iz), hash3(ix + 1, iy, iz), fx),
-    THREE.MathUtils.lerp(hash3(ix, iy + 1, iz), hash3(ix + 1, iy + 1, iz), fx), fy,
+    THREE.MathUtils.lerp(hash3(ix, iy, iz, period), hash3(ix + 1, iy, iz, period), fx),
+    THREE.MathUtils.lerp(hash3(ix, iy + 1, iz, period), hash3(ix + 1, iy + 1, iz, period), fx), fy,
   );
   const b = THREE.MathUtils.lerp(
-    THREE.MathUtils.lerp(hash3(ix, iy, iz + 1), hash3(ix + 1, iy, iz + 1), fx),
-    THREE.MathUtils.lerp(hash3(ix, iy + 1, iz + 1), hash3(ix + 1, iy + 1, iz + 1), fx), fy,
+    THREE.MathUtils.lerp(hash3(ix, iy, iz + 1, period), hash3(ix + 1, iy, iz + 1, period), fx),
+    THREE.MathUtils.lerp(hash3(ix, iy + 1, iz + 1, period), hash3(ix + 1, iy + 1, iz + 1, period), fx), fy,
   );
   return THREE.MathUtils.lerp(a, b, fz);
 }
@@ -69,9 +70,9 @@ export class VolumetricCloudField {
       for (let y = 0; y < this.height; y++) {
         for (let x = 0; x < this.width; x++) {
           const nx = x / this.width, ny = y / this.height, nz = z / this.depth;
-          const broad = smoothNoise3(nx * 4, ny * 3, nz * 4);
-          const medium = smoothNoise3(nx * 9 + 17, ny * 7 + 31, nz * 9 + 11);
-          const fine = smoothNoise3(nx * 19 + 7, ny * 15 + 5, nz * 19 + 23);
+          const broad = smoothNoise3(nx * 4, ny * 3, nz * 4, 4);
+          const medium = smoothNoise3(nx * 9 + 17, ny * 7 + 31, nz * 9 + 11, 9);
+          const fine = smoothNoise3(nx * 19 + 7, ny * 15 + 5, nz * 19 + 23, 19);
           const shape = broad * 0.58 + medium * 0.3 + fine * 0.12;
           const verticalProfile = THREE.MathUtils.smoothstep(ny, 0.08, 0.28) *
             (1 - THREE.MathUtils.smoothstep(ny, 0.66, 0.94));
@@ -107,7 +108,6 @@ export class VolumetricCloudField {
     this.densityTexture.colorSpace = THREE.NoColorSpace;
     this.densityTexture.needsUpdate = true;
 
-    this.shadowResolution = options.shadowResolution ?? 128;
     this.shadowData = new Uint8Array(this.shadowResolution * this.shadowResolution);
     this.shadowTexture = new THREE.DataTexture(
       this.shadowData, this.shadowResolution, this.shadowResolution,
