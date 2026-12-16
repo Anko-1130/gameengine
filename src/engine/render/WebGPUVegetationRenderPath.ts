@@ -82,7 +82,7 @@ export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVe
   }
 
   const instanceCount = mesh.count;
-  const instances = new Float32Array(mesh.instanceMatrix.array.length);
+  const instances = new Float32Array(instanceCount * INSTANCE_FLOATS);
   const bounds = new Float32Array(instanceCount * 4);
   const localSphere = mesh.geometry.boundingSphere ?? (mesh.geometry.computeBoundingSphere(), mesh.geometry.boundingSphere);
   if (!localSphere) throw new Error('Vegetation geometry has no finite bounding sphere.');
@@ -105,6 +105,8 @@ export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVe
     instances[colorOffset + 3] = 1;
 
     matrix.fromArray(mesh.instanceMatrix.array, matrixOffset);
+    matrix.premultiply(mesh.matrixWorld);
+    for (let j = 0; j < 16; j++) instances[i * INSTANCE_FLOATS + j] = matrix.elements[j];
     worldCenter.copy(center).applyMatrix4(matrix);
     const scale = matrix.getMaxScaleOnAxis();
     const radius = localSphere.radius * scale;
@@ -168,6 +170,7 @@ function createRenderWGSL(): string {
 struct InstanceData { model: mat4x4<f32>, color: vec4<f32>, };
 @group(0) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(1) var<storage, read> visible: array<u32>;
+@group(0) @binding(2) var<uniform> viewProjection: mat4x4<f32>;
 struct VertexInput {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
@@ -183,7 +186,7 @@ fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> Vert
   let instance = instances[sourceId];
   var output: VertexOutput;
   let worldPosition = instance.model * vec4<f32>(input.position, 1.0);
-  output.position = worldPosition;
+  output.position = viewProjection * worldPosition;
   output.normal = normalize((instance.model * vec4<f32>(input.normal, 0.0)).xyz);
   output.color = instance.color;
   return output;
@@ -212,6 +215,7 @@ export class WebGPUVegetationRenderPath {
   private readonly indirectBuffer: GPUBufferLike;
   private readonly paramsBuffer: GPUBufferLike;
   private readonly instanceBuffer: GPUBufferLike;
+  private readonly cameraBuffer: GPUBufferLike;
   private readonly vertexBuffer: GPUBufferLike;
   private readonly indexBuffer: GPUBufferLike;
   private readonly computePipeline: { getBindGroupLayout(index: number): unknown };
@@ -247,6 +251,7 @@ export class WebGPUVegetationRenderPath {
     this.indirectBuffer = device.createBuffer({ label: 'AETHER indexed indirect args', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
     this.paramsBuffer = device.createBuffer({ label: 'AETHER culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.instanceBuffer = device.createBuffer({ label: 'AETHER vegetation transforms and colors', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    this.cameraBuffer = device.createBuffer({ label: 'AETHER vegetation view projection', size: 64, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertices', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
     this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation indices', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
 
@@ -298,6 +303,7 @@ export class WebGPUVegetationRenderPath {
       entries: [
         { binding: 0, resource: { buffer: this.instanceBuffer } },
         { binding: 1, resource: { buffer: this.visibleBuffer } },
+        { binding: 2, resource: { buffer: this.cameraBuffer } },
       ],
     });
   }
@@ -322,7 +328,8 @@ export class WebGPUVegetationRenderPath {
     instanceCount: number,
     colorView: unknown,
     depthView: unknown,
-    clearColor = { r: 0, g: 0, b: 0, a: 1 },
+    viewProjection: Float32Array,
+  ) {
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
@@ -331,6 +338,10 @@ export class WebGPUVegetationRenderPath {
     if (!Number.isSafeInteger(instanceCount) || instanceCount < 0 || instanceCount > this.capacity) {
       throw new RangeError('Visible source instance count exceeds GPU capacity.');
     }
+    if (viewProjection.length !== 16 || !Array.from(viewProjection).every(Number.isFinite)) {
+      throw new RangeError('A finite 4x4 view-projection matrix is required.');
+    }
+    this.device.queue.writeBuffer(this.cameraBuffer, 0, viewProjection);
     this.device.queue.writeBuffer(this.frustumBuffer, 0, frustumPlanes);
     this.device.queue.writeBuffer(this.paramsBuffer, 0, new Uint32Array([instanceCount, this.capacity, 0, 0]));
     this.device.queue.writeBuffer(this.indirectBuffer, 0, new Uint32Array([this.indexCount, 0, 0, 0, 0]));
@@ -344,14 +355,12 @@ export class WebGPUVegetationRenderPath {
     const render = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
-        clearValue: clearColor,
-        loadOp: 'clear',
+        loadOp: 'load',
         storeOp: 'store',
       }],
       depthStencilAttachment: {
         view: depthView,
-        depthClearValue: 1,
-        depthLoadOp: 'clear',
+        depthLoadOp: 'load',
         depthStoreOp: 'store',
       },
     });
@@ -373,7 +382,7 @@ export class WebGPUVegetationRenderPath {
     this.disposed = true;
     for (const buffer of [
       this.boundsBuffer, this.frustumBuffer, this.visibleBuffer, this.indirectBuffer,
-      this.paramsBuffer, this.instanceBuffer, this.vertexBuffer, this.indexBuffer,
+      this.paramsBuffer, this.instanceBuffer, this.cameraBuffer, this.vertexBuffer, this.indexBuffer,
     ]) buffer.destroy();
   }
 
