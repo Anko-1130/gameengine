@@ -203,19 +203,30 @@ void main() {
         vec3 neighborhoodMax = vec3(-1e6);
         vec3 neighborhoodMean = vec3(0.0);
         vec3 neighborhoodSecondMoment = vec3(0.0);
+        float neighborhoodCount = 0.0;
         vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        float sampleDepthTolerance = max(0.001, depth * 0.015);
         for (int y = -1; y <= 1; y++) {
           for (int x = -1; x <= 1; x++) {
             vec2 sampleUv = clamp(vUv + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
+            float sampleDepth = texture(tDepth, sampleUv).r;
+            vec4 sampleNormalData = texture(tNormalRoughness, sampleUv);
+            if (sampleDepth >= 0.999999 || sampleNormalData.a <= 0.0 ||
+                abs(sampleDepth - depth) > sampleDepthTolerance) continue;
+            vec3 sampleNormal = normalize(sampleNormalData.xyz * 2.0 - 1.0);
+            if (dot(sampleNormal, viewNormal) < 0.82) continue;
+
             vec3 sampleColor = rgbToYCoCg(texture(tCurrentGI, sampleUv).rgb);
             neighborhoodMin = min(neighborhoodMin, sampleColor);
             neighborhoodMax = max(neighborhoodMax, sampleColor);
             neighborhoodMean += sampleColor;
             neighborhoodSecondMoment += sampleColor * sampleColor;
+            neighborhoodCount += 1.0;
           }
         }
-        neighborhoodMean /= 9.0;
-        vec3 variance = max(neighborhoodSecondMoment / 9.0 -
+        neighborhoodCount = max(neighborhoodCount, 1.0);
+        neighborhoodMean /= neighborhoodCount;
+        vec3 variance = max(neighborhoodSecondMoment / neighborhoodCount -
           neighborhoodMean * neighborhoodMean, vec3(0.0));
         vec3 sigma = sqrt(variance);
         vec3 lower = max(neighborhoodMin, neighborhoodMean - 1.25 * sigma);
