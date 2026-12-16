@@ -43,6 +43,45 @@ describe('VegetationScatter foliage shading', () => {
     sourceMaterial.dispose();
   });
 
+  it('keeps wind deformation, shadow deformation, and foliage scattering composed together', () => {
+    const geometry = new THREE.ConeGeometry(0.2, 1, 5);
+    const sourceMaterial = new THREE.MeshStandardMaterial({ color: 0x4b8b36 });
+    const batch = VegetationScatter.create(geometry, sourceMaterial, {
+      count: 6,
+      areaX: 8,
+      areaZ: 8,
+      heightAt: () => 0,
+      wind: { amplitude: 0.18, frequency: 0.12, speed: 1.1, gustStrength: 0.25 },
+      foliage: { transmissionStrength: 0.7, thickness: 0.3, scatteringPower: 1.8 },
+    });
+
+    const material = batch.mesh.material as THREE.Material;
+    const shader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\\n#include <uv_vertex>\\n#include <begin_vertex>',
+      fragmentShader: '#include <common>\\n#include <lights_fragment_end>',
+    };
+    material.onBeforeCompile(shader as never, {} as never);
+    expect(shader.vertexShader).toContain('aetherWindTime');
+    expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
+    expect(shader.fragmentShader).toContain('aetherFoliageBackLighting');
+
+    const shadowMaterial = batch.mesh.customDepthMaterial;
+    expect(shadowMaterial).toBeDefined();
+    expect(shadowMaterial?.side).toBe(THREE.DoubleSide);
+    const shadowShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\\n#include <begin_vertex>',
+      fragmentShader: '',
+    };
+    shadowMaterial?.onBeforeCompile(shadowShader as never, {} as never);
+    expect(shadowShader.vertexShader).toContain('aetherWindTime');
+
+    batch.dispose();
+    geometry.dispose();
+    sourceMaterial.dispose();
+  });
+
   it('rejects invalid foliage transmission settings', () => {
     const geometry = new THREE.PlaneGeometry(1, 1);
     const material = new THREE.MeshStandardMaterial();
