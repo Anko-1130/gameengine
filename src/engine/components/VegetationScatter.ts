@@ -173,6 +173,8 @@ export class VegetationScatter {
     let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
     let depthWindTimeUniform: { value: number } | undefined;
+    let windBaseY = 0;
+    let windTopY = 1;
     let depthMaterial: THREE.MeshDepthMaterial | undefined;
     if (wind) {
       activeGeometry = geometry.clone();
@@ -180,6 +182,8 @@ export class VegetationScatter {
       const bounds = activeGeometry.boundingBox;
       const baseY = bounds?.min.y ?? 0;
       const topY = Math.max(baseY + 0.001, bounds?.max.y ?? 1);
+      windBaseY = baseY;
+      windTopY = topY;
       const maxDisplacement = windAmplitude * (1 + windGust);
       if (bounds) {
         bounds.expandByVector(new THREE.Vector3(maxDisplacement, 0, maxDisplacement));
@@ -451,8 +455,8 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
             frequency: windFrequency,
             speed: windSpeed,
             gust: windGust,
-            baseY,
-            topY,
+            baseY: windBaseY,
+            topY: windTopY,
           };
         }
       };
