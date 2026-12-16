@@ -69,6 +69,24 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('treats a nearby wall as blocked rather than fractionally visible', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3, occlusionSamples: 64 });
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 200, 200),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    );
+    wall.position.set(0.5, 0, 0);
+    wall.updateMatrixWorld(true);
+
+    const occlusion = volume.estimateOcclusion(new THREE.Vector3(0, 0, 0), [wall], 3);
+    expect(occlusion.visibility).toBeLessThan(0.7);
+    expect(occlusion.bentNormal?.x).toBeLessThan(-0.6);
+
+    wall.geometry.dispose();
+    (wall.material as THREE.Material).dispose();
+    volume.dispose();
+  });
+
   it('rejects non-finite probe data without marking a probe ready', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4 });
     const probe = new THREE.LightProbe();
