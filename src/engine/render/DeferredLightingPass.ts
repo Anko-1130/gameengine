@@ -713,6 +713,21 @@ export class DeferredLightingPass extends Pass {
     let shIntensity = 0;
     let probeCount = 0;
     let lightCount = 0;
+    type DeferredLightCandidate = {
+      light: THREE.Light & {
+        isDirectionalLight?: boolean;
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        distance?: number;
+        decay?: number;
+        angle?: number;
+        penumbra?: number;
+        target?: THREE.Object3D;
+      };
+      score: number;
+      distanceSquared: number;
+    };
+    const lightCandidates: DeferredLightCandidate[] = [];
     const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
     const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number; boxHalfExtents: THREE.Vector3 | null }> = [];
 
@@ -817,15 +832,66 @@ export class DeferredLightingPass extends Pass {
         }
       }
 
-      if (lightCount >= MAX_DEFERRED_LIGHTS) return;
       if (!light.isDirectionalLight && !light.isPointLight && !light.isSpotLight) return;
       // CSM creates one directional light per cascade. The deferred path uses
       // one representative direct-light entry instead of summing all cascades.
       if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex !== 0) return;
 
-      let type = 0;
+      let distanceSquared = 0;
+      let attenuation = 1;
       if (light.isDirectionalLight) {
-        type = 0;
+        light.getWorldPosition(worldPosition);
+      } else {
+        light.getWorldPosition(worldPosition);
+        distanceSquared = worldPosition.distanceToSquared(cameraWorldPosition);
+        const distanceToCamera = Math.sqrt(distanceSquared);
+        const range = light.distance ?? 0;
+        const decay = Math.max(light.decay ?? 2, 0);
+        if (range > 0) {
+          const normalizedDistance = distanceToCamera / range;
+          const cutoff = Math.max(1 - Math.pow(normalizedDistance, 4), 0);
+          attenuation *= cutoff * cutoff;
+        }
+        attenuation /= Math.max(Math.pow(Math.max(distanceToCamera, 0.1), decay), 0.01);
+
+        if (light.isSpotLight) {
+          light.getWorldDirection(worldDirection);
+          const toCamera = worldDirection.clone().multiplyScalar(0);
+          toCamera.copy(cameraWorldPosition).sub(worldPosition);
+          if (toCamera.lengthSq() > 1e-8) toCamera.normalize();
+          const spot = light as THREE.SpotLight;
+          const outer = Math.cos(spot.angle);
+          const inner = Math.cos(spot.angle * (1 - spot.penumbra));
+          const cone = THREE.MathUtils.smoothstep(worldDirection.dot(toCamera), outer, inner);
+          // Keep a small floor because camera direction is only a proxy for
+          // illumination on visible surfaces, not a complete light-volume test.
+          attenuation *= Math.max(cone, 0.05);
+        }
+      }
+
+      const luminance = light.color.r * 0.2126 + light.color.g * 0.7152 + light.color.b * 0.0722;
+      const globalLightBias = light.isDirectionalLight ? 1.5 : 1;
+      const csmLightBias = light.userData.aetherCSMCascade ? 2 : 1;
+      const score = Math.max(light.intensity, 0) * Math.max(luminance, 0) *
+        attenuation * globalLightBias * csmLightBias;
+      lightCandidates.push({
+        light,
+        score,
+        distanceSquared,
+      });
+    });
+
+    // Scene traversal order should not decide which lights survive the fixed
+    // shader limit. Rank by approximate visible contribution, then distance.
+    lightCandidates.sort((a, b) =>
+      b.score - a.score || a.distanceSquared - b.distanceSquared,
+    );
+    const selectedLights = lightCandidates.slice(0, MAX_DEFERRED_LIGHTS);
+    lightCount = selectedLights.length;
+
+    for (let lightIndex = 0; lightIndex < lightCount; lightIndex++) {
+      const light = selectedLights[lightIndex].light;
+      if (light.isDirectionalLight) {
         light.getWorldPosition(worldPosition);
         if (light.target) {
           light.target.getWorldPosition(targetPosition);
@@ -834,28 +900,28 @@ export class DeferredLightingPass extends Pass {
           worldDirection.set(0, 1, 0);
         }
         viewDirection.copy(worldDirection).transformDirection(inverseView);
-        positions[lightCount].set(viewDirection.x, viewDirection.y, viewDirection.z, type);
+        positions[lightIndex].set(viewDirection.x, viewDirection.y, viewDirection.z, 0);
       } else {
-        type = light.isSpotLight ? 2 : 1;
+        const type = light.isSpotLight ? 2 : 1;
         light.getWorldPosition(worldPosition);
         viewPosition.copy(worldPosition).applyMatrix4(inverseView);
-        positions[lightCount].set(viewPosition.x, viewPosition.y, viewPosition.z, type);
+        positions[lightIndex].set(viewPosition.x, viewPosition.y, viewPosition.z, type);
         if (light.isSpotLight) {
           light.getWorldDirection(worldDirection);
           viewDirection.copy(worldDirection).transformDirection(inverseView);
           const spot = light as THREE.SpotLight;
-          directions[lightCount].set(
+          directions[lightIndex].set(
             viewDirection.x,
             viewDirection.y,
             viewDirection.z,
             Math.cos(spot.angle),
           );
-          penumbras[lightCount] = Math.cos(spot.angle * (1 - spot.penumbra));
+          penumbras[lightIndex] = Math.cos(spot.angle * (1 - spot.penumbra));
         }
-        distanceDecay[lightCount].set(light.distance ?? 0, light.decay ?? 2);
+        distanceDecay[lightIndex].set(light.distance ?? 0, light.decay ?? 2);
       }
 
-      colors[lightCount].set(light.color.r, light.color.g, light.color.b, light.intensity);
+      colors[lightIndex].set(light.color.r, light.color.g, light.color.b, light.intensity);
       if (light.isSpotLight && (light as THREE.SpotLight).castShadow &&
           this.material.uniforms.uSpotShadowCount.value < 4) {
         const spot = light as THREE.SpotLight;
@@ -868,15 +934,14 @@ export class DeferredLightingPass extends Pass {
           spotParams[shadowIndex].set(
             spot.shadow.bias, spot.shadow.normalBias, spot.shadow.radius, spot.shadow.intensity,
           );
-          spotLightIndices[shadowIndex] = lightCount;
+          spotLightIndices[shadowIndex] = lightIndex;
           this.material.uniforms.uSpotShadowCount.value = shadowIndex + 1;
         }
       }
       if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex === 0) {
-        lightUsesCSM[lightCount] = 1;
+        lightUsesCSM[lightIndex] = 1;
       }
-      lightCount++;
-    });
+    }
 
     this.material.uniforms.uLightCount.value = lightCount;
     this.material.uniforms.uAmbientColor.value.copy(ambient);
