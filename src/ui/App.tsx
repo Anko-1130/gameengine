@@ -11,9 +11,11 @@ import { SceneSerializer } from '../engine/serialization/SceneSerializer';
 import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
+import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import { VegetationScatter } from '../engine/components/VegetationScatter';
 
 type Tab = 'scene' | 'game' | 'assets';
-type Drawer = 'none' | 'hierarchy' | 'inspector';
+type Drawer = 'none' | 'hierarchy' | 'inspector' | 'assets';
 type Axis = 'x' | 'y' | 'z';
 type TransformField = 'position' | 'rotation' | 'scale';
 type PrimitiveKind = 'Cube' | 'Sphere' | 'Capsule' | 'Plane' | 'Point Light' | 'Directional Light';
@@ -33,7 +35,7 @@ export default function App() {
   const [ssr, setSsr] = useState(true);
   const [gtao, setGtao] = useState(true);
   const [environmentGI, setEnvironmentGI] = useState(true);
-  const [deferredGBuffer, setDeferredGBuffer] = useState(false);
+  const [deferredGBuffer, setDeferredGBuffer] = useState(true);
   const [adaptiveResolution, setAdaptiveResolution] = useState(false);
   const [renderScale, setRenderScale] = useState(100);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -65,6 +67,7 @@ export default function App() {
     let cancelled = false;
     let unregisterPhysics: (() => void) | undefined;
     let physics: PhysicsWorld | null = null;
+    let giVolume: GIProbeVolume | null = null;
     const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
     const renderer = new EngineRenderer(canvas, RENDER_PROFILES.balanced);
     const input = new EngineInput(window);
@@ -89,9 +92,69 @@ export default function App() {
     addMesh('Accent Sphere', new THREE.SphereGeometry(1, 48, 32),
       MaterialFactory.semiReal('#c18d70', { roughness: 0.48 }), new THREE.Vector3(3, 1, 0));
 
+    // A single instanced foliage batch exercises wind, leaf transmission,
+    // double-sided shading, and matching animated shadow deformation.
+    const grassGeometry = new THREE.PlaneGeometry(0.22, 0.9, 1, 4);
+    grassGeometry.translate(0, 0.45, 0);
+    const grassSourceMaterial = new THREE.MeshStandardMaterial({
+      color: '#5d7d45',
+      roughness: 0.9,
+      metalness: 0,
+    });
+    const grassBatch = VegetationScatter.create(grassGeometry, grassSourceMaterial, {
+      count: 420,
+      areaX: 18,
+      areaZ: 18,
+      seed: 0x4a37,
+      minScale: 0.7,
+      maxScale: 1.25,
+      minScaleY: 0.8,
+      maxScaleY: 1.3,
+      heightAt: () => 0.004,
+      densityAt: (x, z) => {
+        const clearOfHero = Math.hypot(x, z) > 2.4;
+        const clearOfBlock = Math.hypot(x + 3, z) > 2.0;
+        const clearOfSphere = Math.hypot(x - 3, z) > 1.8;
+        return clearOfHero && clearOfBlock && clearOfSphere ? 1 : 0;
+      },
+      colorJitter: 0.1,
+      hueJitter: 0.035,
+      wind: { amplitude: 0.075, frequency: 0.14, speed: 0.9, gustStrength: 0.22 },
+      foliage: {
+        transmissionStrength: 0.38,
+        transmissionColor: '#a8cf7c',
+        thickness: 0.22,
+        absorptionColor: '#587b40',
+        scatteringPower: 1.8,
+        transmissionWrap: 0.32,
+      },
+    });
+    grassGeometry.dispose();
+    grassSourceMaterial.dispose();
+    const grassEntity = engine.scene.createEntity('Wind-Swaying Grass');
+    grassEntity.add(new Transform());
+    grassEntity.add(grassBatch);
+
     const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
     grid.position.y = 0.005;
     renderer.world.add(grid);
+
+    // Build a compact probe volume for the sample scene only on GPUs that
+    // support the five-target deferred path. Captures are spread across frames.
+    if (renderer.capabilities.supportsDeferredGBuffer) {
+      renderer.sync(engine.scene);
+      giVolume = new GIProbeVolume({
+        bounds: new THREE.Box3(
+          new THREE.Vector3(-10, 0.25, -10),
+          new THREE.Vector3(10, 4.5, 10),
+        ),
+        spacing: new THREE.Vector3(10, 4.25, 10),
+        captureResolution: 32,
+        captureRadius: 18,
+      });
+      renderer.setGIProbeVolume(giVolume);
+    }
+
     const resize = () => renderer.resize();
     window.addEventListener('resize', resize);
 
@@ -107,6 +170,12 @@ export default function App() {
         setDrawCalls(renderer.statistics.drawCalls);
         setTriangles(renderer.statistics.triangles);
         setRenderScale(Math.round(renderer.currentRenderScale * 100));
+        window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
+          fps: Math.round(1 / Math.max(delta, 0.001)),
+          drawCalls: renderer.statistics.drawCalls,
+          triangles: renderer.statistics.triangles,
+          renderScale: renderer.currentRenderScale
+        } }));
       }
     };
     engine.start(frame);
@@ -153,6 +222,7 @@ export default function App() {
       window.removeEventListener('resize', resize);
       engine.dispose();
       renderer.dispose();
+      giVolume?.dispose();
       rendererRef.current = null;
       engineRef.current = null;
       if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
@@ -176,6 +246,12 @@ export default function App() {
         if (now - lastUiUpdate > 250) {
           lastUiUpdate = now;
           setRenderScale(Math.round(renderer.currentRenderScale * 100));
+        window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
+          fps: Math.round(1 / Math.max(delta, 0.001)),
+          drawCalls: renderer.statistics.drawCalls,
+          triangles: renderer.statistics.triangles,
+          renderScale: renderer.currentRenderScale
+        } }));
         }
       });
     }
@@ -196,7 +272,7 @@ export default function App() {
     if (!renderer) return;
     if (!renderer.setDeferredGBufferEnabled(deferredGBuffer) && deferredGBuffer) {
       setDeferredGBuffer(false);
-      notify('This GPU does not support the four-target floating-point G-buffer');
+      notify('This GPU does not support the five-target floating-point G-buffer');
     }
   }, [deferredGBuffer]);
   useEffect(() => {
@@ -456,7 +532,7 @@ export default function App() {
         </aside>
       </section>
 
-      <footer className="bottom-panel">
+      <footer className={'bottom-panel ' + (drawer === 'assets' ? 'mobile-assets-open' : '')}>
         <div className="bottom-tabs">
           <button className={tab === 'assets' ? 'selected' : ''} onClick={() => setTab('assets')}><FolderOpen size={14} /> PROJECT</button>
           <button><Activity size={14} /> CONSOLE <span className="count">0</span></button><button><Code2 size={14} /> PROFILER</button>
@@ -479,6 +555,7 @@ export default function App() {
         <button onClick={() => addPrimitive('Cube')}><Plus /> ADD</button>
         <button onClick={() => setRunning(value => !value)} className={running ? 'playing' : ''}>{running ? <Pause /> : <Play />} {running ? 'PAUSE' : 'PLAY'}</button>
         <button onClick={() => setDrawer(drawer === 'inspector' ? 'none' : 'inspector')}><Settings2 /> INSPECT</button>
+        <button onClick={() => setDrawer(drawer === 'assets' ? 'none' : 'assets')}><FolderOpen /> ASSETS</button>
       </div>
       {toast && <div className="toast">{toast}</div>}
     </main>

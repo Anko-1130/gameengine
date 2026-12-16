@@ -359,6 +359,7 @@ export class EngineRenderer {
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
+    if (this.deferredSSGIEnabled !== enabled) this.deferredSSGIPass.invalidateHistory();
     this.deferredSSGIEnabled = enabled;
     this.deferredSSGIPass.enabled = this.deferredLightingEnabled && enabled;
   }
@@ -369,6 +370,7 @@ export class EngineRenderer {
 
   setDeferredGBufferEnabled(enabled: boolean): boolean {
     if (enabled && !this.deferredGBuffer.supported) return false;
+    if (this.deferredLightingEnabled !== enabled) this.deferredSSGIPass.invalidateHistory();
     this.deferredLightingEnabled = enabled;
     this.deferredLightingPass.enabled = enabled;
     this.updateRenderPath();
@@ -433,11 +435,19 @@ export class EngineRenderer {
       const position = volume.getProbePosition(index);
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
-          if (probe && this.giProbeVolume === volume && !volume.isDisposed) {
-            this.world.updateMatrixWorld(true);
-            const occlusion = volume.estimateOcclusion(position, occluders);
-            volume.setProbe(index, probe, occlusion);
+          if (!probe) return;
+          // A capture may finish after its volume was replaced or disposed.
+          // Do not leave that now-unowned probe in the scene as a local probe.
+          if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
           }
+          // Volume-owned probes are sampled from the 3D grid; keeping them in
+          // the scene as well would make deferred lighting accumulate them twice.
+          this.world.remove(probe);
+          this.world.updateMatrixWorld(true);
+          const occlusion = volume.estimateOcclusion(position, occluders);
+          volume.setProbe(index, probe, occlusion);
         })
         .catch(() => {
           // Keep the cell invalid; the volume blends available probes with global SH.

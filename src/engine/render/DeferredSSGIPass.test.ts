@@ -41,6 +41,12 @@ describe('DeferredSSGIPass', () => {
     expect(pass.currentHistoryWeight).toBe(0.97);
     pass.setHistoryWeight(-1);
     expect(pass.currentHistoryWeight).toBe(0);
+    expect(() => pass.setIntensity(Number.NaN)).toThrow(RangeError);
+    expect(() => pass.setHistoryWeight(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => pass.setQuality('ultra' as never)).toThrow(RangeError);
+    expect(() => pass.setSize(Number.NaN, 1080)).toThrow(RangeError);
+    expect(() => pass.setSize(1920, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => pass.setSize(-1, 1080)).toThrow(RangeError);
     expect(() => pass.setSize(0, 0)).not.toThrow();
     pass.invalidateHistory();
     expect(pass.hasValidHistory).toBe(false);

@@ -14,6 +14,7 @@ uniform int uStepCount;
 uniform float uMaxDistance;
 uniform float uThickness;
 uniform float uIntensity;
+uniform float uFrameIndex;
 uniform vec2 uResolution;
 varying vec2 vUv;
 const float PI = 3.141592653589793;
@@ -49,7 +50,8 @@ void main() {
   vec3 helperAxis = abs(normal.z) < 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
   vec3 tangent = normalize(cross(helperAxis, normal));
   vec3 bitangent = normalize(cross(normal, tangent));
-  float noise = hash12(floor(vUv * uResolution));
+  float noise = fract(hash12(floor(vUv * uResolution)) +
+    uFrameIndex * 0.7548776662466927);
   vec3 accumulatedRadiance = vec3(0.0);
   for (int rayIndex = 0; rayIndex < 8; rayIndex++) {
     if (rayIndex >= uRayCount) break;
@@ -201,19 +203,30 @@ void main() {
         vec3 neighborhoodMax = vec3(-1e6);
         vec3 neighborhoodMean = vec3(0.0);
         vec3 neighborhoodSecondMoment = vec3(0.0);
+        float neighborhoodCount = 0.0;
         vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        float sampleDepthTolerance = max(0.001, depth * 0.015);
         for (int y = -1; y <= 1; y++) {
           for (int x = -1; x <= 1; x++) {
             vec2 sampleUv = clamp(vUv + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
+            float sampleDepth = texture(tDepth, sampleUv).r;
+            vec4 sampleNormalData = texture(tNormalRoughness, sampleUv);
+            if (sampleDepth >= 0.999999 || sampleNormalData.a <= 0.0 ||
+                abs(sampleDepth - depth) > sampleDepthTolerance) continue;
+            vec3 sampleNormal = normalize(sampleNormalData.xyz * 2.0 - 1.0);
+            if (dot(sampleNormal, viewNormal) < 0.82) continue;
+
             vec3 sampleColor = rgbToYCoCg(texture(tCurrentGI, sampleUv).rgb);
             neighborhoodMin = min(neighborhoodMin, sampleColor);
             neighborhoodMax = max(neighborhoodMax, sampleColor);
             neighborhoodMean += sampleColor;
             neighborhoodSecondMoment += sampleColor * sampleColor;
+            neighborhoodCount += 1.0;
           }
         }
-        neighborhoodMean /= 9.0;
-        vec3 variance = max(neighborhoodSecondMoment / 9.0 -
+        neighborhoodCount = max(neighborhoodCount, 1.0);
+        neighborhoodMean /= neighborhoodCount;
+        vec3 variance = max(neighborhoodSecondMoment / neighborhoodCount -
           neighborhoodMean * neighborhoodMean, vec3(0.0));
         vec3 sigma = sqrt(variance);
         vec3 lower = max(neighborhoodMin, neighborhoodMean - 1.25 * sigma);
@@ -288,6 +301,7 @@ export class DeferredSSGIPass extends Pass {
   private thickness = 0.14;
   private intensity = 0.16;
   private historyWeight = 0.88;
+  private frameIndex = 0;
   private width = 0;
   private height = 0;
   private readonly previousView = new THREE.Matrix4();
@@ -314,6 +328,7 @@ export class DeferredSSGIPass extends Pass {
         uMaxDistance: { value: this.maxDistance },
         uThickness: { value: this.thickness },
         uIntensity: { value: this.intensity },
+        uFrameIndex: { value: this.frameIndex },
         uResolution: { value: new THREE.Vector2(1, 1) },
       },
       vertexShader: compositeVertexShader,
@@ -369,12 +384,26 @@ export class DeferredSSGIPass extends Pass {
   get hasValidHistory(): boolean { return this.historyIsValid; }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
-    this.rays = quality === 'high' ? 8 : quality === 'balanced' ? 4 : 2;
-    this.steps = quality === 'high' ? 16 : quality === 'balanced' ? 8 : 5;
-    this.maxDistance = quality === 'high' ? 5.0 : quality === 'balanced' ? 3.5 : 2.2;
-    this.thickness = quality === 'high' ? 0.1 : quality === 'balanced' ? 0.14 : 0.2;
-    this.intensity = quality === 'high' ? 0.22 : quality === 'balanced' ? 0.16 : 0.1;
-    this.historyWeight = quality === 'high' ? 0.93 : quality === 'balanced' ? 0.88 : 0.76;
+    if (quality !== 'mobile' && quality !== 'balanced' && quality !== 'high') {
+      throw new RangeError('Unknown SSGI quality profile.');
+    }
+    const nextRays = quality === 'high' ? 8 : quality === 'balanced' ? 4 : 2;
+    const nextSteps = quality === 'high' ? 16 : quality === 'balanced' ? 8 : 5;
+    const nextMaxDistance = quality === 'high' ? 5.0 : quality === 'balanced' ? 3.5 : 2.2;
+    const nextThickness = quality === 'high' ? 0.1 : quality === 'balanced' ? 0.14 : 0.2;
+    const nextIntensity = quality === 'high' ? 0.22 : quality === 'balanced' ? 0.16 : 0.1;
+    const nextHistoryWeight = quality === 'high' ? 0.93 : quality === 'balanced' ? 0.88 : 0.76;
+    const settingsChanged =
+      this.rays !== nextRays || this.steps !== nextSteps ||
+      this.maxDistance !== nextMaxDistance || this.thickness !== nextThickness ||
+      this.intensity !== nextIntensity || this.historyWeight !== nextHistoryWeight;
+    this.rays = nextRays;
+    this.steps = nextSteps;
+    this.maxDistance = nextMaxDistance;
+    this.thickness = nextThickness;
+    this.intensity = nextIntensity;
+    this.historyWeight = nextHistoryWeight;
+    if (settingsChanged) this.invalidateHistory();
     this.giMaterial.uniforms.uRayCount.value = this.rays;
     this.giMaterial.uniforms.uStepCount.value = this.steps;
     this.giMaterial.uniforms.uMaxDistance.value = this.maxDistance;
@@ -384,11 +413,15 @@ export class DeferredSSGIPass extends Pass {
   }
 
   setIntensity(intensity: number): void {
-    this.intensity = THREE.MathUtils.clamp(intensity, 0, 0.5);
+    if (!Number.isFinite(intensity)) throw new RangeError('SSGI intensity must be finite.');
+    const nextIntensity = THREE.MathUtils.clamp(intensity, 0, 0.5);
+    if (nextIntensity !== this.intensity) this.invalidateHistory();
+    this.intensity = nextIntensity;
     this.giMaterial.uniforms.uIntensity.value = this.intensity;
   }
 
   setHistoryWeight(weight: number): void {
+    if (!Number.isFinite(weight)) throw new RangeError('SSGI history weight must be finite.');
     this.historyWeight = THREE.MathUtils.clamp(weight, 0, 0.97);
     this.temporalMaterial.uniforms.uHistoryWeight.value = this.historyWeight;
   }
@@ -398,6 +431,9 @@ export class DeferredSSGIPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+      throw new RangeError('SSGI render dimensions must be finite and non-negative.');
+    }
     const nextWidth = Math.max(1, Math.floor(width));
     const nextHeight = Math.max(1, Math.floor(height));
     this.giMaterial.uniforms.uResolution.value.set(nextWidth, nextHeight);
@@ -446,6 +482,7 @@ export class DeferredSSGIPass extends Pass {
       if (translation > 8 || rotation > 0.75 || projectionChanged) this.invalidateHistory();
     }
 
+    this.giMaterial.uniforms.uFrameIndex.value = this.frameIndex++ % 4096;
     this.giMaterial.uniforms.tSceneColor.value = readBuffer.texture;
     this.giMaterial.uniforms.tNormalRoughness.value = textures[1];
     this.giMaterial.uniforms.tAlbedoMetalness.value = textures[2];
