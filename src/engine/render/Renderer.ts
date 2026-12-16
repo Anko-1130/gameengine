@@ -344,7 +344,14 @@ export class EngineRenderer {
       reads: ['scene', 'camera', 'shadow-state', 'reflection-state', 'gbuffer-state'],
       writes: ['backbuffer'],
       after: ['reflection-probes'],
-      execute: () => this.composer.render(),
+      execute: () => {
+        this.motionVectorPass.enabled = this.deferredLightingEnabled &&
+          this.deferredSSGIEnabled && this.deferredGBuffer.supported;
+        this.deferredSSGIPass.setMotionVectorTexture(
+          this.motionVectorPass.enabled ? this.motionVectorPass.texture : null,
+        );
+        this.composer.render();
+      },
     });
     this.resize();
   }
