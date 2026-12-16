@@ -233,7 +233,7 @@ export class WebGPUVegetationRenderPath {
     colorFormat: string,
     depthFormat = 'depth24plus',
   ) {
-    this.capacity = data.instances.length / INSTANCE_FLOATS;
+    this.capacity = Math.max(data.instanceCount, 1);
     if (!Number.isSafeInteger(this.capacity) || this.capacity < data.instanceCount || this.capacity < 1) {
       throw new RangeError('Vegetation GPU instance capacity is invalid.');
     }
@@ -256,8 +256,10 @@ export class WebGPUVegetationRenderPath {
     this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertices', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
     this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation indices', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
 
-    device.queue.writeBuffer(this.boundsBuffer, 0, data.bounds);
-    device.queue.writeBuffer(this.instanceBuffer, 0, data.instances);
+    if (data.instanceCount > 0) {
+      device.queue.writeBuffer(this.boundsBuffer, 0, data.bounds);
+      device.queue.writeBuffer(this.instanceBuffer, 0, data.instances);
+    }
     device.queue.writeBuffer(this.vertexBuffer, 0, data.vertices);
     device.queue.writeBuffer(this.indexBuffer, 0, data.indices);
 
