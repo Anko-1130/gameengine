@@ -14,6 +14,7 @@ uniform int uStepCount;
 uniform float uMaxDistance;
 uniform float uThickness;
 uniform float uIntensity;
+uniform float uFrameIndex;
 uniform vec2 uResolution;
 varying vec2 vUv;
 const float PI = 3.141592653589793;
@@ -49,7 +50,8 @@ void main() {
   vec3 helperAxis = abs(normal.z) < 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
   vec3 tangent = normalize(cross(helperAxis, normal));
   vec3 bitangent = normalize(cross(normal, tangent));
-  float noise = hash12(floor(vUv * uResolution));
+  float noise = fract(hash12(floor(vUv * uResolution)) +
+    uFrameIndex * 0.7548776662466927);
   vec3 accumulatedRadiance = vec3(0.0);
   for (int rayIndex = 0; rayIndex < 8; rayIndex++) {
     if (rayIndex >= uRayCount) break;
@@ -288,6 +290,7 @@ export class DeferredSSGIPass extends Pass {
   private thickness = 0.14;
   private intensity = 0.16;
   private historyWeight = 0.88;
+  private frameIndex = 0;
   private width = 0;
   private height = 0;
   private readonly previousView = new THREE.Matrix4();
@@ -314,6 +317,7 @@ export class DeferredSSGIPass extends Pass {
         uMaxDistance: { value: this.maxDistance },
         uThickness: { value: this.thickness },
         uIntensity: { value: this.intensity },
+        uFrameIndex: { value: this.frameIndex },
         uResolution: { value: new THREE.Vector2(1, 1) },
       },
       vertexShader: compositeVertexShader,
@@ -467,6 +471,7 @@ export class DeferredSSGIPass extends Pass {
       if (translation > 8 || rotation > 0.75 || projectionChanged) this.invalidateHistory();
     }
 
+    this.giMaterial.uniforms.uFrameIndex.value = this.frameIndex++ % 4096;
     this.giMaterial.uniforms.tSceneColor.value = readBuffer.texture;
     this.giMaterial.uniforms.tNormalRoughness.value = textures[1];
     this.giMaterial.uniforms.tAlbedoMetalness.value = textures[2];
