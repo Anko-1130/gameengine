@@ -69,6 +69,24 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('rejects non-finite probe data without marking a probe ready', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4 });
+    const probe = new THREE.LightProbe();
+    probe.sh.coefficients[3].x = Number.NaN;
+    expect(() => volume.setProbe(0, probe)).toThrow(RangeError);
+    expect(volume.readyProbeCount).toBe(0);
+
+    probe.sh.coefficients[3].x = 0;
+    probe.intensity = Number.POSITIVE_INFINITY;
+    expect(() => volume.setProbe(0, probe)).toThrow(RangeError);
+    expect(volume.readyProbeCount).toBe(0);
+
+    probe.intensity = 1;
+    expect(() => volume.setProbe(0, probe, { visibility: 2 })).toThrow(RangeError);
+    expect(volume.readyProbeCount).toBe(0);
+    volume.dispose();
+  });
+
   it('rejects volumes which exceed the explicit allocation budget', () => {
     expect(() => new GIProbeVolume({
       bounds: new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 100, 100)),
