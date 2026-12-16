@@ -325,6 +325,10 @@ export class DeferredSSGIPass extends Pass {
   private previousCameraPosition = new THREE.Vector3();
   private previousCameraQuaternion = new THREE.Quaternion();
   private previousProjection = new THREE.Matrix4();
+  private readonly currentView = new THREE.Matrix4();
+  private readonly currentViewProjection = new THREE.Matrix4();
+  private readonly cameraPosition = new THREE.Vector3();
+  private readonly cameraQuaternion = new THREE.Quaternion();
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
@@ -511,8 +515,8 @@ export class DeferredSSGIPass extends Pass {
     if (textures.length < 3 || !depthTexture) return;
 
     this.camera.updateMatrixWorld(true);
-    const cameraPosition = this.camera.getWorldPosition(new THREE.Vector3());
-    const cameraQuaternion = this.camera.getWorldQuaternion(new THREE.Quaternion());
+    const cameraPosition = this.camera.getWorldPosition(this.cameraPosition);
+    const cameraQuaternion = this.camera.getWorldQuaternion(this.cameraQuaternion);
     if (this.historyIsValid) {
       const translation = cameraPosition.distanceTo(this.previousCameraPosition);
       const rotation = cameraQuaternion.angleTo(this.previousCameraQuaternion);
@@ -537,8 +541,8 @@ export class DeferredSSGIPass extends Pass {
     const writeHistory = this.historyTargets[writeIndex];
     const previousView = this.previousView;
     const previousViewProjection = this.previousViewProjection;
-    const currentView = this.camera.matrixWorld.clone().invert();
-    const currentViewProjection = new THREE.Matrix4().multiplyMatrices(
+    const currentView = this.currentView.copy(this.camera.matrixWorld).invert();
+    const currentViewProjection = this.currentViewProjection.multiplyMatrices(
       this.camera.projectionMatrix,
       currentView,
     );
