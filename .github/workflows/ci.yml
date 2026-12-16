@@ -1,4 +1,5 @@
 name: Engine CI
+# Keep the advanced rendering continuation on the same build-and-test gate as main.
 on:
   push:
     branches: [main, aether-rendering-final]
