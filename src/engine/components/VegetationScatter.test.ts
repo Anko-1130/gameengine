@@ -58,8 +58,8 @@ describe('VegetationScatter foliage shading', () => {
     const material = batch.mesh.material as THREE.Material;
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\\n#include <uv_vertex>\\n#include <begin_vertex>',
-      fragmentShader: '#include <common>\\n#include <lights_fragment_end>',
+      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <begin_vertex>',
+      fragmentShader: '#include <common>\n#include <lights_fragment_end>',
     };
     material.onBeforeCompile(shader as never, {} as never);
     expect(shader.vertexShader).toContain('aetherWindTime');
@@ -71,7 +71,7 @@ describe('VegetationScatter foliage shading', () => {
     expect(shadowMaterial?.side).toBe(THREE.DoubleSide);
     const shadowShader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <begin_vertex>',
       fragmentShader: '',
     };
     shadowMaterial?.onBeforeCompile(shadowShader as never, {} as never);
