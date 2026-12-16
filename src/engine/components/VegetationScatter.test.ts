@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { applyVegetationDensityScale, VegetationScatter } from './VegetationScatter';
+import { applyVegetationDensityScale, VegetationClusterScatter, VegetationScatter } from './VegetationScatter';
 
 describe('VegetationScatter foliage shading', () => {
   it('creates an owned double-sided foliage material without mutating the source material', () => {
@@ -107,6 +107,39 @@ describe('VegetationScatter foliage shading', () => {
     batch.dispose();
     geometry.dispose();
     material.dispose();
+  });
+
+  it('partitions vegetation into bounded high/low detail clusters', () => {
+    const highGeometry = new THREE.ConeGeometry(0.2, 1, 8);
+    const lowGeometry = new THREE.ConeGeometry(0.2, 1, 3);
+    const highMaterial = new THREE.MeshStandardMaterial();
+    const lowMaterial = new THREE.MeshStandardMaterial();
+    const clusters = VegetationClusterScatter.create(highGeometry, highMaterial, {
+      count: 20,
+      areaX: 64,
+      areaZ: 64,
+      clusterSize: 32,
+      lodDistance: 80,
+      lowDetailGeometry: lowGeometry,
+      lowDetailMaterial: lowMaterial,
+      lowDetailDensity: 0.4,
+      heightAt: () => 0,
+    });
+    expect(clusters.lod.children).toHaveLength(4);
+    const totalHigh = clusters.lod.children.reduce((sum, cluster) => {
+      const lod = cluster.children[0] as THREE.LOD;
+      expect(lod.levels).toHaveLength(2);
+      expect(lod.levels[0].distance).toBe(0);
+      expect(lod.levels[1].distance).toBe(80);
+      return sum + (lod.levels[0].object as THREE.InstancedMesh).count;
+    }, 0);
+    expect(totalHigh).toBe(20);
+    expect(() => clusters.dispose()).not.toThrow();
+    clusters.dispose();
+    highGeometry.dispose();
+    lowGeometry.dispose();
+    highMaterial.dispose();
+    lowMaterial.dispose();
   });
 
   it('rejects invalid foliage transmission settings', () => {
