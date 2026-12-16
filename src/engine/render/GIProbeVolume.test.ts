@@ -87,6 +87,24 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('detects back-face wall occlusion and restores material sidedness', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3, occlusionSamples: 64 });
+    const wallMaterial = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
+    const wall = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), wallMaterial);
+    wall.rotation.y = Math.PI / 2;
+    wall.position.x = 0.5;
+    wall.updateMatrixWorld(true);
+
+    const occlusion = volume.estimateOcclusion(new THREE.Vector3(), [wall], 3);
+    expect(occlusion.visibility).toBeLessThan(0.7);
+    expect(occlusion.bentNormal?.x).toBeLessThan(-0.6);
+    expect(wallMaterial.side).toBe(THREE.FrontSide);
+
+    wall.geometry.dispose();
+    wallMaterial.dispose();
+    volume.dispose();
+  });
+
   it('rejects non-finite probe data without marking a probe ready', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4 });
     const probe = new THREE.LightProbe();
