@@ -63,6 +63,8 @@ describe('VegetationScatter foliage shading', () => {
     };
     material.onBeforeCompile(shader as never, {} as never);
     expect(shader.vertexShader).toContain('aetherWindTime');
+    expect(shader.vertexShader).toContain('aetherWindNormalSlopeX');
+    expect(shader.vertexShader).toContain('objectNormal.x -= aetherWindNormalSlopeX');
     expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
     expect(shader.fragmentShader).toContain('aetherFoliageBackLighting');
 
