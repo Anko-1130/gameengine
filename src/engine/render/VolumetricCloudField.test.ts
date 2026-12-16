@@ -24,7 +24,11 @@ describe('VolumetricCloudField', () => {
     const field = new VolumetricCloudField({
       width: 16, height: 8, depth: 16, atlasColumns: 4, shadowResolution: 32,
     });
-    expect(() => field.updateSunDirection(new THREE.Vector3(-0.7, 0.6, 0.2))).not.toThrow();
+    const sun = new THREE.Vector3(-0.7, 0.6, 0.2);
+    expect(() => field.updateSunDirection(sun, 0.1)).not.toThrow();
+    const version = field.shadowTexture.version;
+    field.updateSunDirection(sun, 0.8);
+    expect(field.shadowTexture.version).toBeGreaterThan(version);
     expect(() => { field.dispose(); field.dispose(); }).not.toThrow();
   });
 
