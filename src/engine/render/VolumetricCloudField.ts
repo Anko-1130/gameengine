@@ -46,6 +46,7 @@ export class VolumetricCloudField {
   private readonly shadowResolution: number;
   private readonly shadowData: Uint8Array;
   private readonly lastSunDirection = new THREE.Vector3(0, -1, 0);
+  private lastShadowTime = Number.NEGATIVE_INFINITY;
   private disposed = false;
 
   constructor(options: VolumetricCloudFieldOptions = {}) {
@@ -131,14 +132,16 @@ export class VolumetricCloudField {
     return this.density[(iz * this.height + iy) * this.width + ix] / 255;
   }
 
-  updateSunDirection(direction: THREE.Vector3): void {
+  updateSunDirection(direction: THREE.Vector3, timeSeconds = 0): void {
     if (this.disposed) return;
     if (![direction.x, direction.y, direction.z].every(Number.isFinite) || direction.lengthSq() < 1e-8) {
       throw new RangeError('Cloud shadow sun direction must be finite and non-zero.');
     }
+    if (!Number.isFinite(timeSeconds)) throw new RangeError('Cloud shadow time must be finite.');
     const sun = direction.clone().normalize();
-    if (sun.dot(this.lastSunDirection) > 0.99995) return;
+    if (sun.dot(this.lastSunDirection) > 0.99995 && Math.abs(timeSeconds - this.lastShadowTime) < 0.5) return;
     this.lastSunDirection.copy(sun);
+    this.lastShadowTime = timeSeconds;
     for (let y = 0; y < this.shadowResolution; y++) {
       for (let x = 0; x < this.shadowResolution; x++) {
         let opticalDepth = 0;
@@ -148,8 +151,10 @@ export class VolumetricCloudField {
           for (let step = 0; step < 20; step++) {
             const height = 0.18 + (step + 0.5) / 20 * 0.68;
             const travel = (height - 0.05) / Math.max(sun.y, 0.015);
-            const sampleX = groundX + sun.x * travel * 0.18;
-            const sampleZ = groundZ + sun.z * travel * 0.18;
+            // Advect the projected optical depth with the same slow cloud drift
+            // used by the sky volume, preventing stationary ground shadows.
+            const sampleX = groundX + timeSeconds * 0.00068 + sun.x * travel * 0.18;
+            const sampleZ = groundZ + timeSeconds * 0.00044 + sun.z * travel * 0.18;
             opticalDepth += this.sampleDensity(sampleX, height, sampleZ) * 0.052;
           }
         }
