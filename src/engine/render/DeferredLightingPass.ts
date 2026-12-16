@@ -3,6 +3,33 @@ import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { DeferredGBuffer } from './DeferredGBuffer';
 
 export const MAX_DEFERRED_LIGHTS = 8;
+export function reflectionProbeInfluenceAtPosition(
+  worldPosition: THREE.Vector3,
+  center: THREE.Vector3,
+  radius: number,
+  boxHalfExtents: THREE.Vector3 | null = null,
+): number {
+  if (![worldPosition.x, worldPosition.y, worldPosition.z,
+    center.x, center.y, center.z, radius].every(Number.isFinite) || radius <= 0) {
+    throw new RangeError('Reflection probe influence inputs must be finite and radius must be positive.');
+  }
+  if (boxHalfExtents) {
+    if (![boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z]
+      .every(value => Number.isFinite(value) && value > 0)) {
+      throw new RangeError('Reflection probe box extents must be finite and positive.');
+    }
+    const ratio = Math.max(
+      Math.abs(worldPosition.x - center.x) / boxHalfExtents.x,
+      Math.abs(worldPosition.y - center.y) / boxHalfExtents.y,
+      Math.abs(worldPosition.z - center.z) / boxHalfExtents.z,
+    );
+    return 1 - THREE.MathUtils.smoothstep(ratio, 0.82, 1);
+  }
+  const distanceRatio = worldPosition.distanceTo(center) / radius;
+  const weight = 1 - THREE.MathUtils.smoothstep(distanceRatio, 0.55, 1);
+  return weight * weight;
+}
+
 
 export const DEFERRED_LIGHTING_FRAGMENT_SHADER = `
 uniform sampler2D tForwardColor;
@@ -790,7 +817,15 @@ export class DeferredLightingPass extends Pass {
     }
     this.material.uniforms.uLocalIrradianceProbeCount.value = localProbeCount;
 
-    reflectionProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    reflectionProbes.sort((a, b) => {
+      const influenceA = reflectionProbeInfluenceAtPosition(
+        cameraWorldPosition, a.position, a.radius, a.boxHalfExtents,
+      );
+      const influenceB = reflectionProbeInfluenceAtPosition(
+        cameraWorldPosition, b.position, b.radius, b.boxHalfExtents,
+      );
+      return influenceB - influenceA || a.distanceSquared - b.distanceSquared;
+    });
     const reflectionCount = Math.min(2, reflectionProbes.length);
     const reflectionPositions = this.material.uniforms.uReflectionProbePositionRadius.value as THREE.Vector4[];
     const reflectionBoxHalfExtents = this.material.uniforms.uReflectionProbeBoxHalfExtents.value as THREE.Vector3[];
