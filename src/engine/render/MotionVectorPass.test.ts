@@ -11,7 +11,7 @@ describe('motion vector shader injection', () => {
     injectMotionVectorShader(shader);
     expect(shader.vertexShader).toContain('uAetherPreviousModelMatrix');
     expect(shader.vertexShader).toContain('vAetherPreviousLinearDepth');
-    expect(shader.vertexShader).toContain('vAetherCurrentClip = gl_Position');
+    expect(shader.fragmentShader).toContain('gl_FragCoord.xy / max(uAetherResolution');
     expect(shader.fragmentShader).toContain('aetherCurrentUv - aetherPreviousUv');
     expect(shader.fragmentShader).toContain('vAetherPreviousLinearDepth');
   });
