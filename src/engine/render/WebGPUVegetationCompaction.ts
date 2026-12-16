@@ -80,9 +80,20 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
     }
   }
   if (visible) {
-    let compactedIndex = atomicAdd(&drawArgs.instanceCount, 1u);
-    if (compactedIndex < parameters.y) {
-      visibleIndices[compactedIndex] = instanceIndex;
+    // Reserve a slot only while capacity remains. atomicAdd() followed by a
+    // bounds check is unsafe: the indirect instanceCount can exceed the
+    // visible-index buffer and make the vertex shader read out of bounds.
+    var compactedIndex = atomicLoad(&drawArgs.instanceCount);
+    loop {
+      if (compactedIndex >= parameters.y) { break; }
+      let reservation = atomicCompareExchangeWeak(
+        &drawArgs.instanceCount, compactedIndex, compactedIndex + 1u
+      );
+      if (reservation.exchanged) {
+        visibleIndices[compactedIndex] = instanceIndex;
+        break;
+      }
+      compactedIndex = reservation.old_value;
     }
   }
 }
@@ -169,6 +180,12 @@ export class WebGPUVegetationCompaction {
     if (instanceCount > this.capacity) {
       throw new RangeError('Instance sphere data exceeds the allocated GPU capacity.');
     }
+    for (let valueIndex = 0; valueIndex < instanceSpheres.length; valueIndex++) {
+      const value = instanceSpheres[valueIndex];
+      if (!Number.isFinite(value) || (valueIndex % 4 === 3 && value < 0)) {
+        throw new RangeError('Instance bounds must be finite and sphere radii non-negative.');
+      }
+    }
     if (frustumPlanes.length !== 24) {
       throw new RangeError('Six finite frustum planes are required.');
     }
@@ -177,8 +194,8 @@ export class WebGPUVegetationCompaction {
         throw new RangeError('Six finite frustum planes are required.');
       }
     }
-    if (!Number.isSafeInteger(indexCount) || indexCount < 0) {
-      throw new RangeError('Indirect index count must be a non-negative integer.');
+    if (!Number.isSafeInteger(indexCount) || indexCount < 0 || indexCount > 0xffffffff) {
+      throw new RangeError('Indirect index count must fit the unsigned 32-bit indirect-draw field.');
     }
     if (instanceCount === 0) {
       this.device.queue.writeBuffer(this.indirectArguments, 0,
