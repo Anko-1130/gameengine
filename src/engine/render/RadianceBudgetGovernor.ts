@@ -127,7 +127,7 @@ export class RadianceBudgetGovernor {
     // noticed promptly, while sustained pressure remains visible after it.
     const predictedFrameMs = Math.max(this.fastFrameMs, this.slowFrameMs);
     const ratio = predictedFrameMs / this.targetFrameMs;
-    const targetPressure = clamp((ratio - 0.94) / 0.48, 0, 1);
+    const targetPressure = clamp((ratio - 1.03) / 0.45, 0, 1);
     const response = targetPressure > this.pressure
       ? 1 - Math.exp(-dt / this.attackSeconds)
       : 1 - Math.exp(-dt / this.releaseSeconds);
