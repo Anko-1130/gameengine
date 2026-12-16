@@ -19,6 +19,16 @@ export interface GIProbeInterpolationWeight {
   weight: number;
 }
 
+const OCCLUSION_SAMPLE_DIRECTIONS: readonly THREE.Vector3[] = [
+  new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
+  new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0),
+  new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
+  new THREE.Vector3(1, 1, 1).normalize(), new THREE.Vector3(1, 1, -1).normalize(),
+  new THREE.Vector3(1, -1, 1).normalize(), new THREE.Vector3(1, -1, -1).normalize(),
+  new THREE.Vector3(-1, 1, 1).normalize(), new THREE.Vector3(-1, 1, -1).normalize(),
+  new THREE.Vector3(-1, -1, 1).normalize(), new THREE.Vector3(-1, -1, -1).normalize(),
+];
+
 /**
  * Regular, automatically placed irradiance-probe volume.
  *
@@ -204,6 +214,42 @@ export class GIProbeVolume {
     this.visibility[index] = visibility;
     this.bentNormals[index] = normal.normalize();
     this.updateOcclusionTexture();
+  }
+
+  /**
+   * Estimates probe visibility and a bent normal from scene geometry.
+   * The 14 fixed directions keep the result deterministic across captures.
+   */
+  estimateOcclusion(
+    position: THREE.Vector3,
+    occluders: THREE.Object3D[],
+    maxDistance = this.captureRadius,
+  ): GIProbeOcclusion {
+    this.assertActive();
+    if (![position.x, position.y, position.z, maxDistance].every(Number.isFinite) || maxDistance <= 0) {
+      throw new RangeError('Occlusion estimation position and range must be finite and positive.');
+    }
+    if (occluders.length === 0) {
+      return { visibility: 1, bentNormal: new THREE.Vector3(0, 1, 0) };
+    }
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.near = 0.01;
+    raycaster.far = maxDistance;
+    let visibleCount = 0;
+    const bentNormal = new THREE.Vector3();
+    for (const direction of OCCLUSION_SAMPLE_DIRECTIONS) {
+      raycaster.set(position, direction);
+      if (raycaster.intersectObjects(occluders, true).length > 0) continue;
+      visibleCount++;
+      bentNormal.add(direction);
+    }
+    if (bentNormal.lengthSq() < 1e-8) bentNormal.set(0, 1, 0);
+    else bentNormal.normalize();
+    return {
+      visibility: visibleCount / OCCLUSION_SAMPLE_DIRECTIONS.length,
+      bentNormal,
+    };
   }
 
   getInterpolationWeights(position: THREE.Vector3): GIProbeInterpolationWeight[] {

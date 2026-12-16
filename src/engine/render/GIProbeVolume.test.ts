@@ -41,6 +41,32 @@ describe('GIProbeVolume', () => {
     expect(() => volume.getInterpolationWeights(new THREE.Vector3(1, 1, 1))).toThrow();
   });
 
+  it('estimates visibility and bent normals from surrounding geometry', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3 });
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 6, 6),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    );
+    wall.position.set(0.6, 1, 0);
+    wall.updateMatrixWorld(true);
+
+    const occlusion = volume.estimateOcclusion(
+      new THREE.Vector3(0, 1, 0),
+      [wall],
+    );
+    expect(occlusion.visibility).toBeLessThan(1);
+    expect(occlusion.visibility).toBeGreaterThan(0);
+    expect(occlusion.bentNormal?.x).toBeLessThan(0);
+
+    const open = volume.estimateOcclusion(new THREE.Vector3(0, 1, 0), []);
+    expect(open.visibility).toBe(1);
+    expect(open.bentNormal?.toArray()).toEqual([0, 1, 0]);
+    expect(() => volume.estimateOcclusion(new THREE.Vector3(), [wall], 0)).toThrow(RangeError);
+    wall.geometry.dispose();
+    (wall.material as THREE.Material).dispose();
+    volume.dispose();
+  });
+
   it('rejects volumes which exceed the explicit allocation budget', () => {
     expect(() => new GIProbeVolume({
       bounds: new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 100, 100)),
