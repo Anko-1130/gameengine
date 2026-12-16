@@ -96,3 +96,23 @@ describe('DeferredLightingPass', () => {
     pass.dispose();
   });
 });
+
+
+describe('DeferredLightingPass GI volume support', () => {
+  it('binds a spatial probe volume and releases the binding when cleared', async () => {
+    const { GIProbeVolume } = await import('./GIProbeVolume');
+    const volume = new GIProbeVolume({
+      bounds: new THREE.Box3(new THREE.Vector3(-2, -1, -2), new THREE.Vector3(2, 2, 2)),
+      spacing: 2,
+    });
+    const pass = new DeferredLightingPass(
+      new DeferredGBuffer({ supportsDeferredGBuffer: false }),
+      new THREE.Scene(),
+      new THREE.PerspectiveCamera(),
+    );
+    pass.setGIProbeVolume(volume);
+    pass.setGIProbeVolume(null);
+    pass.dispose();
+    volume.dispose();
+  });
+});
