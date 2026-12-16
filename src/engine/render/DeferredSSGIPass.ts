@@ -138,6 +138,11 @@ vec3 reconstructViewPosition(vec2 uv, float depth) {
   vec4 viewPosition = uInverseProjection * clipPosition;
   return viewPosition.xyz / max(abs(viewPosition.w), 0.000001);
 }
+vec3 rgbToYCoCg(vec3 c) {
+  return vec3(c.r * 0.25 + c.g * 0.5 + c.b * 0.25,
+              c.r * 0.5 - c.b * 0.5,
+             -c.r * 0.25 + c.g * 0.5 - c.b * 0.25);
+}
 vec3 yCoCgToRgb(vec3 c) {
   return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
