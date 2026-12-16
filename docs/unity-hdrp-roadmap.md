@@ -31,7 +31,7 @@ The initial Unity slice provides:
 2. A project validator for active HDRP, Linear color space, compute shaders, GPU instancing, graphics APIs, and hardware ray-tracing availability.
 3. An explicit Windows high-end defaults action. It does not overwrite an HDRP Pipeline Asset, Global Settings, Volume Profile, or user quality profile.
 4. Deterministic, seeded GPU-instanced foliage placement using Unity's \`Graphics.RenderMeshInstanced\`.
-5. A scene builder that recreates the core Aether comparison scene: diffuse color-bleed panels, a metallic/roughness sphere row, reflective corridor, emissive strip, point/spot/directional lights, a box-projected reflection probe, and instanced foliage.
+5. A scene builder that recreates the core Aether comparison scene: diffuse color-bleed panels, a metallic/roughness sphere row, reflective corridor, emissive strip, point/spot/directional lights, an HDRP realtime box reflection probe with blending, a physically based sky, an SSGI Volume override, Contact Shadows Volume override, and instanced foliage.
 6. A FrameTimingManager benchmark exporter that shares the Aether CSV column names for CPU/GPU frame-time statistics. It leaves GPU or renderer counters blank when they were not measured.
 
 The scene builder creates assets with unique paths. Running it again does not silently replace previously generated materials, meshes, or scenes.
@@ -44,11 +44,12 @@ The scene builder creates assets with unique paths. Running it again does not si
 4. Open **Window > Rendering > HDRP Wizard**. Create and assign the HDRP Pipeline Asset and Global Settings, then run the wizard's fix/validation actions.
 5. Run **AETHER > Graphics > Apply High-End Windows Defaults**.
 6. Run **AETHER > Graphics > Validate HDRP Project**. Resolve blocking errors before creating the benchmark scene.
+7. In the active HDRP Pipeline Asset, enable **Lighting > Screen Space Global Illumination** and **Shadows > Contact Shadows**. In the Default Frame Settings (and any Camera Frame Settings override), enable the matching SSGI and Contact Shadows features. For the scene's directional/point/spot lights, confirm their HDRP Additional Light Data uses Contact Shadows where supported. The Volume Profile created by the scene tool enables the effect locally, but it cannot override asset-level or frame-level feature gates.
 7. Run **AETHER > Graphics > Create HDRP Benchmark Scene**.
 8. Enable **Player Settings > Frame Timing Stats** for non-development player builds. FrameTimingManager is always active in Development Player builds; it also depends on platform Dynamic Resolution support.
 9. For an uncapped throughput run, disable VSync and record the exact resolution, build type, quality settings, GPU, driver, and graphics API. Do not compare results captured with different settings.
 
-The automation environment used to prepare this project did not contain Unity Editor. Project import, HDRP Wizard completion, C# compilation, scene rendering, and GPU timing must therefore be verified in the Unity Editor on the target PC before this slice is considered validated.
+The automation environment used to prepare this project did not contain Unity Editor. Project import, HDRP Wizard completion, C# compilation, scene rendering, and GPU timing must therefore be verified in the Unity Editor on the target PC before this slice is considered validated. The generated Volume overrides alone do not switch on HDRP Asset and Frame Settings feature gates.
 
 ## Graphics strategy
 
@@ -68,7 +69,7 @@ Do not layer a second full renderer or duplicate features that HDRP already prov
 ### Custom AETHER work, in dependency order
 
 1. **Validation and measurement:** lock the benchmark scene, capture CPU/GPU frame-time distributions, and record the exact render configuration.
-2. **Indirect lighting:** compare APV/baked lighting, HDRP screen-space GI and hardware RTGI on the same scene. Only then add targeted improvements such as probe placement/streaming policy, temporal stability, or denoising extensions.
+2. **Indirect lighting:** compare APV/baked lighting and HDRP screen-space GI / hardware RTGI in separate controlled modes. HDRP's SSGI/RTGI replaces lightmap and legacy Light Probe contribution for that lighting path; do not assume they simply stack. Only then add targeted improvements such as probe placement/streaming policy, temporal stability, or denoising extensions.
 3. **Reflections:** test HDRP screen-space and ray-traced reflections against local probes; improve probe volumes/blending only where scenes show a repeatable gap.
 4. **Lighting and shadows:** assess contact detail, shadow stability, bias, filtering, and ray-traced shadow cost before authoring custom passes.
 5. **Vegetation:** extend the deterministic GPU-instanced placement into distance LOD, density/culling, wind deformation, foliage transmission, and shadow consistency. Keep foliage material authoring compatible with HDRP Lit/Shader Graph.
