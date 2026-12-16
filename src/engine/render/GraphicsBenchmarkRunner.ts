@@ -32,7 +32,7 @@ export class GraphicsBenchmarkRunner {
   readonly sampleFrames: number;
   readonly engineLabel: string;
   readonly qualityProfile: string;
-  readonly resolutionLabel;
+  readonly resolutionLabel: string;
 
   private readonly profiler: FrameProfiler;
   private readonly gl: WebGL2RenderingContext;
