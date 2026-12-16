@@ -141,8 +141,11 @@ export class WebGPUComputeBackend {
   createIndirectDrawBuffer(kind: IndirectDrawKind, argumentsData: readonly number[]): AetherGPUBuffer {
     this.assertReady();
     const expected = kind === 'draw' ? 4 : kind === 'drawIndexed' ? 5 : 0;
-    if (!expected || argumentsData.length !== expected ||
-        argumentsData.some(value => !Number.isSafeInteger(value) || value < 0 || value > 0xffffffff)) {
+    const validArguments = kind === 'drawIndexed'
+      ? argumentsData.every((value, index) => Number.isSafeInteger(value) &&
+          (index === 3 ? value >= -0x80000000 && value <= 0x7fffffff : value >= 0 && value <= 0xffffffff))
+      : argumentsData.every(value => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff);
+    if (!expected || argumentsData.length !== expected || !validArguments) {
       throw new RangeError(`Indirect ${kind} arguments must contain ${expected || 'valid'} unsigned 32-bit integers.`);
     }
     const data = new Uint32Array(argumentsData);
