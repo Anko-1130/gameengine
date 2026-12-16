@@ -54,6 +54,7 @@ export interface WebGPUVegetationBatchData {
  * the original transform/color records.
  */
 export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVegetationBatchData {
+  mesh.updateWorldMatrix(true, false);
   const position = mesh.geometry.getAttribute('position');
   if (!position || position.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 position attribute.');
   if (!mesh.geometry.getAttribute('normal')) mesh.geometry.computeVertexNormals();
@@ -329,7 +330,6 @@ export class WebGPUVegetationRenderPath {
     colorView: unknown,
     depthView: unknown,
     viewProjection: Float32Array,
-  ) {
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
