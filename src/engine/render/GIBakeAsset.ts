@@ -59,6 +59,9 @@ export function applyGIBakeAsset(volume: GIProbeVolume, asset: GIBakeAsset): voi
   if (!asset || asset.format !== 'aether-gi-bake' || asset.version !== 1) {
     throw new TypeError('Unsupported GI bake format or version.');
   }
+  finiteArray(asset.bounds, 6, 'bounds');
+  finiteArray(asset.resolution, 3, 'resolution');
+  finiteArray(asset.spacing, 3, 'spacing');
   const bounds = [
     volume.bounds.min.x, volume.bounds.min.y, volume.bounds.min.z,
     volume.bounds.max.x, volume.bounds.max.y, volume.bounds.max.z,
@@ -74,9 +77,14 @@ export function applyGIBakeAsset(volume: GIProbeVolume, asset: GIBakeAsset): voi
   const count = volume.probeCount;
   finiteArray(asset.sh, count * 36, 'SH data');
   finiteArray(asset.occlusion, count * 8, 'occlusion data');
-  if (asset.occlusion.some((value, index) => index % 8 === 3 && (value < 0 || value > 1)) ||
+  if (asset.resolution.some(value => !Number.isInteger(value) || value < 2) ||
+      asset.spacing.some(value => value <= 0) ||
+      asset.occlusion.some((value, index) => index % 8 === 3 && (value < 0 || value > 1)) ||
       asset.occlusion.some((value, index) => index % 8 === 4 && (value < 0 || value > 1)) ||
-      asset.occlusion.some((value, index) => index % 8 === 7 && value !== 1)) {
+      asset.occlusion.some((value, index) => index % 8 === 7 && value !== 1) ||
+      asset.occlusion.some((value, index) => index % 8 === 0 &&
+        Math.hypot(value * 2 - 1, asset.occlusion[index + 1] * 2 - 1,
+          asset.occlusion[index + 2] * 2 - 1) < 1e-4)) {
     throw new RangeError('GI bake contains invalid visibility, bent-normal strength, or missing probes.');
   }
   if (checksum([...asset.sh, ...asset.occlusion]) !== asset.checksum) {
