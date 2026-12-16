@@ -54,16 +54,18 @@ export class GraphicsBenchmarkRunner {
     }
     this.engineLabel = options.engineLabel ?? 'Aether';
     this.qualityProfile = options.qualityProfile ?? 'high';
-    this.resolutionLabel = options.resolutionLabel ?? '1920x1080';
-    this.profiler = new FrameProfiler(this.sampleFrames);
-    this.previousInfoAutoReset = renderer.info.autoReset;
-    renderer.info.autoReset = false;
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     if (typeof this.gl.beginQuery !== 'function') {
       throw new Error('GraphicsBenchmarkRunner requires a WebGL2 renderer.');
     }
     this.timerExtension = this.gl.getExtension('EXT_disjoint_timer_query_webgl2') as
       unknown as DisjointTimerQueryWebGL2 | null;
+    this.previousInfoAutoReset = renderer.info.autoReset;
+    renderer.info.autoReset = false;
+    const drawingBufferSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.resolutionLabel = options.resolutionLabel ??
+      `${Math.round(drawingBufferSize.x)}x${Math.round(drawingBufferSize.y)}`;
+    this.profiler = new FrameProfiler(this.sampleFrames);
   }
 
   get gpuTimerAvailable(): boolean { return this.timerExtension !== null; }
