@@ -138,22 +138,57 @@ uniform float aetherWindTopY;`;
           shader.uniforms.aetherWindTopY = { value: topY };
           assignTime(timeUniform);
           shader.vertexShader = shader.vertexShader.replace('#include <common>', commonWindCode);
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-float aetherWindHeight = smoothstep(aetherWindBaseY, aetherWindTopY, position.y);
+          const windEvaluation = `float aetherWindHeightT = clamp(
+  (position.y - aetherWindBaseY) / max(aetherWindTopY - aetherWindBaseY, 0.001), 0.0, 1.0
+);
+float aetherWindHeight = aetherWindHeightT * aetherWindHeightT *
+  (3.0 - 2.0 * aetherWindHeightT);
+float aetherWindHeightDerivative = 6.0 * aetherWindHeightT *
+  (1.0 - aetherWindHeightT) / max(aetherWindTopY - aetherWindBaseY, 0.001);
 vec3 aetherWindOrigin = modelMatrix[3].xyz;
 #ifdef USE_INSTANCING
   aetherWindOrigin = instanceMatrix[3].xyz;
 #endif
 float aetherWindPhase = aetherWindTime * aetherWindSpeed +
   dot(aetherWindOrigin.xz, vec2(aetherWindFrequency, aetherWindFrequency * 0.73));
-float aetherWindWave = sin(aetherWindPhase + position.y * 0.45) * aetherWindAmplitude;
+float aetherWindWavePhase = aetherWindPhase + position.y * 0.45;
+float aetherWindWave = sin(aetherWindWavePhase) * aetherWindAmplitude;
+float aetherWindWaveDerivative = cos(aetherWindWavePhase) *
+  0.45 * aetherWindAmplitude;
 float aetherWindGustWave = sin(aetherWindTime * aetherWindSpeed * 0.31 +
-  dot(aetherWindOrigin.xz, vec2(0.031, -0.047))) * aetherWindAmplitude * aetherWindGust;
-transformed.x += (aetherWindWave + aetherWindGustWave) * aetherWindHeight;
-transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeight;`,
-          );
+  dot(aetherWindOrigin.xz, vec2(0.031, -0.047))) *
+  aetherWindAmplitude * aetherWindGust;
+float aetherWindNormalSlopeX = aetherWindWaveDerivative * aetherWindHeight +
+  (aetherWindWave + aetherWindGustWave) * aetherWindHeightDerivative;
+float aetherWindNormalSlopeZ = aetherWindWaveDerivative * 0.38 * aetherWindHeight +
+  (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeightDerivative;`;
+          const windDisplacement = `transformed.x += (aetherWindWave + aetherWindGustWave) * aetherWindHeight;
+transformed.z += (aetherWindWave * 0.38 + aetherWindGustWave * 0.25) * aetherWindHeight;`;
+          if (shader.vertexShader.includes('#include <defaultnormal_vertex>')) {
+            // Apply the inverse-transpose approximation of the bend Jacobian
+            // after morph/skin normal transforms but before view-space conversion.
+            shader.vertexShader = shader.vertexShader.replace(
+              '#include <defaultnormal_vertex>',
+              `${windEvaluation}
+objectNormal.x -= aetherWindNormalSlopeX * objectNormal.y;
+objectNormal.z -= aetherWindNormalSlopeZ * objectNormal.y;
+#include <defaultnormal_vertex>`,
+            );
+            shader.vertexShader = shader.vertexShader.replace(
+              '#include <begin_vertex>',
+              `#include <begin_vertex>
+${windDisplacement}`,
+            );
+          } else {
+            // Depth materials do not carry normals, but must use the exact same
+            // evaluated displacement as the visible foliage to keep shadows aligned.
+            shader.vertexShader = shader.vertexShader.replace(
+              '#include <begin_vertex>',
+              `${windEvaluation}
+#include <begin_vertex>
+${windDisplacement}`,
+            );
+          }
         };
         targetMaterial.customProgramCacheKey = () => originalCacheKey.call(targetMaterial) + suffix;
       };
