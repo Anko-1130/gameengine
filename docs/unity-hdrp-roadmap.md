@@ -84,10 +84,10 @@ The Unity runner uses \`FrameTimingManager\`. It:
 - discards the configured warmup frames (default 120);
 - records the configured number of CPU frame-time samples (default 600);
 - computes average, p50, p95, p99, and CPU-derived average FPS;
-- records GPU timing only when Unity reports a positive finite GPU frame-time sample;
+- records GPU timing only when Unity reports a positive finite GPU frame-time sample; `gpuTimerAvailable` is true only when at least one such sample was collected;
 - leaves GPU and draw/triangle/geometry/texture counters empty when unavailable.
 
-Frame Timing Stats must be enabled for non-development builds, and FrameTimingManager is only supported on platforms that support Dynamic Resolution. Its data is delayed; do not interpret missing samples as zero-cost rendering. This first runner is not a replacement for the Unity Profiler or GPU Profiler, and it does not yet export draw calls, triangle counts, memory, or image-quality metrics.
+Frame Timing Stats must be enabled for non-development builds, and FrameTimingManager is only supported on platforms that support Dynamic Resolution. It returns data with a fixed four-frame delay and its collection introduces performance overhead; do not interpret missing samples as zero-cost rendering. Its `cpuFrameTime` is the total interval between frames and includes waiting, while the current Three.js runner measures only the render callback's wall time. Therefore the shared CSV column names are a transport contract, not proof that the CPU values or CPU-derived FPS are directly comparable. The two GPU timers also use different APIs and should be cross-checked with profiler captures. This first runner is not a replacement for the Unity Profiler or GPU Profiler, and it does not yet export draw calls, triangle counts, memory, or image-quality metrics.
 
 A fair Aether-versus-Unity comparison requires the same physical machine, GPU/driver, resolution, camera path, scene content, anti-aliasing/upscaling, shadow/lighting settings, warmup, and sample procedure. Keep at least three runs per configuration and compare distributions, not a single FPS value.
 
