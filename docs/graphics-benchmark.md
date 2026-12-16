@@ -15,7 +15,7 @@ The scene builder fixes geometry, placements, material constants, and the random
 5. Compare CPU frame time and p50/p95/p99, GPU frame time and p50/p95/p99, average FPS, draw calls, triangles, geometries, and textures.
 6. Capture identical camera transforms and scene states. Compare linear/HDR captures before tone mapping where possible, then final display-referred images with matched exposure and output transforms.
 
-GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT_disjoint_timer_query_webgl2 results asynchronously. If GPU timer queries are unavailable or disjoint, GPU fields remain empty rather than being inferred from CPU time. graphicsBenchmarkReportsToCSV exports a common CSV format.
+GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT_disjoint_timer_query_webgl2 results asynchronously. Only completed, valid queries contribute to GPU statistics; `gpuSampleCount` reports how many samples were actually collected. If GPU timer queries are unavailable or disjoint, GPU fields remain empty rather than being inferred from CPU time. graphicsBenchmarkReportsToCSV exports a common CSV format.
 
 ## Interpretation limits
 
