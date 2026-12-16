@@ -246,7 +246,10 @@ vec3 boxProjectReflectionDirection(int probeIndex, vec3 worldPosition, vec3 refl
     return normalize(reflectionDirection);
   }
   vec3 center = uReflectionProbePositionRadius[probeIndex].xyz;
-  vec3 safeDirection = sign(reflectionDirection) * max(abs(reflectionDirection), vec3(0.00001));
+  vec3 directionSign = vec3(reflectionDirection.x >= 0.0 ? 1.0 : -1.0,
+    reflectionDirection.y >= 0.0 ? 1.0 : -1.0,
+    reflectionDirection.z >= 0.0 ? 1.0 : -1.0);
+  vec3 safeDirection = directionSign * max(abs(reflectionDirection), vec3(0.00001));
   vec3 t0 = (center - halfExtents - worldPosition) / safeDirection;
   vec3 t1 = (center + halfExtents - worldPosition) / safeDirection;
   vec3 tFar = max(t0, t1);
@@ -435,7 +438,6 @@ export class DeferredLightingPass extends Pass {
   private currentLocalProbeCount = 0;
   private currentShadowCascadeCount = 0;
   private currentReflectionProbeCount = 0;
-  private giProbeVolume: import('./GIProbeVolume').GIProbeVolume | null = null;
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
