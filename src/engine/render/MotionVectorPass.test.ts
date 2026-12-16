@@ -25,5 +25,9 @@ describe('motion vector shader injection', () => {
     injectMotionVectorShader(shader);
     expect(shader.vertexShader).toContain('#ifdef USE_INSTANCING');
     expect(shader.vertexShader).toContain('instanceMatrix * aetherPreviousLocalPosition');
+    expect(shader.vertexShader).toContain('aetherGetPreviousBoneMatrix');
+    expect(shader.vertexShader).toContain('skinWeight');
+    expect(shader.vertexShader).toContain('uAetherPreviousWindTime');
+    expect(shader.vertexShader).toContain('aetherPreviousWindEnabled');
   });
 });
