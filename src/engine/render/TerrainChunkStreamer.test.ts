@@ -51,9 +51,9 @@ describe('TerrainChunkStreamer', () => {
   it('releases chunks outside the streaming radius and rejects invalid height data', () => {
     const streamer = new TerrainChunkStreamer({ ...baseOptions, maxChunks: 16 });
     streamer.update(new THREE.Vector3(0, 0, 0));
-    const before = streamer.stats.activeChunks;
+    const previousChunkNames = streamer.root.children.map(child => child.name);
     streamer.update(new THREE.Vector3(1000, 0, 1000));
-    expect(streamer.stats.activeChunks).toBeLessThan(before);
+    expect(streamer.root.children.some(child => previousChunkNames.includes(child.name))).toBe(false);
     streamer.dispose();
 
     const invalid = new TerrainChunkStreamer({
