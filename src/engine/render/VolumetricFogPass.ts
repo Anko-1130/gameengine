@@ -310,6 +310,26 @@ export class VolumetricFogPass extends Pass {
     this.quad = new FullScreenQuad(this.material);
   }
 
+  /** Synchronizes aerial scattering with the active atmospheric sun without per-frame allocations. */
+  setAtmosphereLighting(
+    skyColor: THREE.Color,
+    sunColor: THREE.Color,
+    sunDirection: THREE.Vector3,
+  ): void {
+    if (![sunDirection.x, sunDirection.y, sunDirection.z].every(Number.isFinite) ||
+        sunDirection.lengthSq() < 1e-8) {
+      throw new RangeError('Atmospheric volumetric light direction must be finite and non-zero.');
+    }
+    this.material.uniforms.uFogColor.value.copy(skyColor);
+    this.material.uniforms.uLightColor.value.copy(sunColor);
+    this.material.uniforms.uLightDirection.value.copy(sunDirection).normalize();
+    if (this.settings.color instanceof THREE.Color) this.settings.color.copy(skyColor);
+    else this.settings.color = skyColor.clone();
+    if (this.settings.lightColor instanceof THREE.Color) this.settings.lightColor.copy(sunColor);
+    else this.settings.lightColor = sunColor.clone();
+    this.settings.lightDirection.copy(sunDirection).normalize();
+  }
+
   get currentSampleCount(): number { return this.settings.samples; }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
