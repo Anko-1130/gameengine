@@ -24,12 +24,12 @@ interface GPURenderPassLike {
   drawIndexedIndirect(buffer: GPUBufferLike, offset: number): void;
   end(): void;
 }
-interface GPUCommandEncoderLike {
+export interface GPUCommandEncoderLike {
   beginComputePass(): GPUComputePassLike;
   beginRenderPass(descriptor: any): GPURenderPassLike;
   finish(): unknown;
 }
-interface GPUDeviceWithEncoder extends GPUDeviceLike {
+export interface GPUDeviceWithEncoder extends GPUDeviceLike {
   createCommandEncoder(): GPUCommandEncoderLike;
   queue: GPUQueueLike & { submit(commands: unknown[]): void };
 }
