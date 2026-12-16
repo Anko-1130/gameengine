@@ -362,6 +362,15 @@ export class EngineRenderer {
     this.updateRenderPath();
   }
 
+  /**
+   * Call after animated or simulated geometry changes. The current SSGI path
+   * conservatively drops the full temporal history to prevent moving-object
+   * trails; per-object velocity-buffer reprojection is a later upgrade.
+   */
+  notifyDynamicObjectsMoved(): void {
+    this.deferredSSGIPass.invalidateHistory();
+  }
+
   setGTAOEnabled(enabled: boolean): void {
     this.gtaoPass.enabled = enabled;
   }
