@@ -57,10 +57,12 @@ describe('GIProbeVolume', () => {
     expect(occlusion.visibility).toBeLessThan(1);
     expect(occlusion.visibility).toBeGreaterThan(0);
     expect(occlusion.bentNormal?.x).toBeLessThan(0);
+    expect(occlusion.bentNormalStrength).toBeGreaterThan(0);
 
     const open = volume.estimateOcclusion(new THREE.Vector3(0, 1, 0), []);
     expect(open.visibility).toBe(1);
     expect(open.bentNormal?.toArray()).toEqual([0, 1, 0]);
+    expect(open.bentNormalStrength).toBe(0);
     expect(() => volume.estimateOcclusion(new THREE.Vector3(), [wall], 0)).toThrow(RangeError);
     wall.geometry.dispose();
     (wall.material as THREE.Material).dispose();

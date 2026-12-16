@@ -228,8 +228,10 @@ vec3 evaluateGIVolumeSH(vec3 n, vec3 worldPosition, out float coverage) {
         vec3 probePosition = uGIProbeBoundsMin +
           (corner / (uGIProbeGridResolution - 1.0)) * extent;
         vec3 toSurface = normalize(worldPosition - probePosition + vec3(0.00001));
+        float bentNormalStrength = availabilityData.r;
         float directionalVisibility = mix(
-          1.0, max(dot(bentNormal, toSurface), 0.05), uGIProbeLeakReduction
+          1.0, max(dot(bentNormal, toSurface), 0.05),
+          uGIProbeLeakReduction * bentNormalStrength
         );
         float scalarVisibility = mix(1.0, occlusion.a, uGIProbeLeakReduction);
         float weight = trilinearWeight * directionalVisibility * scalarVisibility * probeAvailable;

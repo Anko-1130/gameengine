@@ -12,6 +12,7 @@ export interface GIProbeVolumeOptions {
 export interface GIProbeOcclusion {
   visibility?: number;
   bentNormal?: THREE.Vector3;
+  bentNormalStrength?: number;
 }
 
 export interface GIProbeInterpolationWeight {
@@ -51,6 +52,7 @@ export class GIProbeVolume {
   private readonly probes: Array<THREE.LightProbe | null>;
   private readonly visibility: number[];
   private readonly bentNormals: THREE.Vector3[];
+  private readonly bentNormalStrengths: number[];
   private disposed = false;
 
   constructor(options: GIProbeVolumeOptions) {
@@ -120,6 +122,7 @@ export class GIProbeVolume {
     this.probes = new Array(count).fill(null);
     this.visibility = new Array(count).fill(1);
     this.bentNormals = Array.from({ length: count }, () => new THREE.Vector3(0, 1, 0));
+    this.bentNormalStrengths = new Array(count).fill(0);
 
     // Nine RGBA texels per row: RGB stores one L2 SH coefficient, alpha is reserved.
     this.shTexture = new THREE.DataTexture(
@@ -208,11 +211,16 @@ export class GIProbeVolume {
       throw new RangeError('Probe visibility must be in [0, 1].');
     }
     const normal = occlusion.bentNormal?.clone() ?? new THREE.Vector3(0, 1, 0);
+    const bentNormalStrength = occlusion.bentNormalStrength ?? (occlusion.bentNormal ? 1 : 0);
     if (![normal.x, normal.y, normal.z].every(Number.isFinite) || normal.lengthSq() < 1e-8) {
       throw new RangeError('Probe bentNormal must be a finite non-zero vector.');
     }
+    if (!Number.isFinite(bentNormalStrength) || bentNormalStrength < 0 || bentNormalStrength > 1) {
+      throw new RangeError('Probe bentNormalStrength must be in [0, 1].');
+    }
     this.visibility[index] = visibility;
     this.bentNormals[index] = normal.normalize();
+    this.bentNormalStrengths[index] = bentNormalStrength;
     this.updateOcclusionTexture();
   }
 
@@ -236,19 +244,24 @@ export class GIProbeVolume {
     const raycaster = new THREE.Raycaster();
     raycaster.near = 0.01;
     raycaster.far = maxDistance;
-    let visibleCount = 0;
+    let visibilitySum = 0;
     const bentNormal = new THREE.Vector3();
     for (const direction of OCCLUSION_SAMPLE_DIRECTIONS) {
       raycaster.set(position, direction);
-      if (raycaster.intersectObjects(occluders, true).length > 0) continue;
-      visibleCount++;
-      bentNormal.add(direction);
+      const hit = raycaster.intersectObjects(occluders, true)[0];
+      const openness = hit ? THREE.MathUtils.clamp(hit.distance / maxDistance, 0, 1) : 1;
+      visibilitySum += openness;
+      bentNormal.addScaledVector(direction, openness);
     }
+    const bentNormalStrength = THREE.MathUtils.clamp(
+      bentNormal.length() / Math.max(visibilitySum, 1e-6), 0, 1,
+    );
     if (bentNormal.lengthSq() < 1e-8) bentNormal.set(0, 1, 0);
     else bentNormal.normalize();
     return {
-      visibility: visibleCount / OCCLUSION_SAMPLE_DIRECTIONS.length,
+      visibility: visibilitySum / OCCLUSION_SAMPLE_DIRECTIONS.length,
       bentNormal,
+      bentNormalStrength,
     };
   }
 
@@ -298,7 +311,7 @@ export class GIProbeVolume {
       const directionalVisibility = THREE.MathUtils.lerp(
         1,
         Math.max(this.bentNormals[entry.index].dot(direction), 0.05),
-        this.leakReduction,
+        this.leakReduction * this.bentNormalStrengths[entry.index],
       );
       const weight = entry.weight * THREE.MathUtils.lerp(1, this.visibility[entry.index], this.leakReduction) *
         directionalVisibility;
@@ -340,7 +353,7 @@ export class GIProbeVolume {
       data[offset + 1] = normal.y * 0.5 + 0.5;
       data[offset + 2] = normal.z * 0.5 + 0.5;
       data[offset + 3] = this.visibility[i];
-      data[offset + 4] = 0;
+      data[offset + 4] = this.bentNormalStrengths[i];
       data[offset + 5] = 0;
       data[offset + 6] = 0;
       data[offset + 7] = this.probes[i] ? 1 : 0;
