@@ -111,15 +111,15 @@ namespace Aether.Editor
 
             CreateLight(
                 "Warm Point Light", LightType.Point, new Vector3(-4.5f, 3.1f, -2.8f),
-                Color(1f, 0.7f, 0.42f), 115f, 18f, 0f, Vector3.zero
+                Color(1f, 0.7f, 0.42f), 2500f, 18f, 0f, Vector3.zero
             );
             CreateLight(
                 "Cool Spot Light", LightType.Spot, new Vector3(5.5f, 5.8f, -1.2f),
-                Color(0.62f, 0.74f, 1f), 220f, 24f, 36f, new Vector3(2f, 0f, -8f)
+                Color(0.62f, 0.74f, 1f), 5200f, 24f, 36f, new Vector3(2f, 0f, -8f)
             );
             CreateLight(
                 "Warm Directional Key", LightType.Directional, new Vector3(-6f, 9f, 7f),
-                Color(1f, 0.89f, 0.76f), 2.2f, 0f, 0f, new Vector3(0f, 0f, 0f)
+                Color(1f, 0.89f, 0.76f), 50000f, 0f, 0f, new Vector3(0f, 0f, 0f)
             );
 
             GameObject probeObject = new GameObject("Benchmark Box Reflection Probe");
@@ -237,7 +237,7 @@ namespace Aether.Editor
             environment.skyType.value = (int)SkyType.PhysicallyBased;
             environment.skyAmbientMode.overrideState = true;
             environment.skyAmbientMode.value = SkyAmbientMode.Dynamic;
-            profile.Add<PhysicallyBasedSky>();
+            profile.Add<PhysicallyBasedSky>(true);
 
             string profilePath = AssetDatabase.GenerateUniqueAssetPath(
                 GeneratedFolder + "/AETHER_HDRP_Benchmark_Volume_Profile.asset"
@@ -317,6 +317,7 @@ namespace Aether.Editor
 
             light.type = type;
             light.color = color;
+            light.lightUnit = type == LightType.Directional ? LightUnit.Lux : LightUnit.Lumen;
             light.intensity = intensity;
             light.range = range;
             light.spotAngle = spotAngle;
