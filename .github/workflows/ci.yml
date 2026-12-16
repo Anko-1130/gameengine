@@ -1,7 +1,7 @@
 name: Engine CI
 on:
   push:
-    branches: [main]
+    branches: [main, aether-atmosphere-vegetation-gi-lighting]
   pull_request:
     branches: [main]
 jobs:

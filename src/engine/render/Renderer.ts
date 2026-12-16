@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -23,6 +22,7 @@ import { RenderGraph } from './RenderGraph';
 import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
 import { DeferredGBuffer } from './DeferredGBuffer';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { AtmosphericSky } from './AtmosphericSky';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
@@ -60,6 +60,14 @@ export const RENDER_PROFILES: Record<RenderQuality, RenderProfile> = {
   high: { ...SEMI_REAL_PROFILE, shadowMapSize: 4096, pixelRatioCap: 2, bloomStrength: 0.16 },
 };
 
+/** Returns a defensive copy and rejects invalid values crossing JS/API boundaries. */
+export function getRenderProfile(quality: RenderQuality): RenderProfile {
+  if (!Object.prototype.hasOwnProperty.call(RENDER_PROFILES, quality)) {
+    throw new RangeError('Unknown render quality profile: ' + String(quality));
+  }
+  return { ...RENDER_PROFILES[quality] };
+}
+
 export class EngineRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly world = new THREE.Scene();
@@ -71,6 +79,13 @@ export class EngineRenderer {
   private readonly reflectionProbePMREMs = new Map<number, THREE.WebGLCubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
   private readonly cascadedShadows: CascadedShadowSystem;
+  private readonly atmosphereSky: AtmosphericSky;
+  private readonly atmosphereCaptureScene: THREE.Scene;
+  private readonly atmosphereCaptureGeometry: THREE.SphereGeometry;
+  private readonly hemisphereLight: THREE.HemisphereLight;
+  private readonly atmosphereSunPosition = new THREE.Vector3();
+  private readonly atmosphereTargetPosition = new THREE.Vector3();
+  private readonly atmosphereSunDirection = new THREE.Vector3();
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
@@ -97,6 +112,7 @@ export class EngineRenderer {
   private deferredLightingEnabled = false;
   private deferredSSGIEnabled = true;
   private readonly renderGraph: RenderGraph;
+  private disposed = false;
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
   private readonly renderGraphResources = new Map<string, unknown>();
@@ -116,7 +132,7 @@ export class EngineRenderer {
   private budgetCameraInitialized = false;
   private dynamicChangePulse = 0;
   private lastAppliedVegetationScale = 1;
-  private activeQuality: RenderQuality = 'balanced';
+  private activeQuality: RenderQuality = 'high';
   private radianceBudgetContext = {
     vegetationCoverage: 0.35,
     lightingComplexity: 0.35,
@@ -124,7 +140,7 @@ export class EngineRenderer {
     disocclusion: 0,
   };
 
-  constructor(private readonly canvas: HTMLCanvasElement, profile = SEMI_REAL_PROFILE) {
+  constructor(private readonly canvas: HTMLCanvasElement, profile = RENDER_PROFILES.high) {
     this.profile = { ...profile };
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -140,7 +156,7 @@ export class EngineRenderer {
     this.renderer.shadowMap.enabled = profile.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.world.background = new THREE.Color(profile.background);
+    this.world.background = null;
     this.world.fog = new THREE.FogExp2('#aeb9c5', 0.006);
     this.camera.position.set(7, 6, 9);
     this.camera.lookAt(0, 0.8, 0);
@@ -161,8 +177,8 @@ export class EngineRenderer {
     this.transformControls.addEventListener('objectChange', () => this.commitTransform());
     this.world.add(this.transformControls.getHelper());
 
-    const hemi = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.55);
-    this.world.add(hemi);
+    this.hemisphereLight = new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.35);
+    this.world.add(this.hemisphereLight);
     this.world.add(new THREE.AmbientLight(0xffffff, 0.16));
     this.cascadedShadows = new CascadedShadowSystem(this.camera, this.world, {
       cascades: 3,
@@ -174,19 +190,29 @@ export class EngineRenderer {
       fade: true,
     });
 
+    this.atmosphereSky = new AtmosphericSky();
+    this.world.add(this.atmosphereSky.mesh);
+    this.updateAtmosphere();
+    // Capture a compact sky dome from inside the atmosphere. The 50-unit
+    // capture sphere stays inside the irradiance CubeCamera far plane while
+    // sharing the exact same scattering material and sun direction as the view.
+    this.atmosphereCaptureScene = new THREE.Scene();
+    this.atmosphereCaptureGeometry = new THREE.SphereGeometry(50, 48, 24);
+    this.atmosphereCaptureScene.add(new THREE.Mesh(
+      this.atmosphereCaptureGeometry, this.atmosphereSky.mesh.material,
+    ));
+
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
-    const roomEnvironment = new RoomEnvironment();
-    this.environmentTarget = this.pmrem.fromScene(roomEnvironment, 0.04);
+    this.environmentTarget = this.pmrem.fromScene(this.atmosphereCaptureScene, 0.04);
     this.world.environment = this.environmentTarget.texture;
     this.environmentIrradiance = new EnvironmentIrradiance(
       this.renderer,
       this.world,
       this.capabilities.supportsFloatColorBuffer,
     );
-    void this.environmentIrradiance.updateFromScene(roomEnvironment)
-      .catch(() => false)
-      .finally(() => roomEnvironment.dispose());
+    void this.environmentIrradiance.updateFromScene(this.atmosphereCaptureScene)
+      .catch(() => false);
 
     this.deferredGBuffer = new DeferredGBuffer(this.capabilities, 1, 1);
     this.deferredLightingPass = new DeferredLightingPass(this.deferredGBuffer, this.world, this.camera);
@@ -235,7 +261,10 @@ export class EngineRenderer {
       id: 'cascaded-shadows',
       reads: ['scene', 'camera'],
       writes: ['shadow-state'],
-      execute: () => this.cascadedShadows.update(),
+      execute: () => {
+        this.cascadedShadows.update();
+        this.updateAtmosphere();
+      },
     });
     this.renderGraph.addPass({
       id: 'deferred-gbuffer',
@@ -314,6 +343,29 @@ export class EngineRenderer {
     this.resize();
   }
 
+  private updateAtmosphere(): void {
+    const sun = this.cascadedShadows.csm.lights[0];
+    if (sun) {
+      sun.updateMatrixWorld(true);
+      sun.target.updateMatrixWorld(true);
+      sun.getWorldPosition(this.atmosphereSunPosition);
+      sun.target.getWorldPosition(this.atmosphereTargetPosition);
+      this.atmosphereSunDirection.copy(this.atmosphereSunPosition)
+        .sub(this.atmosphereTargetPosition).normalize();
+    } else {
+      this.atmosphereSunDirection.set(0.3, 0.82, 0.48).normalize();
+    }
+    const lighting = this.atmosphereSky.update(this.camera.position, this.atmosphereSunDirection);
+    this.hemisphereLight.color.copy(lighting.skyColor);
+    this.hemisphereLight.groundColor.copy(lighting.groundColor);
+    this.hemisphereLight.intensity = lighting.hemisphereIntensity;
+    const fog = this.world.fog;
+    if (fog instanceof THREE.FogExp2) {
+      fog.color.copy(lighting.skyColor).lerp(lighting.groundColor, 0.28);
+      fog.density = THREE.MathUtils.lerp(0.0018, 0.006, lighting.daylight);
+    }
+  }
+
   resize(): void {
     const width = Math.max(1, this.canvas.clientWidth);
     const height = Math.max(1, this.canvas.clientHeight);
@@ -329,7 +381,7 @@ export class EngineRenderer {
 
   setQuality(quality: RenderQuality): void {
     this.activeQuality = quality;
-    this.profile = { ...RENDER_PROFILES[quality] };
+    this.profile = getRenderProfile(quality);
     this.renderer.toneMappingExposure = this.profile.exposure;
     this.renderer.shadowMap.enabled = this.profile.shadows;
     this.cascadedShadows.setEnabled(this.profile.shadows);
@@ -354,6 +406,7 @@ export class EngineRenderer {
   }
 
   setRenderScale(scale: number): void {
+    if (!Number.isFinite(scale)) throw new RangeError('Render scale must be finite.');
     const next = THREE.MathUtils.clamp(scale, 0.65, 1);
     if (Math.abs(next - this.renderScale) < 0.001) return;
     this.renderScale = next;
@@ -677,30 +730,50 @@ export class EngineRenderer {
   }
 
   async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
+    if (this.disposed) throw new Error('EngineRenderer has been disposed.');
+    this.atmosphereSky.mesh.visible = !showAsBackground;
     const hdr = await new RGBELoader().loadAsync(url);
-    hdr.mapping = THREE.EquirectangularReflectionMapping;
-    const target = this.pmrem.fromEquirectangular(hdr);
-    try {
-      await this.environmentIrradiance.updateFromTexture(hdr);
-    } catch {
-      // Keep the last valid diffuse probe if this device cannot read the capture target.
-    }
-
-    // PMREM is the roughness-filtered IBL representation. Keep the original
-    // HDR source for the visible sky so sharp sun discs, cloud edges and
-    // horizon detail are not constrained by the lower-resolution PMREM atlas.
-    this.world.environment = target.texture;
-    if (showAsBackground) {
-      const previousBackground = this.environmentBackgroundTexture;
-      this.environmentBackgroundTexture = hdr;
-      this.world.background = hdr;
-      if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
-    } else {
+    if (this.disposed) {
       hdr.dispose();
+      return;
     }
+    hdr.mapping = THREE.EquirectangularReflectionMapping;
+    let target: THREE.WebGLRenderTarget | null = null;
+    try {
+      target = this.pmrem.fromEquirectangular(hdr);
+      try {
+        await this.environmentIrradiance.updateFromTexture(hdr);
+      } catch {
+        // Keep the last valid diffuse probe if this device cannot read the capture target.
+      }
+      // An asynchronous HDR load may finish after the renderer has been torn down.
+      if (this.disposed) {
+        target.dispose();
+        hdr.dispose();
+        return;
+      }
 
-    this.environmentTarget?.dispose();
-    this.environmentTarget = target;
+      // PMREM is the roughness-filtered IBL representation. Keep the original
+      // HDR source for the visible sky so sharp sun discs, cloud edges and
+      // horizon detail are not constrained by the lower-resolution PMREM atlas.
+      this.world.environment = target.texture;
+      if (showAsBackground) {
+        const previousBackground = this.environmentBackgroundTexture;
+        this.environmentBackgroundTexture = hdr;
+        this.world.background = hdr;
+        if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
+      } else {
+        hdr.dispose();
+      }
+
+      this.environmentTarget?.dispose();
+      this.environmentTarget = target;
+      target = null;
+    } catch (error) {
+      target?.dispose();
+      hdr.dispose();
+      throw error;
+    }
   }
 
   sync(scene: Scene): void {
@@ -869,6 +942,8 @@ export class EngineRenderer {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.transformControls.detach();
     this.transformControls.dispose();
     this.controls.dispose();
@@ -895,6 +970,8 @@ export class EngineRenderer {
     this.environmentIrradiance.dispose();
     this.giCaptureScheduler.dispose();
     this.cascadedShadows.dispose();
+    this.atmosphereSky.dispose();
+    this.atmosphereCaptureGeometry.dispose();
     for (const { probe } of this.reflectionProbes.values()) probe.dispose();
     this.reflectionProbes.clear();
     for (const target of this.reflectionProbePMREMs.values()) target.dispose();
