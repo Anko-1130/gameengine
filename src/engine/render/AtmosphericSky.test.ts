@@ -17,6 +17,10 @@ describe('AtmosphericSky', () => {
     expect(shader).toContain('rayleighPhase');
     expect(shader).toContain('miePhase');
     expect(shader).toContain('sunDisk');
+    expect(shader).toContain('sampleAtmosphereLut');
+    expect(shader).toContain('multipleScattering');
+    expect(shader).toContain('cloudFbm');
+    expect(instance.mesh.material.uniforms.uAtmosphereLut.value).toBeDefined();
     expect(shader).toContain('#include <tonemapping_fragment>');
     expect(shader).toContain('#include <colorspace_fragment>');
     expect(instance.mesh.frustumCulled).toBe(false);

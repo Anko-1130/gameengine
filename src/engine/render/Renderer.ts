@@ -26,6 +26,7 @@ import { AtmosphericSky } from './AtmosphericSky';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
+import { MotionVectorPass } from './MotionVectorPass';
 import { VolumetricFogPass, type VolumetricFogSettings } from './VolumetricFogPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
@@ -86,6 +87,8 @@ export class EngineRenderer {
   private readonly atmosphereSunPosition = new THREE.Vector3();
   private readonly atmosphereTargetPosition = new THREE.Vector3();
   private readonly atmosphereSunDirection = new THREE.Vector3();
+  private lastAtmosphereCaptureTime = 0;
+  private atmosphereCapturePending = false;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
@@ -102,6 +105,7 @@ export class EngineRenderer {
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
   private readonly deferredSSGIPass: DeferredSSGIPass;
+  private readonly motionVectorPass: MotionVectorPass;
   private readonly volumetricFogPass: VolumetricFogPass;
   private volumetricFogEnabled = false;
   private readonly environmentIrradiance: EnvironmentIrradiance;
@@ -219,6 +223,7 @@ export class EngineRenderer {
     this.deferredLightingPass.enabled = false;
     this.deferredSSRPass = new DeferredSSRPass(this.deferredGBuffer, this.camera);
     this.deferredSSRPass.enabled = false;
+    this.motionVectorPass = new MotionVectorPass(this.world, this.camera, this.deferredGBuffer);
     this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
     this.deferredSSGIPass.enabled = false;
     this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera, {}, this.world);
@@ -245,6 +250,7 @@ export class EngineRenderer {
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.ssrPass);
     this.composer.addPass(this.deferredLightingPass);
+    this.composer.addPass(this.motionVectorPass);
     this.composer.addPass(this.deferredSSGIPass);
     this.composer.addPass(this.deferredSSRPass);
     this.composer.addPass(this.gtaoPass);
@@ -338,7 +344,14 @@ export class EngineRenderer {
       reads: ['scene', 'camera', 'shadow-state', 'reflection-state', 'gbuffer-state'],
       writes: ['backbuffer'],
       after: ['reflection-probes'],
-      execute: () => this.composer.render(),
+      execute: () => {
+        this.motionVectorPass.enabled = this.deferredLightingEnabled &&
+          this.deferredSSGIEnabled && this.deferredGBuffer.supported;
+        this.deferredSSGIPass.setMotionVectorTexture(
+          this.motionVectorPass.enabled ? this.motionVectorPass.texture : null,
+        );
+        this.composer.render();
+      },
     });
     this.resize();
   }
@@ -359,10 +372,37 @@ export class EngineRenderer {
     this.hemisphereLight.color.copy(lighting.skyColor);
     this.hemisphereLight.groundColor.copy(lighting.groundColor);
     this.hemisphereLight.intensity = lighting.hemisphereIntensity;
+    if (sun && this.volumetricFogPass) {
+      this.volumetricFogPass.setAtmosphereLighting(
+        lighting.skyColor, sun.color, this.atmosphereSunDirection,
+      );
+    }
     const fog = this.world.fog;
     if (fog instanceof THREE.FogExp2) {
       fog.color.copy(lighting.skyColor).lerp(lighting.groundColor, 0.28);
       fog.density = THREE.MathUtils.lerp(0.0018, 0.006, lighting.daylight);
+    }
+
+    // Keep specular and diffuse IBL coherent with slowly advecting clouds and
+    // changing solar elevation without rebuilding expensive environment maps
+    // every frame. Captures are throttled and never overlap.
+    const now = performance.now();
+    if (this.environmentIrradiance && !this.atmosphereCapturePending &&
+        now - this.lastAtmosphereCaptureTime >= 5000) {
+      this.atmosphereCapturePending = true;
+      this.lastAtmosphereCaptureTime = now;
+      try {
+        const nextEnvironment = this.pmrem.fromScene(this.atmosphereCaptureScene, 0.04);
+        const previousEnvironment = this.environmentTarget;
+        this.environmentTarget = nextEnvironment;
+        this.world.environment = nextEnvironment.texture;
+        previousEnvironment?.dispose();
+        void this.environmentIrradiance.updateFromScene(this.atmosphereCaptureScene)
+          .catch(() => false)
+          .finally(() => { this.atmosphereCapturePending = false; });
+      } catch {
+        this.atmosphereCapturePending = false;
+      }
     }
   }
 
@@ -953,6 +993,7 @@ export class EngineRenderer {
     this.deferredLightingPass.dispose();
     this.deferredSSRPass.dispose();
     this.deferredSSGIPass.dispose();
+    this.motionVectorPass.dispose();
     this.volumetricFogPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();

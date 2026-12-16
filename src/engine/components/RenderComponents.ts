@@ -133,6 +133,8 @@ export class InstancedMeshComponent {
 
 export class LODComponent {
   readonly lod: THREE.LOD;
+  private readonly ownedResources = new Set<{ dispose(): void }>();
+  private disposed = false;
 
   constructor(lod = new THREE.LOD()) {
     this.lod = lod;
@@ -140,14 +142,29 @@ export class LODComponent {
   }
 
   addLevel(object: THREE.Object3D, distance: number, hysteresis = 0): this {
+    if (this.disposed) throw new Error('Cannot add LOD levels after disposal.');
     if (!Number.isFinite(distance) || distance < 0) throw new RangeError('LOD distance must be non-negative.');
     if (!Number.isFinite(hysteresis) || hysteresis < 0) throw new RangeError('LOD hysteresis must be non-negative.');
     this.lod.addLevel(object, distance, hysteresis);
     return this;
   }
 
+  own<T extends { dispose(): void }>(resource: T): T {
+    if (this.disposed) throw new Error('Cannot own resources on a disposed LOD component.');
+    this.ownedResources.add(resource);
+    return resource;
+  }
+
   createObject(): THREE.LOD {
     return this.lod;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const resource of this.ownedResources) resource.dispose();
+    this.ownedResources.clear();
+    this.lod.clear();
   }
 }
 

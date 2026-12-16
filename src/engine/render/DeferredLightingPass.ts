@@ -165,26 +165,42 @@ float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal)
       coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
 
   vec2 texel = 1.0 / max(uCSMShadowMapSizes[cascadeIndex], vec2(1.0));
-  float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
-  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5) * penumbraScale;
-  vec3 compareCoordinate = vec3(coordinate.xy, coordinate.z + uCSMShadowParams[cascadeIndex].x);
+  vec3 compareBase = vec3(coordinate.xy,
+    coordinate.z + uCSMShadowParams[cascadeIndex].x);
+  float baseRadius = max(uCSMShadowParams[cascadeIndex].z, 0.65);
+  // First estimate blocker coverage with a compact 4-tap search. The depth
+  // comparison sampler exposes visibility rather than raw depth, so this
+  // coverage estimate is a stable PCSS-style contact-hardening proxy.
+  float coarseVisibility = 0.0;
+  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3(-1.0, -1.0, 0.0) * texel * baseRadius);
+  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3( 1.0, -1.0, 0.0) * texel * baseRadius);
+  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3(-1.0,  1.0, 0.0) * texel * baseRadius);
+  coarseVisibility += sampleCSMDepth(cascadeIndex, compareBase + vec3( 1.0,  1.0, 0.0) * texel * baseRadius);
+  coarseVisibility *= 0.25;
+  float blockerCoverage = 1.0 - coarseVisibility;
+  float receiverScale = mix(0.8, 2.8, clamp(coordinate.z, 0.0, 1.0));
+  float contactHardening = mix(0.75, 2.35, smoothstep(0.04, 0.92, blockerCoverage));
+  float filterRadius = baseRadius * receiverScale * contactHardening;
+  float rotation = fract(sin(dot(worldPosition.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+  mat2 rotationMatrix = mat2(cos(rotation), -sin(rotation), sin(rotation), cos(rotation));
 
-  // A 3x3 tent kernel suppresses the four-tap cross/diagonal artifacts while
-  // keeping the footprint bounded by the existing per-cascade filter radius.
+  // 4x4 rotated tent sampling softens cascade transitions and reduces
+  // structured aliasing. Radius expands with estimated blocker coverage.
   float visibility = 0.0;
   float totalWeight = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      float weightX = x == 0 ? 2.0 : 1.0;
-      float weightY = y == 0 ? 2.0 : 1.0;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      vec2 grid = (vec2(float(x), float(y)) - 1.5) / 1.5;
+      vec2 offset = rotationMatrix * grid;
+      float weightX = (x == 0 || x == 3) ? 0.72 : 1.0;
+      float weightY = (y == 0 || y == 3) ? 0.72 : 1.0;
       float weight = weightX * weightY;
-      vec3 sampleCoordinate = compareCoordinate +
-        vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
-      visibility += sampleCSMDepth(cascadeIndex, sampleCoordinate) * weight;
+      visibility += sampleCSMDepth(cascadeIndex,
+        compareBase + vec3(offset * texel * filterRadius, 0.0)) * weight;
       totalWeight += weight;
     }
   }
-  visibility /= max(totalWeight, 1.0);
+  visibility /= max(totalWeight, 0.0001);
   return mix(1.0, visibility, uCSMShadowParams[cascadeIndex].w);
 }
 
@@ -209,22 +225,34 @@ float sampleSpotShadow(vec3 worldPosition, vec3 worldNormal, int lightIndex) {
         coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
 
     vec2 texel = 1.0 / max(uSpotShadowMapSizes[shadowIndex], vec2(1.0));
-    // Receiver-distance-scaled PCF approximates contact hardening without
-    // requiring a second raw-depth atlas or a blocker-search pass.
-    float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
-    vec2 radius = texel * max(uSpotShadowParams[shadowIndex].z, 0.5) * penumbraScale;
     vec3 compareBase = vec3(
       coordinate.xy, coordinate.z + uSpotShadowParams[shadowIndex].x
     );
+    float baseRadius = max(uSpotShadowParams[shadowIndex].z, 0.5);
+    float coarseVisibility = 0.0;
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0, -1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0, -1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3(-1.0,  1.0, 0.0) * texel * baseRadius);
+    coarseVisibility += sampleSpotShadowMap(shadowIndex, compareBase + vec3( 1.0,  1.0, 0.0) * texel * baseRadius);
+    float blockerCoverage = 1.0 - coarseVisibility * 0.25;
+    float filterRadius = baseRadius * mix(0.8, 2.6, smoothstep(0.04, 0.92, blockerCoverage)) *
+      mix(0.85, 2.1, clamp(coordinate.z, 0.0, 1.0));
+    float rotation = fract(sin(dot(worldPosition.xz, vec2(39.346, 11.135))) * 24634.6345) * 6.2831853;
+    mat2 rotationMatrix = mat2(cos(rotation), -sin(rotation), sin(rotation), cos(rotation));
     float visibility = 0.0;
-    for (int y = -1; y <= 1; y++) {
-      for (int x = -1; x <= 1; x++) {
-        vec3 compareCoordinate = compareBase +
-          vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
-        visibility += sampleSpotShadowMap(shadowIndex, compareCoordinate);
+    float totalWeight = 0.0;
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        vec2 grid = (vec2(float(x), float(y)) - 1.5) / 1.5;
+        vec2 offset = rotationMatrix * grid;
+        float weight = ((x == 0 || x == 3) ? 0.72 : 1.0) *
+          ((y == 0 || y == 3) ? 0.72 : 1.0);
+        visibility += sampleSpotShadowMap(shadowIndex,
+          compareBase + vec3(offset * texel * filterRadius, 0.0)) * weight;
+        totalWeight += weight;
       }
     }
-    visibility /= 9.0;
+    visibility /= max(totalWeight, 0.0001);
     return mix(1.0, visibility, clamp(uSpotShadowParams[shadowIndex].w, 0.0, 1.0));
   }
   return 1.0;
