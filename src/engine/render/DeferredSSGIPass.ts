@@ -426,6 +426,28 @@ export class DeferredSSGIPass extends Pass {
     this.temporalMaterial.uniforms.uHistoryWeight.value = this.historyWeight;
   }
 
+  /**
+   * Applies a frame-budgeted sample count without invalidating temporal history.
+   * The history path absorbs small sample-count changes through variance clipping.
+   */
+  setBudgetQuality(rayCount: number, stepCount: number, historyWeight: number): void {
+    if (!Number.isInteger(rayCount) || rayCount < 2 || rayCount > 8) {
+      throw new RangeError('SSGI budget rayCount must be an integer from 2 to 8.');
+    }
+    if (!Number.isInteger(stepCount) || stepCount < 5 || stepCount > 16) {
+      throw new RangeError('SSGI budget stepCount must be an integer from 5 to 16.');
+    }
+    if (!Number.isFinite(historyWeight) || historyWeight < 0 || historyWeight > 0.97) {
+      throw new RangeError('SSGI budget historyWeight must be in [0, 0.97].');
+    }
+    this.rays = rayCount;
+    this.steps = stepCount;
+    this.historyWeight = historyWeight;
+    this.giMaterial.uniforms.uRayCount.value = rayCount;
+    this.giMaterial.uniforms.uStepCount.value = stepCount;
+    this.temporalMaterial.uniforms.uHistoryWeight.value = historyWeight;
+  }
+
   invalidateHistory(): void {
     this.historyIsValid = false;
   }
