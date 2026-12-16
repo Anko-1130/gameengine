@@ -16,6 +16,7 @@ describe('VegetationScatter foliage shading', () => {
     const material = batch.mesh.material as THREE.MeshStandardMaterial;
     expect(material).not.toBe(sourceMaterial);
     expect(material.side).toBe(THREE.DoubleSide);
+    expect(material.defines?.AETHER_FOLIAGE_SSS).toBe('');
     expect(sourceMaterial.side).toBe(THREE.FrontSide);
     expect(batch.mesh.customDepthMaterial?.side).toBe(THREE.DoubleSide);
 
@@ -32,6 +33,8 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.fragmentShader).toContain('aetherFoliageTransmissionColor');
     expect(shader.fragmentShader).toContain('aetherFoliageScatterProfile');
     expect(shader.fragmentShader).toContain('aetherFoliageSurfaceThickness');
+    expect(shader.fragmentShader).toContain('if (aetherFoliageUseThicknessMap > 0.5)');
+    expect(shader.fragmentShader).not.toContain('mix(1.0, texture2D(aetherFoliageThicknessMap');
     expect(shader.fragmentShader).toContain('directionalLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('pointLights[aetherLightIndex].color');
     expect(shader.fragmentShader).toContain('spotLights[aetherLightIndex].color');
