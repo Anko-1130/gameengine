@@ -33,7 +33,7 @@ export default function App() {
   const [ssr, setSsr] = useState(true);
   const [gtao, setGtao] = useState(true);
   const [environmentGI, setEnvironmentGI] = useState(true);
-  const [deferredGBuffer, setDeferredGBuffer] = useState(false);
+  const [deferredGBuffer, setDeferredGBuffer] = useState(true);
   const [adaptiveResolution, setAdaptiveResolution] = useState(false);
   const [renderScale, setRenderScale] = useState(100);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -208,7 +208,7 @@ export default function App() {
     if (!renderer) return;
     if (!renderer.setDeferredGBufferEnabled(deferredGBuffer) && deferredGBuffer) {
       setDeferredGBuffer(false);
-      notify('This GPU does not support the four-target floating-point G-buffer');
+      notify('This GPU does not support the five-target floating-point G-buffer');
     }
   }, [deferredGBuffer]);
   useEffect(() => {
