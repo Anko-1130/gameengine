@@ -26,6 +26,7 @@ import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
+import { GIProbeVolume } from './GIProbeVolume';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -83,6 +84,7 @@ export class EngineRenderer {
   private readonly deferredSSGIPass: DeferredSSGIPass;
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private readonly giCaptureScheduler = new GICaptureScheduler();
+  private giProbeVolume: GIProbeVolume | null = null;
   private readonly outputPass: OutputPass;
   private ssrEnabled = true;
   private deferredLightingEnabled = false;
@@ -399,6 +401,31 @@ export class EngineRenderer {
     return this.giCaptureScheduler.enqueue(() =>
       this.captureLocalGI(capturePosition, radius, resolution),
     );
+  }
+
+  /**
+   * Activates an automatically populated GI probe grid. Captures are queued
+   * through the existing one-capture-per-frame scheduler; completed probes
+   * update the volume texture without stalling the render loop.
+   */
+  setGIProbeVolume(volume: GIProbeVolume | null, captureMissing = true): void {
+    this.giProbeVolume = volume;
+    this.deferredLightingPass.setGIProbeVolume(volume);
+    if (!volume || !captureMissing || volume.isDisposed) return;
+
+    for (let index = 0; index < volume.probeCount; index++) {
+      if (volume.hasProbe(index)) continue;
+      const position = volume.getProbePosition(index);
+      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+        .then(probe => {
+          if (probe && this.giProbeVolume === volume && !volume.isDisposed) {
+            volume.setProbe(index, probe);
+          }
+        })
+        .catch(() => {
+          // Keep the cell invalid; the volume blends available probes with global SH.
+        });
+    }
   }
 
   get pendingGICaptures(): number {

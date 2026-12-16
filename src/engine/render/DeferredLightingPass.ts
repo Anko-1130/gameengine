@@ -28,9 +28,17 @@ uniform mat4 uCSMShadowMatrices[4];
 uniform vec2 uCSMCascadeRanges[4];
 uniform vec2 uCSMShadowMapSizes[4];
 uniform vec4 uCSMShadowParams[4];
-uniform vec4 uIrradianceProbePositionRadius[4];
-uniform vec3 uLocalIrradianceSH[36];
+uniform vec4 uIrradianceProbePositionRadius[8];
+uniform vec3 uLocalIrradianceSH[72];
 uniform int uLocalIrradianceProbeCount;
+uniform sampler2D tGIProbeSHData;
+uniform sampler2D tGIProbeOcclusion;
+uniform vec3 uGIProbeBoundsMin;
+uniform vec3 uGIProbeBoundsMax;
+uniform vec3 uGIProbeGridResolution;
+uniform float uGIProbeCount;
+uniform int uGIProbeEnabled;
+uniform float uGIProbeLeakReduction;
 uniform samplerCube uReflectionProbe0;
 uniform samplerCube uReflectionProbe1;
 uniform vec4 uReflectionProbePositionRadius[2];
@@ -167,6 +175,70 @@ float sampleCSMShadow(vec3 worldPosition, vec3 worldNormal, float viewDepth) {
 }
 
 
+vec3 evaluateGIProbeSH(vec3 n, float probeIndex) {
+  float row = (probeIndex + 0.5) / max(uGIProbeCount, 1.0);
+  vec3 coefficients[9];
+  for (int coefficientIndex = 0; coefficientIndex < 9; coefficientIndex++) {
+    float column = (float(coefficientIndex) + 0.5) / 9.0;
+    coefficients[coefficientIndex] = texture2D(tGIProbeSHData, vec2(column, row)).rgb;
+  }
+  float x = n.x, y = n.y, z = n.z;
+  vec3 result = coefficients[0] * 0.886227;
+  result += coefficients[1] * (2.0 * 0.511664 * y);
+  result += coefficients[2] * (2.0 * 0.511664 * z);
+  result += coefficients[3] * (2.0 * 0.511664 * x);
+  result += coefficients[4] * (2.0 * 0.429043 * x * y);
+  result += coefficients[5] * (2.0 * 0.429043 * y * z);
+  result += coefficients[6] * (0.743125 * z * z - 0.247708);
+  result += coefficients[7] * (2.0 * 0.429043 * x * z);
+  result += coefficients[8] * (0.429043 * (x * x - y * y));
+  return max(result, vec3(0.0));
+}
+
+vec3 evaluateGIVolumeSH(vec3 n, vec3 worldPosition, out float coverage) {
+  coverage = 0.0;
+  if (uGIProbeEnabled == 0 || uGIProbeCount < 1.0) return vec3(0.0);
+  vec3 extent = uGIProbeBoundsMax - uGIProbeBoundsMin;
+  vec3 normalizedPosition = (worldPosition - uGIProbeBoundsMin) / max(extent, vec3(0.0001));
+  if (any(lessThan(normalizedPosition, vec3(0.0))) ||
+      any(greaterThan(normalizedPosition, vec3(1.0)))) return vec3(0.0);
+
+  vec3 gridPosition = normalizedPosition * (uGIProbeGridResolution - 1.0);
+  vec3 baseCell = min(floor(gridPosition), uGIProbeGridResolution - 2.0);
+  vec3 fraction = clamp(gridPosition - baseCell, 0.0, 1.0);
+  vec3 irradiance = vec3(0.0);
+  float weightSum = 0.0;
+
+  for (int z = 0; z <= 1; z++) {
+    for (int y = 0; y <= 1; y++) {
+      for (int x = 0; x <= 1; x++) {
+        vec3 corner = baseCell + vec3(float(x), float(y), float(z));
+        float trilinearWeight =
+          (x == 1 ? fraction.x : 1.0 - fraction.x) *
+          (y == 1 ? fraction.y : 1.0 - fraction.y) *
+          (z == 1 ? fraction.z : 1.0 - fraction.z);
+        float probeIndex = corner.x +
+          uGIProbeGridResolution.x * (corner.y + uGIProbeGridResolution.y * corner.z);
+        float row = (probeIndex + 0.5) / max(uGIProbeCount, 1.0);
+        vec4 occlusion = texture2D(tGIProbeOcclusion, vec2(0.5, row));
+        vec3 bentNormal = normalize(occlusion.rgb * 2.0 - 1.0);
+        vec3 probePosition = uGIProbeBoundsMin +
+          (corner / (uGIProbeGridResolution - 1.0)) * extent;
+        vec3 toSurface = normalize(worldPosition - probePosition + vec3(0.00001));
+        float directionalVisibility = mix(
+          1.0, max(dot(bentNormal, toSurface), 0.05), uGIProbeLeakReduction
+        );
+        float scalarVisibility = mix(1.0, occlusion.a, uGIProbeLeakReduction);
+        float weight = trilinearWeight * directionalVisibility * scalarVisibility;
+        irradiance += evaluateGIProbeSH(n, probeIndex) * weight;
+        weightSum += weight;
+      }
+    }
+  }
+  coverage = clamp(weightSum, 0.0, 1.0);
+  return weightSum > 0.0001 ? irradiance / weightSum : vec3(0.0);
+}
+
 vec3 sampleProbeSpecular(int probeIndex, vec3 direction, float roughness) {
   float spread = roughness * roughness * 0.24;
   vec3 upAxis = abs(direction.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -239,6 +311,11 @@ void main() {
   if (localProbeWeightSum > 0.0001) {
     localIrradiance /= localProbeWeightSum;
     globalIrradiance = mix(globalIrradiance, localIrradiance, clamp(localProbeCoverage, 0.0, 1.0));
+  }
+  float volumeCoverage = 0.0;
+  vec3 volumeIrradiance = evaluateGIVolumeSH(worldNormal, worldPosition, volumeCoverage);
+  if (volumeCoverage > 0.0001) {
+    globalIrradiance = mix(globalIrradiance, volumeIrradiance, volumeCoverage);
   }
   irradiance += globalIrradiance;
   vec3 worldViewDirection = normalize(uInverseView[3].xyz - worldPosition);
@@ -327,6 +404,7 @@ export class DeferredLightingPass extends Pass {
   private currentLocalProbeCount = 0;
   private currentShadowCascadeCount = 0;
   private currentReflectionProbeCount = 0;
+  private giProbeVolume: import('./GIProbeVolume').GIProbeVolume | null = null;
 
   constructor(
     private readonly gBuffer: DeferredGBuffer,
@@ -359,9 +437,17 @@ export class DeferredLightingPass extends Pass {
         uCSMCascadeRanges: { value: Array.from({ length: 4 }, () => new THREE.Vector2()) },
         uCSMShadowMapSizes: { value: Array.from({ length: 4 }, () => new THREE.Vector2(1, 1)) },
         uCSMShadowParams: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
-        uIrradianceProbePositionRadius: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
-        uLocalIrradianceSH: { value: Array.from({ length: 36 }, () => new THREE.Vector3()) },
+        uIrradianceProbePositionRadius: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+        uLocalIrradianceSH: { value: Array.from({ length: 72 }, () => new THREE.Vector3()) },
         uLocalIrradianceProbeCount: { value: 0 },
+        tGIProbeSHData: { value: null },
+        tGIProbeOcclusion: { value: null },
+        uGIProbeBoundsMin: { value: new THREE.Vector3() },
+        uGIProbeBoundsMax: { value: new THREE.Vector3() },
+        uGIProbeGridResolution: { value: new THREE.Vector3(2, 2, 2) },
+        uGIProbeCount: { value: 0 },
+        uGIProbeEnabled: { value: 0 },
+        uGIProbeLeakReduction: { value: 0.7 },
         uReflectionProbe0: { value: null },
         uReflectionProbe1: { value: null },
         uReflectionProbePositionRadius: { value: Array.from({ length: 2 }, () => new THREE.Vector4()) },
@@ -400,6 +486,22 @@ export class DeferredLightingPass extends Pass {
 
   get reflectionProbeCount(): number {
     return this.currentReflectionProbeCount;
+  }
+
+  setGIProbeVolume(volume: import('./GIProbeVolume').GIProbeVolume | null): void {
+    this.giProbeVolume = volume;
+    this.material.uniforms.uGIProbeEnabled.value = volume && !volume.isDisposed ? 1 : 0;
+    this.material.uniforms.tGIProbeSHData.value = volume && !volume.isDisposed ? volume.shTexture : null;
+    this.material.uniforms.tGIProbeOcclusion.value = volume && !volume.isDisposed ? volume.occlusionTexture : null;
+    if (volume && !volume.isDisposed) {
+      this.material.uniforms.uGIProbeBoundsMin.value.copy(volume.bounds.min);
+      this.material.uniforms.uGIProbeBoundsMax.value.copy(volume.bounds.max);
+      this.material.uniforms.uGIProbeGridResolution.value.copy(volume.resolution);
+      this.material.uniforms.uGIProbeCount.value = volume.probeCount;
+      this.material.uniforms.uGIProbeLeakReduction.value = volume.leakReduction;
+    } else {
+      this.material.uniforms.uGIProbeCount.value = 0;
+    }
   }
 
   updateLightingState(): void {
@@ -613,8 +715,8 @@ export class DeferredLightingPass extends Pass {
     localProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
     const localProbePositions = this.material.uniforms.uIrradianceProbePositionRadius.value as THREE.Vector4[];
     const localProbeSH = this.material.uniforms.uLocalIrradianceSH.value as THREE.Vector3[];
-    const localProbeCount = Math.min(4, localProbes.length);
-    for (let probeIndex = 0; probeIndex < 4; probeIndex++) {
+    const localProbeCount = Math.min(8, localProbes.length);
+    for (let probeIndex = 0; probeIndex < 8; probeIndex++) {
       localProbePositions[probeIndex].set(0, 0, 0, 0);
       for (let coefficientIndex = 0; coefficientIndex < 9; coefficientIndex++) {
         localProbeSH[probeIndex * 9 + coefficientIndex].set(0, 0, 0);

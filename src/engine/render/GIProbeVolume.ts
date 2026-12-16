@@ -1,0 +1,307 @@
+import * as THREE from 'three';
+
+export interface GIProbeVolumeOptions {
+  bounds: THREE.Box3;
+  spacing: number | THREE.Vector3;
+  maxProbes?: number;
+  captureResolution?: number;
+  captureRadius?: number;
+  leakReduction?: number;
+}
+
+export interface GIProbeOcclusion {
+  visibility?: number;
+  bentNormal?: THREE.Vector3;
+}
+
+export interface GIProbeInterpolationWeight {
+  index: number;
+  weight: number;
+}
+
+/**
+ * Regular, automatically placed irradiance-probe volume.
+ *
+ * The generated DataTextures are consumed by DeferredLightingPass, which
+ * performs per-pixel trilinear SH interpolation. Occlusion metadata contains
+ * a visibility scalar and a world-space bent normal for conservative
+ * interpolation near walls and corners.
+ */
+export class GIProbeVolume {
+  readonly bounds: THREE.Box3;
+  readonly resolution: THREE.Vector3;
+  readonly spacing: THREE.Vector3;
+  readonly captureResolution: number;
+  readonly captureRadius: number;
+  readonly leakReduction: number;
+  readonly probePositions: THREE.Vector3[] = [];
+  readonly shTexture: THREE.DataTexture;
+  readonly occlusionTexture: THREE.DataTexture;
+
+  private readonly probes: Array<THREE.LightProbe | null>;
+  private readonly visibility: number[];
+  private readonly bentNormals: THREE.Vector3[];
+  private disposed = false;
+
+  constructor(options: GIProbeVolumeOptions) {
+    if (!options.bounds || options.bounds.isEmpty()) {
+      throw new RangeError('GI probe volume bounds must be a non-empty Box3.');
+    }
+    const bounds = options.bounds.clone();
+    const size = bounds.getSize(new THREE.Vector3());
+    if (![bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z]
+      .every(Number.isFinite) || size.x <= 0 || size.y <= 0 || size.z <= 0) {
+      throw new RangeError('GI probe volume bounds must have finite positive dimensions.');
+    }
+
+    const spacing = typeof options.spacing === 'number'
+      ? new THREE.Vector3(options.spacing, options.spacing, options.spacing)
+      : options.spacing.clone();
+    if (![spacing.x, spacing.y, spacing.z].every(value => Number.isFinite(value) && value > 0)) {
+      throw new RangeError('GI probe spacing must be finite and positive.');
+    }
+
+    const maxProbes = options.maxProbes ?? 512;
+    if (!Number.isInteger(maxProbes) || maxProbes < 8 || maxProbes > 4096) {
+      throw new RangeError('maxProbes must be an integer from 8 to 4096.');
+    }
+    const resolution = new THREE.Vector3(
+      Math.max(2, Math.ceil(size.x / spacing.x) + 1),
+      Math.max(2, Math.ceil(size.y / spacing.y) + 1),
+      Math.max(2, Math.ceil(size.z / spacing.z) + 1),
+    );
+    const count = resolution.x * resolution.y * resolution.z;
+    if (count > maxProbes) {
+      throw new RangeError(`GI probe volume requires ${count} probes, exceeding maxProbes=${maxProbes}.`);
+    }
+
+    const captureResolution = options.captureResolution ?? 32;
+    if (!Number.isInteger(captureResolution) || captureResolution < 8 || captureResolution > 256) {
+      throw new RangeError('captureResolution must be an integer from 8 to 256.');
+    }
+    const captureRadius = options.captureRadius ?? spacing.length() * 1.5;
+    if (!Number.isFinite(captureRadius) || captureRadius <= 0) {
+      throw new RangeError('captureRadius must be positive.');
+    }
+    const leakReduction = options.leakReduction ?? 0.7;
+    if (!Number.isFinite(leakReduction) || leakReduction < 0 || leakReduction > 1) {
+      throw new RangeError('leakReduction must be in [0, 1].');
+    }
+
+    this.bounds = bounds;
+    this.spacing = spacing;
+    this.resolution = resolution;
+    this.captureResolution = captureResolution;
+    this.captureRadius = captureRadius;
+    this.leakReduction = leakReduction;
+
+    for (let z = 0; z < resolution.z; z++) {
+      for (let y = 0; y < resolution.y; y++) {
+        for (let x = 0; x < resolution.x; x++) {
+          this.probePositions.push(new THREE.Vector3(
+            THREE.MathUtils.lerp(bounds.min.x, bounds.max.x, x / (resolution.x - 1)),
+            THREE.MathUtils.lerp(bounds.min.y, bounds.max.y, y / (resolution.y - 1)),
+            THREE.MathUtils.lerp(bounds.min.z, bounds.max.z, z / (resolution.z - 1)),
+          ));
+        }
+      }
+    }
+
+    this.probes = new Array(count).fill(null);
+    this.visibility = new Array(count).fill(1);
+    this.bentNormals = Array.from({ length: count }, () => new THREE.Vector3(0, 1, 0));
+
+    // Nine RGBA texels per row: RGB stores one L2 SH coefficient, alpha is reserved.
+    this.shTexture = new THREE.DataTexture(
+      new Float32Array(count * 9 * 4),
+      9,
+      count,
+      THREE.RGBAFormat,
+      THREE.FloatType,
+    );
+    this.shTexture.name = 'Aether GI Probe Volume SH';
+    this.shTexture.minFilter = THREE.NearestFilter;
+    this.shTexture.magFilter = THREE.NearestFilter;
+    this.shTexture.generateMipmaps = false;
+    this.shTexture.flipY = false;
+    this.shTexture.unpackAlignment = 1;
+    this.shTexture.colorSpace = THREE.NoColorSpace;
+
+    // One RGBA texel per probe: encoded bent normal (RGB) and visibility (A).
+    this.occlusionTexture = new THREE.DataTexture(
+      new Float32Array(count * 4),
+      1,
+      count,
+      THREE.RGBAFormat,
+      THREE.FloatType,
+    );
+    this.occlusionTexture.name = 'Aether GI Probe Volume Occlusion';
+    this.occlusionTexture.minFilter = THREE.NearestFilter;
+    this.occlusionTexture.magFilter = THREE.NearestFilter;
+    this.occlusionTexture.generateMipmaps = false;
+    this.occlusionTexture.flipY = false;
+    this.occlusionTexture.unpackAlignment = 1;
+    this.occlusionTexture.colorSpace = THREE.NoColorSpace;
+    this.updateOcclusionTexture();
+  }
+
+  get probeCount(): number {
+    return this.probes.length;
+  }
+
+  get readyProbeCount(): number {
+    return this.probes.reduce((count, probe) => count + (probe ? 1 : 0), 0);
+  }
+
+  get isComplete(): boolean {
+    return this.readyProbeCount === this.probeCount;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  getProbePosition(index: number): THREE.Vector3 {
+    this.assertIndex(index);
+    return this.probePositions[index].clone();
+  }
+
+  hasProbe(index: number): boolean {
+    this.assertIndex(index);
+    return this.probes[index] !== null;
+  }
+
+  setProbe(index: number, probe: THREE.LightProbe, occlusion: GIProbeOcclusion = {}): void {
+    this.assertActive();
+    this.assertIndex(index);
+    if (!probe?.isLightProbe) throw new TypeError('setProbe requires a THREE.LightProbe.');
+    this.probes[index] = probe;
+    this.setProbeOcclusion(index, occlusion);
+    const coefficients = probe.sh.coefficients;
+    const data = this.shTexture.image.data as Float32Array;
+    const offset = index * 9 * 4;
+    for (let coefficient = 0; coefficient < 9; coefficient++) {
+      const value = coefficients[coefficient];
+      data[offset + coefficient * 4] = value.x * probe.intensity;
+      data[offset + coefficient * 4 + 1] = value.y * probe.intensity;
+      data[offset + coefficient * 4 + 2] = value.z * probe.intensity;
+      data[offset + coefficient * 4 + 3] = 0;
+    }
+    this.shTexture.needsUpdate = true;
+  }
+
+  setProbeOcclusion(index: number, occlusion: GIProbeOcclusion = {}): void {
+    this.assertActive();
+    this.assertIndex(index);
+    const visibility = occlusion.visibility ?? 1;
+    if (!Number.isFinite(visibility) || visibility < 0 || visibility > 1) {
+      throw new RangeError('Probe visibility must be in [0, 1].');
+    }
+    const normal = occlusion.bentNormal?.clone() ?? new THREE.Vector3(0, 1, 0);
+    if (![normal.x, normal.y, normal.z].every(Number.isFinite) || normal.lengthSq() < 1e-8) {
+      throw new RangeError('Probe bentNormal must be a finite non-zero vector.');
+    }
+    this.visibility[index] = visibility;
+    this.bentNormals[index] = normal.normalize();
+    this.updateOcclusionTexture();
+  }
+
+  getInterpolationWeights(position: THREE.Vector3): GIProbeInterpolationWeight[] {
+    this.assertActive();
+    if (!this.bounds.containsPoint(position)) return [];
+    const size = this.bounds.getSize(new THREE.Vector3());
+    const grid = new THREE.Vector3(
+      (position.x - this.bounds.min.x) / size.x * (this.resolution.x - 1),
+      (position.y - this.bounds.min.y) / size.y * (this.resolution.y - 1),
+      (position.z - this.bounds.min.z) / size.z * (this.resolution.z - 1),
+    );
+    const baseX = Math.min(Math.floor(grid.x), this.resolution.x - 2);
+    const baseY = Math.min(Math.floor(grid.y), this.resolution.y - 2);
+    const baseZ = Math.min(Math.floor(grid.z), this.resolution.z - 2);
+    const fx = THREE.MathUtils.clamp(grid.x - baseX, 0, 1);
+    const fy = THREE.MathUtils.clamp(grid.y - baseY, 0, 1);
+    const fz = THREE.MathUtils.clamp(grid.z - baseZ, 0, 1);
+    const weights: GIProbeInterpolationWeight[] = [];
+    for (let z = 0; z <= 1; z++) {
+      for (let y = 0; y <= 1; y++) {
+        for (let x = 0; x <= 1; x++) {
+          const ix = baseX + x;
+          const iy = baseY + y;
+          const iz = baseZ + z;
+          const weight = (x ? fx : 1 - fx) * (y ? fy : 1 - fy) * (z ? fz : 1 - fz);
+          const index = ix + this.resolution.x * (iy + this.resolution.y * iz);
+          weights.push({ index, weight });
+        }
+      }
+    }
+    return weights;
+  }
+
+  sampleIrradiance(position: THREE.Vector3, normal: THREE.Vector3): THREE.Vector3 {
+    const weights = this.getInterpolationWeights(position);
+    const result = new THREE.Vector3();
+    let totalWeight = 0;
+    const n = normal.clone().normalize();
+    for (const entry of weights) {
+      const probe = this.probes[entry.index];
+      if (!probe) continue;
+      const direction = position.clone().sub(this.probePositions[entry.index]).normalize();
+      const directionalVisibility = THREE.MathUtils.lerp(
+        1,
+        Math.max(this.bentNormals[entry.index].dot(direction), 0.05),
+        this.leakReduction,
+      );
+      const weight = entry.weight * THREE.MathUtils.lerp(1, this.visibility[entry.index], this.leakReduction) *
+        directionalVisibility;
+      if (weight <= 1e-5) continue;
+      const coefficients = probe.sh.coefficients;
+      const x = n.x, y = n.y, z = n.z;
+      const irradiance = new THREE.Vector3()
+        .copy(coefficients[0]).multiplyScalar(0.886227)
+        .addScaledVector(coefficients[1], 2 * 0.511664 * y)
+        .addScaledVector(coefficients[2], 2 * 0.511664 * z)
+        .addScaledVector(coefficients[3], 2 * 0.511664 * x)
+        .addScaledVector(coefficients[4], 2 * 0.429043 * x * y)
+        .addScaledVector(coefficients[5], 2 * 0.429043 * y * z)
+        .addScaledVector(coefficients[6], 0.743125 * z * z - 0.247708)
+        .addScaledVector(coefficients[7], 2 * 0.429043 * x * z)
+        .addScaledVector(coefficients[8], 0.429043 * (x * x - y * y))
+        .multiplyScalar(probe.intensity);
+      result.addScaledVector(irradiance.max(new THREE.Vector3()), weight);
+      totalWeight += weight;
+    }
+    if (totalWeight > 1e-5) result.multiplyScalar(1 / totalWeight);
+    return result.max(new THREE.Vector3());
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.shTexture.dispose();
+    this.occlusionTexture.dispose();
+    this.probes.fill(null);
+  }
+
+  private updateOcclusionTexture(): void {
+    const data = this.occlusionTexture.image.data as Float32Array;
+    for (let i = 0; i < this.probeCount; i++) {
+      const normal = this.bentNormals[i];
+      const offset = i * 4;
+      data[offset] = normal.x * 0.5 + 0.5;
+      data[offset + 1] = normal.y * 0.5 + 0.5;
+      data[offset + 2] = normal.z * 0.5 + 0.5;
+      data[offset + 3] = this.probes[i] ? this.visibility[i] : 0;
+    }
+    this.occlusionTexture.needsUpdate = true;
+  }
+
+  private assertIndex(index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= this.probeCount) {
+      throw new RangeError('GI probe index is outside the volume.');
+    }
+  }
+
+  private assertActive(): void {
+    if (this.disposed) throw new Error('GI probe volume has been disposed.');
+  }
+}
