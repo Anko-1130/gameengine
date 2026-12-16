@@ -65,6 +65,6 @@ describe('graphicsBenchmarkReportsToCSV', () => {
     };
     const row = graphicsBenchmarkReportsToCSV([report]).split('\n')[1];
     expect(row).toContain('"false"');
-    expect(row.split(',').slice(10, 13)).toEqual(['""', '""', '""']);
+    expect(row.split(',').slice(11, 14)).toEqual(['""', '""', '""']);
   });
 });
