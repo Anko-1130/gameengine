@@ -313,7 +313,7 @@ export class VolumetricFogPass extends Pass {
   get currentSampleCount(): number { return this.settings.samples; }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
-    const samples = quality === 'high' ? 40 : quality === 'balanced' ? 24 : 12;
+    const samples = quality === 'high' ? 48 : quality === 'balanced' ? 24 : 12;
     this.settings.samples = samples;
     this.material.uniforms.uSampleCount.value = samples;
   }
