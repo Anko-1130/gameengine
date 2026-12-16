@@ -101,7 +101,12 @@ export class MotionVectorPass extends Pass {
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
     if (this.target?.width === w && this.target.height === h) return;
-    this.target?.dispose();
+    if (this.target) {
+      // The depth attachment is owned by DeferredGBuffer and is shared only
+      // for this pass; detach it before disposing the velocity framebuffer.
+      this.target.depthTexture = null;
+      this.target.dispose();
+    }
     this.target = new THREE.WebGLRenderTarget(w, h, {
       format: THREE.RGBAFormat,
       type: THREE.HalfFloatType,
@@ -207,8 +212,11 @@ export class MotionVectorPass extends Pass {
     this.wrappedCallbacks.clear();
     this.previousModelMatrices.clear();
     this.activeMeshes.clear();
-    this.target?.dispose();
-    this.target = null;
+    if (this.target) {
+      this.target.depthTexture = null;
+      this.target.dispose();
+      this.target = null;
+    }
     this.material.dispose();
   }
 }
