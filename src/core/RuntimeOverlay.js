@@ -29,7 +29,6 @@ export class RuntimeOverlay {
     container.append(this.root);
     if (typeof window !== "undefined") window.addEventListener("aether:metrics", this.onMetrics);
     this.running = true;
-    this.#tick();
     this.render();
     return this;
   }
@@ -50,17 +49,11 @@ export class RuntimeOverlay {
 
   dispose() {
     this.running = false;
-    if (this.raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.raf);
     if (typeof window !== "undefined") window.removeEventListener("aether:metrics", this.onMetrics);
     this.root?.remove();
     this.root = null;
   }
 
-  #tick() {
-    if (!this.running || typeof requestAnimationFrame !== "function") return;
-    this.render();
-    this.raf = requestAnimationFrame(() => this.#tick());
-  }
 }
 
 function formatBytes(bytes) {
