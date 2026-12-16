@@ -41,6 +41,7 @@ const BUFFER_USAGE = {
   COPY_DST: 8,
   STORAGE: 128,
   INDIRECT: 256,
+  UNIFORM: 64,
 } as const;
 const WORKGROUP_SIZE = 128;
 
@@ -110,7 +111,7 @@ export class WebGPUVegetationCompaction {
     this.frustumPlanes = device.createBuffer({
       label: 'AETHER vegetation frustum planes',
       size: 6 * 16,
-      usage: BUFFER_USAGE.STORAGE | BUFFER_USAGE.COPY_DST,
+      usage: BUFFER_USAGE.UNIFORM | BUFFER_USAGE.COPY_DST,
     });
     this.visibleInstanceIndices = device.createBuffer({
       label: 'AETHER compacted visible vegetation indices',
@@ -127,7 +128,7 @@ export class WebGPUVegetationCompaction {
     this.parameters = device.createBuffer({
       label: 'AETHER vegetation compaction parameters',
       size: 16,
-      usage: BUFFER_USAGE.STORAGE | BUFFER_USAGE.COPY_DST,
+      usage: BUFFER_USAGE.UNIFORM | BUFFER_USAGE.COPY_DST,
     });
     const module = device.createShaderModule({
       label: 'AETHER vegetation visibility compaction',
