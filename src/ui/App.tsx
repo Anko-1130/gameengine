@@ -107,6 +107,12 @@ export default function App() {
         setDrawCalls(renderer.statistics.drawCalls);
         setTriangles(renderer.statistics.triangles);
         setRenderScale(Math.round(renderer.currentRenderScale * 100));
+        window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
+          fps: Math.round(1 / Math.max(delta, 0.001)),
+          drawCalls: renderer.statistics.drawCalls,
+          triangles: renderer.statistics.triangles,
+          renderScale: renderer.currentRenderScale
+        } }));
       }
     };
     engine.start(frame);
@@ -176,6 +182,12 @@ export default function App() {
         if (now - lastUiUpdate > 250) {
           lastUiUpdate = now;
           setRenderScale(Math.round(renderer.currentRenderScale * 100));
+        window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
+          fps: Math.round(1 / Math.max(delta, 0.001)),
+          drawCalls: renderer.statistics.drawCalls,
+          triangles: renderer.statistics.triangles,
+          renderScale: renderer.currentRenderScale
+        } }));
         }
       });
     }
