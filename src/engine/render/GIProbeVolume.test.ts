@@ -69,6 +69,42 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('treats a nearby wall as blocked rather than fractionally visible', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3, occlusionSamples: 64 });
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 200, 200),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    );
+    wall.position.set(0.5, 0, 0);
+    wall.updateMatrixWorld(true);
+
+    const occlusion = volume.estimateOcclusion(new THREE.Vector3(0, 0, 0), [wall], 3);
+    expect(occlusion.visibility).toBeLessThan(0.7);
+    expect(occlusion.bentNormal?.x).toBeLessThan(-0.6);
+
+    wall.geometry.dispose();
+    (wall.material as THREE.Material).dispose();
+    volume.dispose();
+  });
+
+  it('detects back-face wall occlusion and restores material sidedness', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3, occlusionSamples: 64 });
+    const wallMaterial = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
+    const wall = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), wallMaterial);
+    wall.rotation.y = Math.PI / 2;
+    wall.position.x = 0.5;
+    wall.updateMatrixWorld(true);
+
+    const occlusion = volume.estimateOcclusion(new THREE.Vector3(), [wall], 3);
+    expect(occlusion.visibility).toBeLessThan(0.7);
+    expect(occlusion.bentNormal?.x).toBeLessThan(-0.6);
+    expect(wallMaterial.side).toBe(THREE.FrontSide);
+
+    wall.geometry.dispose();
+    wallMaterial.dispose();
+    volume.dispose();
+  });
+
   it('rejects non-finite probe data without marking a probe ready', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4 });
     const probe = new THREE.LightProbe();
@@ -85,6 +121,21 @@ describe('GIProbeVolume', () => {
     expect(() => volume.setProbe(0, probe, { visibility: 2 })).toThrow(RangeError);
     expect(volume.readyProbeCount).toBe(0);
     volume.dispose();
+  });
+
+  it('uses configurable uniform-sphere visibility sampling for probe quality', () => {
+    const standard = new GIProbeVolume({ bounds, spacing: 4 });
+    const fast = new GIProbeVolume({ bounds, spacing: 4, occlusionSamples: 14 });
+    const ultra = new GIProbeVolume({ bounds, spacing: 4, occlusionSamples: 64 });
+    expect(standard.occlusionSampleCount).toBe(42);
+    expect(fast.occlusionSampleCount).toBe(14);
+    expect(ultra.occlusionSampleCount).toBe(64);
+    expect(() => new GIProbeVolume({
+      bounds, spacing: 4, occlusionSamples: 20 as never,
+    })).toThrow(RangeError);
+    standard.dispose();
+    fast.dispose();
+    ultra.dispose();
   });
 
   it('rejects volumes which exceed the explicit allocation budget', () => {

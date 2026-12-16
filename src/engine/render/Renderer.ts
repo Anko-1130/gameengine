@@ -13,6 +13,7 @@ import { Scene } from '../core/Scene';
 import { Entity } from '../core/Entity';
 import { Transform } from '../components/Transform';
 import { MeshComponent, Object3DComponent, InstancedMeshComponent, LODComponent } from '../components/RenderComponents';
+import { applyVegetationDensityScale } from '../components/VegetationScatter';
 import { AdaptiveResolutionController } from './AdaptiveResolutionController';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { detectWebGL2Capabilities, type RenderCapabilities } from './RenderCapabilities';
@@ -25,8 +26,11 @@ import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { DeferredLightingPass } from './DeferredLightingPass';
 import { DeferredSSRPass } from './DeferredSSRPass';
 import { DeferredSSGIPass } from './DeferredSSGIPass';
+import { VolumetricFogPass, type VolumetricFogSettings } from './VolumetricFogPass';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
+import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
+import { RadianceBudgetGovernor, type RadianceBudgetPlan } from './RadianceBudgetGovernor';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -74,6 +78,7 @@ export class EngineRenderer {
   private selectedTransform: Transform | undefined;
   private readonly pmrem: THREE.PMREMGenerator;
   private environmentTarget: THREE.WebGLRenderTarget | null = null;
+  private environmentBackgroundTexture: THREE.Texture | null = null;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly ssrPass: SSRPass;
@@ -82,6 +87,8 @@ export class EngineRenderer {
   private readonly deferredLightingPass: DeferredLightingPass;
   private readonly deferredSSRPass: DeferredSSRPass;
   private readonly deferredSSGIPass: DeferredSSGIPass;
+  private readonly volumetricFogPass: VolumetricFogPass;
+  private volumetricFogEnabled = false;
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private readonly giCaptureScheduler = new GICaptureScheduler();
   private giProbeVolume: GIProbeVolume | null = null;
@@ -99,6 +106,23 @@ export class EngineRenderer {
   private renderScale = 1;
   private adaptiveResolutionEnabled = false;
   private adaptiveController = new AdaptiveResolutionController();
+  private readonly radianceBudgetGovernor = new RadianceBudgetGovernor();
+  private radianceBudgetEnabled = true;
+  private currentRadianceBudget: RadianceBudgetPlan = this.radianceBudgetGovernor.currentPlan;
+  private lastCpuFrameMs = 0;
+  private latestGpuFrameMs: number | undefined;
+  private lastBudgetCameraPosition = new THREE.Vector3();
+  private lastBudgetCameraQuaternion = new THREE.Quaternion();
+  private budgetCameraInitialized = false;
+  private dynamicChangePulse = 0;
+  private lastAppliedVegetationScale = 1;
+  private activeQuality: RenderQuality = 'balanced';
+  private radianceBudgetContext = {
+    vegetationCoverage: 0.35,
+    lightingComplexity: 0.35,
+    volumetricCoverage: 0.25,
+    disocclusion: 0,
+  };
 
   constructor(private readonly canvas: HTMLCanvasElement, profile = SEMI_REAL_PROFILE) {
     this.profile = { ...profile };
@@ -171,6 +195,8 @@ export class EngineRenderer {
     this.deferredSSRPass.enabled = false;
     this.deferredSSGIPass = new DeferredSSGIPass(this.deferredGBuffer, this.camera);
     this.deferredSSGIPass.enabled = false;
+    this.volumetricFogPass = new VolumetricFogPass(this.deferredGBuffer, this.camera, {}, this.world);
+    this.volumetricFogPass.enabled = false;
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.world, this.camera);
     this.ssrPass = new SSRPass({
@@ -196,6 +222,7 @@ export class EngineRenderer {
     this.composer.addPass(this.deferredSSGIPass);
     this.composer.addPass(this.deferredSSRPass);
     this.composer.addPass(this.gtaoPass);
+    this.composer.addPass(this.volumetricFogPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), profile.bloomStrength, 0.45, 0.88);
     this.bloomPass.threshold = 0.88;
     this.bloomPass.radius = 0.45;
@@ -227,7 +254,10 @@ export class EngineRenderer {
       id: 'gi-capture-budget',
       reads: ['scene', 'renderer'],
       writes: ['gi-capture-state'],
-      execute: () => { void this.giCaptureScheduler.processFrame(1); },
+      execute: () => {
+        const budget = this.currentRadianceBudget.giCaptureBudget;
+        if (budget > 0) void this.giCaptureScheduler.processFrame(budget);
+      },
     });
     this.renderGraph.addPass({
       id: 'reflection-probes',
@@ -252,7 +282,9 @@ export class EngineRenderer {
 
         // GGX prefiltering is expensive. Process at most one changed local probe
         // per frame and keep the previous valid PMREM until its replacement exists.
-        const nextDirtyId = this.dirtyReflectionProbeIds.values().next().value as number | undefined;
+        const nextDirtyId = this.currentRadianceBudget.reflectionUpdateBudget > 0
+          ? this.dirtyReflectionProbeIds.values().next().value as number | undefined
+          : undefined;
         if (nextDirtyId !== undefined) {
           const entry = this.reflectionProbes.get(nextDirtyId);
           if (entry && !entry.probe.isDisposed) {
@@ -296,6 +328,7 @@ export class EngineRenderer {
   }
 
   setQuality(quality: RenderQuality): void {
+    this.activeQuality = quality;
     this.profile = { ...RENDER_PROFILES[quality] };
     this.renderer.toneMappingExposure = this.profile.exposure;
     this.renderer.shadowMap.enabled = this.profile.shadows;
@@ -311,6 +344,7 @@ export class EngineRenderer {
     this.ssrPass.resolutionScale = quality === 'high' ? 0.8 : quality === 'balanced' ? 0.55 : 0.32;
     this.deferredSSRPass.setQuality(quality);
     this.deferredSSGIPass.setQuality(quality);
+    this.volumetricFogPass.setQuality(quality);
     this.gtaoPass.updateGtaoMaterial({
       samples: quality === 'high' ? 16 : quality === 'balanced' ? 8 : 4,
       radius: quality === 'high' ? 0.65 : quality === 'balanced' ? 0.5 : 0.35,
@@ -345,6 +379,109 @@ export class EngineRenderer {
     return { enabled: this.adaptiveResolutionEnabled, renderScale: this.renderScale, measuredFps: this.adaptiveController.lastMeasuredFps };
   }
 
+  /** Current coordinated quality allocation for vegetation, GI and lighting. */
+  get radianceBudgetMetrics(): RadianceBudgetPlan {
+    return { ...this.currentRadianceBudget };
+  }
+
+  /**
+   * Enables or disables the unified frame-budget governor. It is enabled by
+   * default; disabling it restores the selected fixed quality profile.
+   */
+  setRadianceBudgetGovernorEnabled(enabled: boolean): void {
+    if (this.radianceBudgetEnabled === enabled) return;
+    this.radianceBudgetEnabled = enabled;
+    if (!enabled) {
+      this.radianceBudgetGovernor.reset();
+      this.currentRadianceBudget = this.radianceBudgetGovernor.currentPlan;
+      this.setRenderScale(1);
+      this.deferredSSGIPass.setQuality(this.activeQuality);
+      this.volumetricFogPass.setQuality(this.activeQuality);
+      applyVegetationDensityScale(this.world, 1);
+      this.lastAppliedVegetationScale = 1;
+    }
+  }
+
+  /** Supplies an asynchronous GPU timer-query sample when the host has one. */
+  reportGpuFrameTimeMs(frameTimeMs: number | null): void {
+    if (frameTimeMs === null) {
+      this.latestGpuFrameMs = undefined;
+      return;
+    }
+    if (!Number.isFinite(frameTimeMs) || frameTimeMs < 0) {
+      throw new RangeError('GPU frame time must be finite and non-negative.');
+    }
+    this.latestGpuFrameMs = frameTimeMs;
+  }
+
+  /** Optional scene-analysis hints improve visual-importance allocation. */
+  setRadianceBudgetContext(context: Partial<{
+    vegetationCoverage: number;
+    lightingComplexity: number;
+    volumetricCoverage: number;
+    disocclusion: number;
+  }>): void {
+    for (const [key, value] of Object.entries(context)) {
+      if (value === undefined) continue;
+      if (!Number.isFinite(value) || value < 0 || value > 1) {
+        throw new RangeError(`Radiance budget context ${key} must be in [0, 1].`);
+      }
+    }
+    this.radianceBudgetContext = { ...this.radianceBudgetContext, ...context };
+  }
+
+  private updateRadianceBudget(deltaSeconds: number): void {
+    const position = this.camera.position;
+    const quaternion = this.camera.quaternion;
+    let cameraMotion = 0;
+    if (this.budgetCameraInitialized) {
+      const translation = position.distanceTo(this.lastBudgetCameraPosition);
+      const rotation = 2 * Math.acos(THREE.MathUtils.clamp(
+        Math.abs(quaternion.dot(this.lastBudgetCameraQuaternion)), 0, 1,
+      ));
+      cameraMotion = THREE.MathUtils.clamp(translation * 0.3 + rotation * 0.9, 0, 1);
+    } else {
+      this.budgetCameraInitialized = true;
+    }
+    this.lastBudgetCameraPosition.copy(position);
+    this.lastBudgetCameraQuaternion.copy(quaternion);
+
+    const intervalMs = deltaSeconds > 0 ? deltaSeconds * 1000 : undefined;
+    const measuredCpuMs = this.lastCpuFrameMs || intervalMs || 1000 / 60;
+    this.currentRadianceBudget = this.radianceBudgetGovernor.update(
+      Math.max(deltaSeconds, 1 / 240),
+      {
+        frameIntervalMs: intervalMs,
+        cpuFrameMs: measuredCpuMs,
+        gpuFrameMs: this.latestGpuFrameMs,
+        cameraMotion,
+        sceneChange: this.dynamicChangePulse,
+        disocclusion: Math.max(this.radianceBudgetContext.disocclusion, this.dynamicChangePulse),
+        giHistoryConfidence: this.deferredSSGIPass.hasValidHistory
+          ? (this.dynamicChangePulse > 0 ? 0.35 : 0.9)
+          : 0.55,
+        vegetationCoverage: this.radianceBudgetContext.vegetationCoverage,
+        lightingComplexity: this.radianceBudgetContext.lightingComplexity,
+        volumetricCoverage: this.radianceBudgetContext.volumetricCoverage,
+      },
+    );
+
+    if (Math.abs(this.currentRadianceBudget.renderScale - this.renderScale) >= 0.049) {
+      this.setRenderScale(this.currentRadianceBudget.renderScale);
+    }
+    this.deferredSSGIPass.setBudgetQuality(
+      this.currentRadianceBudget.giRayCount,
+      this.currentRadianceBudget.giStepCount,
+      this.currentRadianceBudget.giHistoryWeight,
+    );
+    this.volumetricFogPass.setBudgetSamples(this.currentRadianceBudget.volumetricSamples);
+    if (Math.abs(this.currentRadianceBudget.vegetationDensityScale - this.lastAppliedVegetationScale) >= 0.049) {
+      applyVegetationDensityScale(this.world, this.currentRadianceBudget.vegetationDensityScale);
+      this.lastAppliedVegetationScale = this.currentRadianceBudget.vegetationDensityScale;
+    }
+    this.dynamicChangePulse = Math.max(0, this.dynamicChangePulse - Math.max(deltaSeconds, 1 / 60) * 1.75);
+  }
+
   setBloomEnabled(enabled: boolean): void {
     this.bloomPass.enabled = enabled;
   }
@@ -354,8 +491,30 @@ export class EngineRenderer {
     this.updateRenderPath();
   }
 
+  /**
+   * Call after animated or simulated geometry changes. The current SSGI path
+   * conservatively drops the full temporal history to prevent moving-object
+   * trails; per-object velocity-buffer reprojection is a later upgrade.
+   */
+  notifyDynamicObjectsMoved(): void {
+    this.deferredSSGIPass.invalidateHistory();
+    this.dynamicChangePulse = 1;
+  }
+
   setGTAOEnabled(enabled: boolean): void {
     this.gtaoPass.enabled = enabled;
+  }
+
+  /** Enables depth-aware volumetric fog when the deferred depth buffer is active. */
+  setVolumetricFogEnabled(enabled: boolean): boolean {
+    if (enabled && (!this.deferredGBuffer.supported || !this.deferredLightingEnabled)) return false;
+    this.volumetricFogEnabled = enabled;
+    this.volumetricFogPass.enabled = enabled;
+    return true;
+  }
+
+  setVolumetricFogSettings(settings: Partial<VolumetricFogSettings>): void {
+    this.volumetricFogPass.setSettings(settings);
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
@@ -383,6 +542,7 @@ export class EngineRenderer {
     this.deferredLightingPass.enabled = this.deferredLightingEnabled;
     this.deferredSSGIPass.enabled = this.deferredLightingEnabled && this.deferredSSGIEnabled;
     this.deferredSSRPass.enabled = this.deferredLightingEnabled && this.ssrEnabled;
+    this.volumetricFogPass.enabled = this.deferredLightingEnabled && this.volumetricFogEnabled;
   }
 
   async captureDynamicGI(): Promise<boolean> {
@@ -455,6 +615,19 @@ export class EngineRenderer {
     }
   }
 
+  /** Exports the currently active, fully captured probe volume as a portable bake asset. */
+  exportGIBake(): GIBakeAsset {
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    return createGIBakeAsset(this.giProbeVolume);
+  }
+
+  /** Restores a validated bake into the active volume and refreshes deferred lighting bindings. */
+  restoreGIBake(asset: GIBakeAsset): void {
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    applyGIBakeAsset(this.giProbeVolume, asset);
+    this.deferredLightingPass.setGIProbeVolume(this.giProbeVolume);
+  }
+
   get pendingGICaptures(): number {
     return this.giCaptureScheduler.pendingCount;
   }
@@ -511,11 +684,21 @@ export class EngineRenderer {
       await this.environmentIrradiance.updateFromTexture(hdr);
     } catch {
       // Keep the last valid diffuse probe if this device cannot read the capture target.
-    } finally {
+    }
+
+    // PMREM is the roughness-filtered IBL representation. Keep the original
+    // HDR source for the visible sky so sharp sun discs, cloud edges and
+    // horizon detail are not constrained by the lower-resolution PMREM atlas.
+    this.world.environment = target.texture;
+    if (showAsBackground) {
+      const previousBackground = this.environmentBackgroundTexture;
+      this.environmentBackgroundTexture = hdr;
+      this.world.background = hdr;
+      if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
+    } else {
       hdr.dispose();
     }
-    this.world.environment = target.texture;
-    if (showAsBackground) this.world.background = target.texture;
+
     this.environmentTarget?.dispose();
     this.environmentTarget = target;
   }
@@ -628,6 +811,7 @@ export class EngineRenderer {
         }
       });
       this.cascadedShadows.registerObject(visualRoot);
+      applyVegetationDensityScale(visualRoot, this.currentRadianceBudget.vegetationDensityScale);
     } else if (instanced) {
       instanced.commit();
     }
@@ -652,6 +836,7 @@ export class EngineRenderer {
   render(deltaSeconds = 0): void {
     const startedAt = performance.now();
     this.controls.update();
+    if (this.radianceBudgetEnabled) this.updateRadianceBudget(deltaSeconds);
     this.renderGraph.execute({
       frameIndex: this.frameIndex++,
       deltaSeconds,
@@ -659,6 +844,7 @@ export class EngineRenderer {
       userData: this.renderGraphUserData,
     });
     const cpuFrameMs = Math.max(0, performance.now() - startedAt);
+    this.lastCpuFrameMs = cpuFrameMs;
     const stats = this.statistics;
     this.frameProfiler.record({
       cpuFrameMs,
@@ -692,10 +878,19 @@ export class EngineRenderer {
     this.deferredLightingPass.dispose();
     this.deferredSSRPass.dispose();
     this.deferredSSGIPass.dispose();
+    this.volumetricFogPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
     this.outputPass.dispose();
+    const ownedEnvironmentTexture = this.environmentTarget?.texture;
     this.environmentTarget?.dispose();
+    this.environmentTarget = null;
+    if (this.world.environment === ownedEnvironmentTexture) this.world.environment = null;
+    if (this.environmentBackgroundTexture) {
+      if (this.world.background === this.environmentBackgroundTexture) this.world.background = null;
+      this.environmentBackgroundTexture.dispose();
+      this.environmentBackgroundTexture = null;
+    }
     this.deferredGBuffer.dispose();
     this.environmentIrradiance.dispose();
     this.giCaptureScheduler.dispose();

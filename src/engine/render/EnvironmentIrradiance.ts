@@ -63,6 +63,10 @@ export class EnvironmentIrradiance {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
       camera.update(this.renderer, source);
+      // Cubemap rendering is synchronous; restore display settings before the
+      // asynchronous pixel readback yields control to the normal render loop.
+      this.renderer.toneMapping = previousToneMapping;
+      this.renderer.outputColorSpace = previousOutputColorSpace;
       this.restoreLightProbes(hiddenProbes);
       const nextProbe = await LightProbeGenerator.fromCubeRenderTarget(this.renderer, target);
       if (this.disposed || generation !== this.generation) return false;
@@ -114,6 +118,10 @@ export class EnvironmentIrradiance {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
       camera.update(this.renderer, source);
+      // Do not leave the shared renderer in linear/no-tone-map mode while the
+      // asynchronous readback is pending.
+      this.renderer.toneMapping = previousToneMapping;
+      this.renderer.outputColorSpace = previousOutputColorSpace;
       this.restoreLightProbes(hiddenProbes);
       const localProbe = await LightProbeGenerator.fromCubeRenderTarget(this.renderer, target);
       if (this.disposed) return null;

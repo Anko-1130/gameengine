@@ -28,6 +28,21 @@ describe('DeferredSSGIPass', () => {
     pass.dispose();
   });
 
+  it('applies adaptive sample counts without a fixed quality-profile reset', () => {
+    const pass = new DeferredSSGIPass(
+      new DeferredGBuffer({ supportsDeferredGBuffer: false }),
+      new THREE.PerspectiveCamera(),
+    );
+    pass.setBudgetQuality(6, 12, 0.81);
+    expect(pass.rayCount).toBe(6);
+    expect(pass.stepCount).toBe(12);
+    expect(pass.currentHistoryWeight).toBe(0.81);
+    expect(() => pass.setBudgetQuality(1, 12, 0.8)).toThrow(RangeError);
+    expect(() => pass.setBudgetQuality(4, 17, 0.8)).toThrow(RangeError);
+    expect(() => pass.setBudgetQuality(4, 8, 1)).toThrow(RangeError);
+    pass.dispose();
+  });
+
   it('clamps intensity and temporal history weight', () => {
     const pass = new DeferredSSGIPass(
       new DeferredGBuffer({ supportsDeferredGBuffer: false }),

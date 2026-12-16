@@ -3,6 +3,33 @@ import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { DeferredGBuffer } from './DeferredGBuffer';
 
 export const MAX_DEFERRED_LIGHTS = 8;
+export function reflectionProbeInfluenceAtPosition(
+  worldPosition: THREE.Vector3,
+  center: THREE.Vector3,
+  radius: number,
+  boxHalfExtents: THREE.Vector3 | null = null,
+): number {
+  if (![worldPosition.x, worldPosition.y, worldPosition.z,
+    center.x, center.y, center.z, radius].every(Number.isFinite) || radius <= 0) {
+    throw new RangeError('Reflection probe influence inputs must be finite and radius must be positive.');
+  }
+  if (boxHalfExtents) {
+    if (![boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z]
+      .every(value => Number.isFinite(value) && value > 0)) {
+      throw new RangeError('Reflection probe box extents must be finite and positive.');
+    }
+    const ratio = Math.max(
+      Math.abs(worldPosition.x - center.x) / boxHalfExtents.x,
+      Math.abs(worldPosition.y - center.y) / boxHalfExtents.y,
+      Math.abs(worldPosition.z - center.z) / boxHalfExtents.z,
+    );
+    return 1 - THREE.MathUtils.smoothstep(ratio, 0.82, 1);
+  }
+  const distanceRatio = worldPosition.distanceTo(center) / radius;
+  const weight = 1 - THREE.MathUtils.smoothstep(distanceRatio, 0.55, 1);
+  return weight * weight;
+}
+
 
 export const DEFERRED_LIGHTING_FRAGMENT_SHADER = `
 uniform sampler2D tForwardColor;
@@ -29,6 +56,15 @@ uniform mat4 uCSMShadowMatrices[4];
 uniform vec2 uCSMCascadeRanges[4];
 uniform vec2 uCSMShadowMapSizes[4];
 uniform vec4 uCSMShadowParams[4];
+uniform sampler2DShadow uSpotShadowMap0;
+uniform sampler2DShadow uSpotShadowMap1;
+uniform sampler2DShadow uSpotShadowMap2;
+uniform sampler2DShadow uSpotShadowMap3;
+uniform mat4 uSpotShadowMatrices[4];
+uniform vec2 uSpotShadowMapSizes[4];
+uniform vec4 uSpotShadowParams[4];
+uniform int uSpotShadowLightIndices[4];
+uniform int uSpotShadowCount;
 uniform vec4 uIrradianceProbePositionRadius[8];
 uniform vec3 uLocalIrradianceSH[72];
 uniform int uLocalIrradianceProbeCount;
@@ -112,6 +148,13 @@ vec3 evaluateLocalIrradianceSH(vec3 n, int offset) {
   return max(result, vec3(0.0)) * uSHIntensity;
 }
 
+float sampleCSMDepth(int cascadeIndex, vec3 coordinate) {
+  if (cascadeIndex == 0) return texture(uCSMShadowMap0, coordinate);
+  if (cascadeIndex == 1) return texture(uCSMShadowMap1, coordinate);
+  if (cascadeIndex == 2) return texture(uCSMShadowMap2, coordinate);
+  return texture(uCSMShadowMap3, coordinate);
+}
+
 float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal) {
   vec3 biasedPosition = worldPosition + worldNormal * uCSMShadowParams[cascadeIndex].y;
   vec4 shadowPosition = uCSMShadowMatrices[cascadeIndex] * vec4(biasedPosition, 1.0);
@@ -122,39 +165,69 @@ float sampleCSMShadowMap(int cascadeIndex, vec3 worldPosition, vec3 worldNormal)
       coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
 
   vec2 texel = 1.0 / max(uCSMShadowMapSizes[cascadeIndex], vec2(1.0));
-  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5);
+  float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
+  vec2 radius = texel * max(uCSMShadowParams[cascadeIndex].z, 0.5) * penumbraScale;
   vec3 compareCoordinate = vec3(coordinate.xy, coordinate.z + uCSMShadowParams[cascadeIndex].x);
-  float visibility = 1.0;
-  if (cascadeIndex == 0) {
-    visibility = (
-      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap0, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else if (cascadeIndex == 1) {
-    visibility = (
-      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap1, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else if (cascadeIndex == 2) {
-    visibility = (
-      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap2, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
-  } else {
-    visibility = (
-      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x, -radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3(-radius.x,  radius.y, 0.0)) +
-      texture(uCSMShadowMap3, compareCoordinate + vec3( radius.x,  radius.y, 0.0))
-    ) * 0.25;
+
+  // A 3x3 tent kernel suppresses the four-tap cross/diagonal artifacts while
+  // keeping the footprint bounded by the existing per-cascade filter radius.
+  float visibility = 0.0;
+  float totalWeight = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float weightX = x == 0 ? 2.0 : 1.0;
+      float weightY = y == 0 ? 2.0 : 1.0;
+      float weight = weightX * weightY;
+      vec3 sampleCoordinate = compareCoordinate +
+        vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
+      visibility += sampleCSMDepth(cascadeIndex, sampleCoordinate) * weight;
+      totalWeight += weight;
+    }
   }
+  visibility /= max(totalWeight, 1.0);
   return mix(1.0, visibility, uCSMShadowParams[cascadeIndex].w);
+}
+
+float sampleSpotShadowMap(int shadowIndex, vec3 coordinate) {
+  if (shadowIndex == 0) return texture(uSpotShadowMap0, coordinate);
+  if (shadowIndex == 1) return texture(uSpotShadowMap1, coordinate);
+  if (shadowIndex == 2) return texture(uSpotShadowMap2, coordinate);
+  return texture(uSpotShadowMap3, coordinate);
+}
+
+float sampleSpotShadow(vec3 worldPosition, vec3 worldNormal, int lightIndex) {
+  for (int shadowIndex = 0; shadowIndex < 4; shadowIndex++) {
+    if (shadowIndex >= uSpotShadowCount) break;
+    if (uSpotShadowLightIndices[shadowIndex] != lightIndex) continue;
+    vec3 biasedPosition = worldPosition +
+      worldNormal * uSpotShadowParams[shadowIndex].y;
+    vec4 projected = uSpotShadowMatrices[shadowIndex] * vec4(biasedPosition, 1.0);
+    if (projected.w <= 0.0) return 1.0;
+    vec3 coordinate = projected.xyz / projected.w;
+    if (coordinate.x < 0.0 || coordinate.x > 1.0 ||
+        coordinate.y < 0.0 || coordinate.y > 1.0 ||
+        coordinate.z < 0.0 || coordinate.z > 1.0) return 1.0;
+
+    vec2 texel = 1.0 / max(uSpotShadowMapSizes[shadowIndex], vec2(1.0));
+    // Receiver-distance-scaled PCF approximates contact hardening without
+    // requiring a second raw-depth atlas or a blocker-search pass.
+    float penumbraScale = mix(0.65, 2.0, clamp(coordinate.z, 0.0, 1.0));
+    vec2 radius = texel * max(uSpotShadowParams[shadowIndex].z, 0.5) * penumbraScale;
+    vec3 compareBase = vec3(
+      coordinate.xy, coordinate.z + uSpotShadowParams[shadowIndex].x
+    );
+    float visibility = 0.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec3 compareCoordinate = compareBase +
+          vec3(float(x) * radius.x, float(y) * radius.y, 0.0);
+        visibility += sampleSpotShadowMap(shadowIndex, compareCoordinate);
+      }
+    }
+    visibility /= 9.0;
+    return mix(1.0, visibility, clamp(uSpotShadowParams[shadowIndex].w, 0.0, 1.0));
+  }
+  return 1.0;
 }
 
 float sampleCSMShadow(vec3 worldPosition, vec3 worldNormal, float viewDepth) {
@@ -375,8 +448,10 @@ void main() {
     reflectionWeight += weight;
   }
   if (reflectionWeight > 0.0001) {
+    float reflectionCoverage = clamp(reflectionWeight, 0.0, 1.0);
     probeSpecular /= reflectionWeight;
-    color += probeSpecular * fresnelSchlick(nDotV, f0) * (1.0 - roughness * 0.55);
+    color += probeSpecular * fresnelSchlick(nDotV, f0) *
+      (1.0 - roughness * 0.55) * reflectionCoverage;
   }
   vec3 fAmbient = fresnelSchlick(nDotV, f0);
   vec3 diffuseAmbient = (1.0 - fAmbient) * (1.0 - metalness) * albedo / PI;
@@ -413,6 +488,8 @@ void main() {
     vec3 radiance = colorIntensity.rgb * colorIntensity.a * attenuation;
     if (uLightUsesCSM[i] > 0.5) {
       radiance *= sampleCSMShadow(worldPosition, worldNormal, -viewPosition.z);
+    } else if (positionType.w > 1.5) {
+      radiance *= sampleSpotShadow(worldPosition, worldNormal, i);
     }
     float nDotL = max(dot(n, lightDirection), 0.0);
     if (nDotL > 0.0) {
@@ -492,6 +569,15 @@ export class DeferredLightingPass extends Pass {
         uCSMCascadeRanges: { value: Array.from({ length: 4 }, () => new THREE.Vector2()) },
         uCSMShadowMapSizes: { value: Array.from({ length: 4 }, () => new THREE.Vector2(1, 1)) },
         uCSMShadowParams: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uSpotShadowMap0: { value: null },
+        uSpotShadowMap1: { value: null },
+        uSpotShadowMap2: { value: null },
+        uSpotShadowMap3: { value: null },
+        uSpotShadowMatrices: { value: Array.from({ length: 4 }, () => new THREE.Matrix4()) },
+        uSpotShadowMapSizes: { value: Array.from({ length: 4 }, () => new THREE.Vector2(1, 1)) },
+        uSpotShadowParams: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uSpotShadowLightIndices: { value: new Array<number>(4).fill(-1) },
+        uSpotShadowCount: { value: 0 },
         uIrradianceProbePositionRadius: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
         uLocalIrradianceSH: { value: Array.from({ length: 72 }, () => new THREE.Vector3()) },
         uLocalIrradianceProbeCount: { value: 0 },
@@ -544,6 +630,10 @@ export class DeferredLightingPass extends Pass {
     return this.currentReflectionProbeCount;
   }
 
+  get spotShadowCount(): number {
+    return this.material.uniforms.uSpotShadowCount.value as number;
+  }
+
   setGIProbeVolume(volume: import('./GIProbeVolume').GIProbeVolume | null): void {
     this.material.uniforms.uGIProbeEnabled.value = volume && !volume.isDisposed ? 1 : 0;
     this.material.uniforms.tGIProbeSHData.value = volume && !volume.isDisposed ? volume.shTexture : null;
@@ -581,6 +671,24 @@ export class DeferredLightingPass extends Pass {
       this.material.uniforms.uCSMShadowMap2,
       this.material.uniforms.uCSMShadowMap3,
     ];
+    const spotMapUniforms = [
+      this.material.uniforms.uSpotShadowMap0,
+      this.material.uniforms.uSpotShadowMap1,
+      this.material.uniforms.uSpotShadowMap2,
+      this.material.uniforms.uSpotShadowMap3,
+    ];
+    const spotMatrices = this.material.uniforms.uSpotShadowMatrices.value as THREE.Matrix4[];
+    const spotMapSizes = this.material.uniforms.uSpotShadowMapSizes.value as THREE.Vector2[];
+    const spotParams = this.material.uniforms.uSpotShadowParams.value as THREE.Vector4[];
+    const spotLightIndices = this.material.uniforms.uSpotShadowLightIndices.value as number[];
+    for (let i = 0; i < 4; i++) {
+      spotMapUniforms[i].value = null;
+      spotMatrices[i].identity();
+      spotMapSizes[i].set(1, 1);
+      spotParams[i].set(0, 0, 0, 0);
+      spotLightIndices[i] = -1;
+    }
+    this.material.uniforms.uSpotShadowCount.value = 0;
     const csmAvailable = [false, false, false, false];
     for (let i = 0; i < MAX_DEFERRED_LIGHTS; i++) lightUsesCSM[i] = 0;
     for (let i = 0; i < 4; i++) {
@@ -607,6 +715,21 @@ export class DeferredLightingPass extends Pass {
     let shIntensity = 0;
     let probeCount = 0;
     let lightCount = 0;
+    type DeferredLightCandidate = {
+      light: THREE.Light & {
+        isDirectionalLight?: boolean;
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        distance?: number;
+        decay?: number;
+        angle?: number;
+        penumbra?: number;
+        target?: THREE.Object3D;
+      };
+      score: number;
+      distanceSquared: number;
+    };
+    const lightCandidates: DeferredLightCandidate[] = [];
     const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
     const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number; boxHalfExtents: THREE.Vector3 | null }> = [];
 
@@ -711,15 +834,65 @@ export class DeferredLightingPass extends Pass {
         }
       }
 
-      if (lightCount >= MAX_DEFERRED_LIGHTS) return;
       if (!light.isDirectionalLight && !light.isPointLight && !light.isSpotLight) return;
       // CSM creates one directional light per cascade. The deferred path uses
       // one representative direct-light entry instead of summing all cascades.
       if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex !== 0) return;
 
-      let type = 0;
+      let distanceSquared = 0;
+      let attenuation = 1;
       if (light.isDirectionalLight) {
-        type = 0;
+        light.getWorldPosition(worldPosition);
+      } else {
+        light.getWorldPosition(worldPosition);
+        distanceSquared = worldPosition.distanceToSquared(cameraWorldPosition);
+        const distanceToCamera = Math.sqrt(distanceSquared);
+        const range = light.distance ?? 0;
+        const decay = Math.max(light.decay ?? 2, 0);
+        if (range > 0) {
+          const normalizedDistance = distanceToCamera / range;
+          const cutoff = Math.max(1 - Math.pow(normalizedDistance, 4), 0);
+          attenuation *= cutoff * cutoff;
+        }
+        attenuation /= Math.max(Math.pow(Math.max(distanceToCamera, 0.1), decay), 0.01);
+
+        if (light.isSpotLight) {
+          light.getWorldDirection(worldDirection);
+          viewDirection.copy(cameraWorldPosition).sub(worldPosition);
+          if (viewDirection.lengthSq() > 1e-8) viewDirection.normalize();
+          const spot = light as THREE.SpotLight;
+          const outer = Math.cos(spot.angle);
+          const inner = Math.cos(spot.angle * (1 - spot.penumbra));
+          const cone = THREE.MathUtils.smoothstep(worldDirection.dot(viewDirection), outer, inner);
+          // Keep a small floor because camera direction is only a proxy for
+          // illumination on visible surfaces, not a complete light-volume test.
+          attenuation *= Math.max(cone, 0.05);
+        }
+      }
+
+      const luminance = light.color.r * 0.2126 + light.color.g * 0.7152 + light.color.b * 0.0722;
+      const globalLightBias = light.isDirectionalLight ? 1.5 : 1;
+      const csmLightBias = light.userData.aetherCSMCascade ? 2 : 1;
+      const score = Math.max(light.intensity, 0) * Math.max(luminance, 0) *
+        attenuation * globalLightBias * csmLightBias;
+      lightCandidates.push({
+        light,
+        score,
+        distanceSquared,
+      });
+    });
+
+    // Scene traversal order should not decide which lights survive the fixed
+    // shader limit. Rank by approximate visible contribution, then distance.
+    lightCandidates.sort((a, b) =>
+      b.score - a.score || a.distanceSquared - b.distanceSquared,
+    );
+    const selectedLights = lightCandidates.slice(0, MAX_DEFERRED_LIGHTS);
+    lightCount = selectedLights.length;
+
+    for (let lightIndex = 0; lightIndex < lightCount; lightIndex++) {
+      const light = selectedLights[lightIndex].light;
+      if (light.isDirectionalLight) {
         light.getWorldPosition(worldPosition);
         if (light.target) {
           light.target.getWorldPosition(targetPosition);
@@ -728,33 +901,48 @@ export class DeferredLightingPass extends Pass {
           worldDirection.set(0, 1, 0);
         }
         viewDirection.copy(worldDirection).transformDirection(inverseView);
-        positions[lightCount].set(viewDirection.x, viewDirection.y, viewDirection.z, type);
+        positions[lightIndex].set(viewDirection.x, viewDirection.y, viewDirection.z, 0);
       } else {
-        type = light.isSpotLight ? 2 : 1;
+        const type = light.isSpotLight ? 2 : 1;
         light.getWorldPosition(worldPosition);
         viewPosition.copy(worldPosition).applyMatrix4(inverseView);
-        positions[lightCount].set(viewPosition.x, viewPosition.y, viewPosition.z, type);
+        positions[lightIndex].set(viewPosition.x, viewPosition.y, viewPosition.z, type);
         if (light.isSpotLight) {
           light.getWorldDirection(worldDirection);
           viewDirection.copy(worldDirection).transformDirection(inverseView);
           const spot = light as THREE.SpotLight;
-          directions[lightCount].set(
+          directions[lightIndex].set(
             viewDirection.x,
             viewDirection.y,
             viewDirection.z,
             Math.cos(spot.angle),
           );
-          penumbras[lightCount] = Math.cos(spot.angle * (1 - spot.penumbra));
+          penumbras[lightIndex] = Math.cos(spot.angle * (1 - spot.penumbra));
         }
-        distanceDecay[lightCount].set(light.distance ?? 0, light.decay ?? 2);
+        distanceDecay[lightIndex].set(light.distance ?? 0, light.decay ?? 2);
       }
 
-      colors[lightCount].set(light.color.r, light.color.g, light.color.b, light.intensity);
-      if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex === 0) {
-        lightUsesCSM[lightCount] = 1;
+      colors[lightIndex].set(light.color.r, light.color.g, light.color.b, light.intensity);
+      if (light.isSpotLight && (light as THREE.SpotLight).castShadow &&
+          this.material.uniforms.uSpotShadowCount.value < 4) {
+        const spot = light as THREE.SpotLight;
+        const depthTexture = spot.shadow.map?.depthTexture;
+        if (depthTexture && depthTexture.compareFunction !== null) {
+          const shadowIndex = this.material.uniforms.uSpotShadowCount.value as number;
+          spotMapUniforms[shadowIndex].value = depthTexture;
+          spotMatrices[shadowIndex].copy(spot.shadow.matrix);
+          spotMapSizes[shadowIndex].copy(spot.shadow.mapSize);
+          spotParams[shadowIndex].set(
+            spot.shadow.bias, spot.shadow.normalBias, spot.shadow.radius, spot.shadow.intensity,
+          );
+          spotLightIndices[shadowIndex] = lightIndex;
+          this.material.uniforms.uSpotShadowCount.value = shadowIndex + 1;
+        }
       }
-      lightCount++;
-    });
+      if (light.userData.aetherCSMCascade && light.userData.aetherCascadeIndex === 0) {
+        lightUsesCSM[lightIndex] = 1;
+      }
+    }
 
     this.material.uniforms.uLightCount.value = lightCount;
     this.material.uniforms.uAmbientColor.value.copy(ambient);
@@ -790,7 +978,15 @@ export class DeferredLightingPass extends Pass {
     }
     this.material.uniforms.uLocalIrradianceProbeCount.value = localProbeCount;
 
-    reflectionProbes.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    reflectionProbes.sort((a, b) => {
+      const influenceA = reflectionProbeInfluenceAtPosition(
+        cameraWorldPosition, a.position, a.radius, a.boxHalfExtents,
+      );
+      const influenceB = reflectionProbeInfluenceAtPosition(
+        cameraWorldPosition, b.position, b.radius, b.boxHalfExtents,
+      );
+      return influenceB - influenceA || a.distanceSquared - b.distanceSquared;
+    });
     const reflectionCount = Math.min(2, reflectionProbes.length);
     const reflectionPositions = this.material.uniforms.uReflectionProbePositionRadius.value as THREE.Vector4[];
     const reflectionBoxHalfExtents = this.material.uniforms.uReflectionProbeBoxHalfExtents.value as THREE.Vector3[];

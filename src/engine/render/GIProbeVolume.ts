@@ -7,6 +7,8 @@ export interface GIProbeVolumeOptions {
   captureResolution?: number;
   captureRadius?: number;
   leakReduction?: number;
+  /** Uniform visibility rays per probe: 14, 26, 42, or 64. */
+  occlusionSamples?: 14 | 26 | 42 | 64;
 }
 
 export interface GIProbeOcclusion {
@@ -20,15 +22,17 @@ export interface GIProbeInterpolationWeight {
   weight: number;
 }
 
-const OCCLUSION_SAMPLE_DIRECTIONS: readonly THREE.Vector3[] = [
-  new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
-  new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0),
-  new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
-  new THREE.Vector3(1, 1, 1).normalize(), new THREE.Vector3(1, 1, -1).normalize(),
-  new THREE.Vector3(1, -1, 1).normalize(), new THREE.Vector3(1, -1, -1).normalize(),
-  new THREE.Vector3(-1, 1, 1).normalize(), new THREE.Vector3(-1, 1, -1).normalize(),
-  new THREE.Vector3(-1, -1, 1).normalize(), new THREE.Vector3(-1, -1, -1).normalize(),
-];
+function createOcclusionSampleDirections(count: number): THREE.Vector3[] {
+  const directions: THREE.Vector3[] = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (let index = 0; index < count; index++) {
+    const y = 1 - 2 * (index + 0.5) / count;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    const angle = index * goldenAngle;
+    directions.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
+  }
+  return directions;
+}
 
 /**
  * Regular, automatically placed irradiance-probe volume.
@@ -45,6 +49,8 @@ export class GIProbeVolume {
   readonly captureResolution: number;
   readonly captureRadius: number;
   readonly leakReduction: number;
+  readonly occlusionSampleCount: 14 | 26 | 42 | 64;
+  private readonly occlusionSampleDirections: THREE.Vector3[];
   readonly probePositions: THREE.Vector3[] = [];
   readonly shTexture: THREE.DataTexture;
   readonly occlusionTexture: THREE.DataTexture;
@@ -99,6 +105,10 @@ export class GIProbeVolume {
     if (!Number.isFinite(leakReduction) || leakReduction < 0 || leakReduction > 1) {
       throw new RangeError('leakReduction must be in [0, 1].');
     }
+    const occlusionSampleCount = options.occlusionSamples ?? 42;
+    if (![14, 26, 42, 64].includes(occlusionSampleCount)) {
+      throw new RangeError('occlusionSamples must be 14, 26, 42, or 64.');
+    }
 
     this.bounds = bounds;
     this.spacing = spacing;
@@ -106,6 +116,8 @@ export class GIProbeVolume {
     this.captureResolution = captureResolution;
     this.captureRadius = captureRadius;
     this.leakReduction = leakReduction;
+    this.occlusionSampleCount = occlusionSampleCount;
+    this.occlusionSampleDirections = createOcclusionSampleDirections(occlusionSampleCount);
 
     for (let z = 0; z < resolution.z; z++) {
       for (let y = 0; y < resolution.y; y++) {
@@ -236,7 +248,8 @@ export class GIProbeVolume {
 
   /**
    * Estimates probe visibility and a bent normal from scene geometry.
-   * The 14 fixed directions keep the result deterministic across captures.
+   * Uniform Fibonacci-sphere directions reduce directional bias. Higher sample
+   * counts improve thin-wall and corner visibility at additional bake-time cost.
    */
   estimateOcclusion(
     position: THREE.Vector3,
@@ -254,14 +267,39 @@ export class GIProbeVolume {
     const raycaster = new THREE.Raycaster();
     raycaster.near = 0.01;
     raycaster.far = maxDistance;
+    const intersections: THREE.Intersection[] = [];
+    const originalSides: Array<{ material: THREE.Material; side: THREE.Side }> = [];
+    // Probe rays represent visibility from both sides of a closed wall. Three.js
+    // mesh raycasting respects material.side, so temporarily make opaque blocker
+    // surfaces double-sided and restore every material before returning.
+    for (const root of occluders) {
+      root.traverse(object => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const material of materials) {
+          if (material.transparent || material.side === THREE.DoubleSide) continue;
+          originalSides.push({ material, side: material.side });
+          material.side = THREE.DoubleSide;
+        }
+      });
+    }
+
     let visibilitySum = 0;
     const bentNormal = new THREE.Vector3();
-    for (const direction of OCCLUSION_SAMPLE_DIRECTIONS) {
-      raycaster.set(position, direction);
-      const hit = raycaster.intersectObjects(occluders, true)[0];
-      const openness = hit ? THREE.MathUtils.clamp(hit.distance / maxDistance, 0, 1) : 1;
-      visibilitySum += openness;
-      bentNormal.addScaledVector(direction, openness);
+    try {
+      for (const direction of this.occlusionSampleDirections) {
+        raycaster.set(position, direction);
+        const blocked = raycaster.intersectObjects(occluders, true, intersections).length > 0;
+        intersections.length = 0;
+        // Visibility is a first-hit test, not a normalized blocker distance.
+        // Treating a close wall as fractionally visible was leaking GI through it.
+        const openness = blocked ? 0 : 1;
+        visibilitySum += openness;
+        bentNormal.addScaledVector(direction, openness);
+      }
+    } finally {
+      for (const entry of originalSides) entry.material.side = entry.side;
     }
     const bentNormalStrength = THREE.MathUtils.clamp(
       bentNormal.length() / Math.max(visibilitySum, 1e-6), 0, 1,
@@ -269,7 +307,7 @@ export class GIProbeVolume {
     if (bentNormal.lengthSq() < 1e-8) bentNormal.set(0, 1, 0);
     else bentNormal.normalize();
     return {
-      visibility: visibilitySum / OCCLUSION_SAMPLE_DIRECTIONS.length,
+      visibility: visibilitySum / this.occlusionSampleDirections.length,
       bentNormal,
       bentNormalStrength,
     };

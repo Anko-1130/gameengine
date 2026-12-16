@@ -29,6 +29,12 @@ export class CascadedShadowSystem {
   private normalBias: number;
   private filterRadius: number;
   private stabilize: boolean;
+  private readonly stabilizationRight = new THREE.Vector3();
+  private readonly stabilizationUp = new THREE.Vector3();
+  private readonly stabilizationWorldPosition = new THREE.Vector3();
+  private readonly stabilizationSnappedPosition = new THREE.Vector3();
+  private readonly stabilizationDelta = new THREE.Vector3();
+  private readonly stabilizationLocalPosition = new THREE.Vector3();
 
   constructor(camera: THREE.Camera, scene: THREE.Scene, options: CascadedShadowOptions = {}) {
     const cascades = options.cascades ?? 3;
@@ -163,12 +169,12 @@ export class CascadedShadowSystem {
   }
 
   private stabilizeShadowCameras(): void {
-    const right = new THREE.Vector3();
-    const up = new THREE.Vector3();
-    const worldPosition = new THREE.Vector3();
-    const snappedPosition = new THREE.Vector3();
-    const delta = new THREE.Vector3();
-    const localPosition = new THREE.Vector3();
+    const right = this.stabilizationRight;
+    const up = this.stabilizationUp;
+    const worldPosition = this.stabilizationWorldPosition;
+    const snappedPosition = this.stabilizationSnappedPosition;
+    const delta = this.stabilizationDelta;
+    const localPosition = this.stabilizationLocalPosition;
     for (const light of this.csm.lights) {
       const shadowCamera = light.shadow.camera as THREE.OrthographicCamera;
       if (!shadowCamera.isOrthographicCamera) continue;
@@ -183,8 +189,10 @@ export class CascadedShadowSystem {
       const mapHeight = Math.max(light.shadow.mapSize.y, 1);
       const texelX = width / mapWidth;
       const texelY = height / mapHeight;
-      const offsetX = Math.round(worldPosition.dot(right) / texelX) * texelX - worldPosition.dot(right);
-      const offsetY = Math.round(worldPosition.dot(up) / texelY) * texelY - worldPosition.dot(up);
+      const projectedX = worldPosition.dot(right);
+      const projectedY = worldPosition.dot(up);
+      const offsetX = Math.round(projectedX / texelX) * texelX - projectedX;
+      const offsetY = Math.round(projectedY / texelY) * texelY - projectedY;
       delta.copy(right).multiplyScalar(offsetX).addScaledVector(up, offsetY);
       if (delta.lengthSq() <= 1e-12) continue;
       snappedPosition.copy(worldPosition).add(delta);

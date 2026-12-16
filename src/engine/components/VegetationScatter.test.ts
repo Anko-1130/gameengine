@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { VegetationScatter } from './VegetationScatter';
+import { applyVegetationDensityScale, VegetationScatter } from './VegetationScatter';
 
 describe('VegetationScatter foliage shading', () => {
   it('creates an owned double-sided foliage material without mutating the source material', () => {
@@ -58,11 +58,13 @@ describe('VegetationScatter foliage shading', () => {
     const material = batch.mesh.material as THREE.Material;
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <begin_vertex>',
+      vertexShader: '#include <common>\n#include <uv_vertex>\n#include <defaultnormal_vertex>\n#include <begin_vertex>',
       fragmentShader: '#include <common>\n#include <lights_fragment_end>',
     };
     material.onBeforeCompile(shader as never, {} as never);
     expect(shader.vertexShader).toContain('aetherWindTime');
+    expect(shader.vertexShader).toContain('aetherWindNormalSlopeX');
+    expect(shader.vertexShader).toContain('objectNormal.x -= aetherWindNormalSlopeX');
     expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
     expect(shader.fragmentShader).toContain('aetherFoliageBackLighting');
 
@@ -80,6 +82,31 @@ describe('VegetationScatter foliage shading', () => {
     batch.dispose();
     geometry.dispose();
     sourceMaterial.dispose();
+  });
+
+  it('applies reversible density tiers without rebuilding instance transforms', () => {
+    const geometry = new THREE.ConeGeometry(0.2, 1, 5);
+    const material = new THREE.MeshStandardMaterial();
+    const batch = VegetationScatter.create(geometry, material, {
+      count: 16,
+      areaX: 8,
+      areaZ: 8,
+      heightAt: () => 0,
+    });
+    const root = new THREE.Group();
+    root.add(batch.createObject());
+
+    applyVegetationDensityScale(root, 0.5);
+    expect(batch.mesh.count).toBe(8);
+    applyVegetationDensityScale(root, 0.25);
+    expect(batch.mesh.count).toBe(4);
+    applyVegetationDensityScale(root, 1);
+    expect(batch.mesh.count).toBe(16);
+    expect(() => applyVegetationDensityScale(root, 1.5)).toThrow(RangeError);
+
+    batch.dispose();
+    geometry.dispose();
+    material.dispose();
   });
 
   it('rejects invalid foliage transmission settings', () => {
