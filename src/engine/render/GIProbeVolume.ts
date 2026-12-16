@@ -7,6 +7,8 @@ export interface GIProbeVolumeOptions {
   captureResolution?: number;
   captureRadius?: number;
   leakReduction?: number;
+  /** Uniform visibility rays per probe: 14, 26, 42, or 64. */
+  occlusionSamples?: 14 | 26 | 42 | 64;
 }
 
 export interface GIProbeOcclusion {
@@ -20,15 +22,17 @@ export interface GIProbeInterpolationWeight {
   weight: number;
 }
 
-const OCCLUSION_SAMPLE_DIRECTIONS: readonly THREE.Vector3[] = [
-  new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
-  new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0),
-  new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
-  new THREE.Vector3(1, 1, 1).normalize(), new THREE.Vector3(1, 1, -1).normalize(),
-  new THREE.Vector3(1, -1, 1).normalize(), new THREE.Vector3(1, -1, -1).normalize(),
-  new THREE.Vector3(-1, 1, 1).normalize(), new THREE.Vector3(-1, 1, -1).normalize(),
-  new THREE.Vector3(-1, -1, 1).normalize(), new THREE.Vector3(-1, -1, -1).normalize(),
-];
+function createOcclusionSampleDirections(count: number): THREE.Vector3[] {
+  const directions: THREE.Vector3[] = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (let index = 0; index < count; index++) {
+    const y = 1 - 2 * (index + 0.5) / count;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    const angle = index * goldenAngle;
+    directions.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
+  }
+  return directions;
+}
 
 /**
  * Regular, automatically placed irradiance-probe volume.
@@ -45,6 +49,8 @@ export class GIProbeVolume {
   readonly captureResolution: number;
   readonly captureRadius: number;
   readonly leakReduction: number;
+  readonly occlusionSampleCount: 14 | 26 | 42 | 64;
+  private readonly occlusionSampleDirections: THREE.Vector3[];
   readonly probePositions: THREE.Vector3[] = [];
   readonly shTexture: THREE.DataTexture;
   readonly occlusionTexture: THREE.DataTexture;
@@ -99,6 +105,10 @@ export class GIProbeVolume {
     if (!Number.isFinite(leakReduction) || leakReduction < 0 || leakReduction > 1) {
       throw new RangeError('leakReduction must be in [0, 1].');
     }
+    const occlusionSampleCount = options.occlusionSamples ?? 42;
+    if (![14, 26, 42, 64].includes(occlusionSampleCount)) {
+      throw new RangeError('occlusionSamples must be 14, 26, 42, or 64.');
+    }
 
     this.bounds = bounds;
     this.spacing = spacing;
@@ -106,6 +116,8 @@ export class GIProbeVolume {
     this.captureResolution = captureResolution;
     this.captureRadius = captureRadius;
     this.leakReduction = leakReduction;
+    this.occlusionSampleCount = occlusionSampleCount;
+    this.occlusionSampleDirections = createOcclusionSampleDirections(occlusionSampleCount);
 
     for (let z = 0; z < resolution.z; z++) {
       for (let y = 0; y < resolution.y; y++) {
@@ -236,7 +248,8 @@ export class GIProbeVolume {
 
   /**
    * Estimates probe visibility and a bent normal from scene geometry.
-   * The 14 fixed directions keep the result deterministic across captures.
+   * Uniform Fibonacci-sphere directions reduce directional bias. Higher sample
+   * counts improve thin-wall and corner visibility at additional bake-time cost.
    */
   estimateOcclusion(
     position: THREE.Vector3,
@@ -256,7 +269,7 @@ export class GIProbeVolume {
     raycaster.far = maxDistance;
     let visibilitySum = 0;
     const bentNormal = new THREE.Vector3();
-    for (const direction of OCCLUSION_SAMPLE_DIRECTIONS) {
+    for (const direction of this.occlusionSampleDirections) {
       raycaster.set(position, direction);
       const hit = raycaster.intersectObjects(occluders, true)[0];
       const openness = hit ? THREE.MathUtils.clamp(hit.distance / maxDistance, 0, 1) : 1;
@@ -269,7 +282,7 @@ export class GIProbeVolume {
     if (bentNormal.lengthSq() < 1e-8) bentNormal.set(0, 1, 0);
     else bentNormal.normalize();
     return {
-      visibility: visibilitySum / OCCLUSION_SAMPLE_DIRECTIONS.length,
+      visibility: visibilitySum / this.occlusionSampleDirections.length,
       bentNormal,
       bentNormalStrength,
     };
