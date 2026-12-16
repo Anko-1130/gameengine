@@ -10,7 +10,8 @@ describe('WebGPU vegetation compaction shader', () => {
   it('performs frustum sphere rejection and atomically compacts visible ids', () => {
     const shader = buildVegetationCompactionWGSL();
     expect(shader).toContain('@compute @workgroup_size(128)');
-    expect(shader).toContain('atomicAdd(&drawArgs.instanceCount, 1u)');
+    expect(shader).toContain('atomicCompareExchangeWeak');
+    expect(shader).toContain('compactedIndex >= parameters.y');
     expect(shader).toContain('visibleIndices[compactedIndex] = instanceIndex');
   });
 
@@ -68,6 +69,11 @@ describe('WebGPU vegetation compaction shader', () => {
     const compaction = new WebGPUVegetationCompaction(device, 8);
     const encoder = { beginComputePass: () => { throw new Error('must not dispatch'); } };
     expect(() => compaction.encode(encoder, new Float32Array(3), new Float32Array(24), 3)).toThrow(RangeError);
+    const invalidBounds = new Float32Array([0, 0, 0, -1]);
+    expect(() => compaction.encode(encoder, invalidBounds, new Float32Array(24), 3)).toThrow(RangeError);
+    const nonFiniteBounds = new Float32Array([0, 0, Number.NaN, 1]);
+    expect(() => compaction.encode(encoder, nonFiniteBounds, new Float32Array(24), 3)).toThrow(RangeError);
+    expect(() => compaction.encode(encoder, new Float32Array(4), new Float32Array(24), 0x1_0000_0000)).toThrow(RangeError);
     compaction.dispose();
     compaction.dispose();
     expect(() => compaction.encode(encoder, new Float32Array(0), new Float32Array(24), 3)).toThrow();
