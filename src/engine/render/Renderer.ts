@@ -797,6 +797,7 @@ export class EngineRenderer {
         }
       });
       this.cascadedShadows.registerObject(visualRoot);
+      applyVegetationDensityScale(visualRoot, this.currentRadianceBudget.vegetationDensityScale);
     } else if (instanced) {
       instanced.commit();
     }
