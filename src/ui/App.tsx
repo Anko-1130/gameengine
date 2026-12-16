@@ -29,7 +29,7 @@ export default function App() {
   const inputRef = useRef<EngineInput | null>(null);
   const heroBodyRef = useRef<PhysicsBodyBinding | null>(null);
   const [tab, setTab] = useState<Tab>('scene');
-  const [quality, setQuality] = useState<RenderQuality>('balanced');
+  const [quality, setQuality] = useState<RenderQuality>('high');
   const [toolMode, setToolMode] = useState<TransformMode>('translate');
   const [bloom, setBloom] = useState(true);
   const [ssr, setSsr] = useState(true);
@@ -69,7 +69,7 @@ export default function App() {
     let physics: PhysicsWorld | null = null;
     let giVolume: GIProbeVolume | null = null;
     const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
-    const renderer = new EngineRenderer(canvas, RENDER_PROFILES.balanced);
+    const renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
     const input = new EngineInput(window);
     engineRef.current = engine;
     rendererRef.current = renderer;
