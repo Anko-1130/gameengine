@@ -12,7 +12,7 @@ namespace Aether.Graphics
     [DisallowMultipleComponent]
     public sealed class AetherInstancedVegetation : MonoBehaviour
     {
-        private const int MaxInstancesPerDraw = 1023;
+        private const int MaxInstancesPerDraw = 511;
 
         [Header("Rendering")]
         [SerializeField] private Mesh mesh;
