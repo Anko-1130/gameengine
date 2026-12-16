@@ -82,10 +82,10 @@ uniform vec4 uLocalLightPositionRange[4];
 uniform vec4 uLocalLightColorIntensity[4];
 uniform vec4 uLocalLightDirectionCone[4];
 uniform int uLocalLightType[4];
-uniform sampler2D uVolumetricShadowMap0;
-uniform sampler2D uVolumetricShadowMap1;
-uniform sampler2D uVolumetricShadowMap2;
-uniform sampler2D uVolumetricShadowMap3;
+uniform sampler2DShadow uVolumetricShadowMap0;
+uniform sampler2DShadow uVolumetricShadowMap1;
+uniform sampler2DShadow uVolumetricShadowMap2;
+uniform sampler2DShadow uVolumetricShadowMap3;
 uniform mat4 uVolumetricShadowMatrix[4];
 uniform vec2 uVolumetricCascadeRanges[4];
 uniform vec2 uVolumetricShadowMapSizes[4];
@@ -117,11 +117,11 @@ float henyeyGreenstein(float cosineAngle, float g) {
   float denominator = pow(max(1.0 + g2 - 2.0 * g * cosineAngle, 0.001), 1.5);
   return (1.0 - g2) / (12.5663706144 * denominator);
 }
-float readVolumetricShadowDepth(int cascadeIndex, vec2 uv) {
-  if (cascadeIndex == 0) return texture2D(uVolumetricShadowMap0, uv).r;
-  if (cascadeIndex == 1) return texture2D(uVolumetricShadowMap1, uv).r;
-  if (cascadeIndex == 2) return texture2D(uVolumetricShadowMap2, uv).r;
-  return texture2D(uVolumetricShadowMap3, uv).r;
+float sampleVolumetricShadow(int cascadeIndex, vec3 coordinate) {
+  if (cascadeIndex == 0) return texture2D(uVolumetricShadowMap0, coordinate);
+  if (cascadeIndex == 1) return texture2D(uVolumetricShadowMap1, coordinate);
+  if (cascadeIndex == 2) return texture2D(uVolumetricShadowMap2, coordinate);
+  return texture2D(uVolumetricShadowMap3, coordinate);
 }
 float volumetricDirectionalVisibility(vec3 worldPosition) {
   if (uVolumetricShadowCascadeCount <= 0) return 1.0;
@@ -147,8 +147,10 @@ float volumetricDirectionalVisibility(vec3 worldPosition) {
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
       vec2 sampleUv = coordinate.xy + vec2(float(x), float(y)) * texel * max(radius, 0.5);
-      float storedDepth = readVolumetricShadowDepth(cascadeIndex, sampleUv);
-      visibility += coordinate.z - uVolumetricShadowParams[cascadeIndex].x <= storedDepth ? 1.0 : 0.0;
+      vec3 compareCoordinate = vec3(
+        sampleUv, coordinate.z - uVolumetricShadowParams[cascadeIndex].x
+      );
+      visibility += sampleVolumetricShadow(cascadeIndex, compareCoordinate);
     }
   }
   visibility /= 9.0;
@@ -420,7 +422,8 @@ export class VolumetricFogPass extends Pass {
         const index = Number(light.userData.aetherCascadeIndex);
         const shadow = (light as THREE.DirectionalLight).shadow;
         const depthTexture = shadow?.map?.depthTexture;
-        if (depthTexture && Number.isInteger(index) && index >= 0 && index < 4) {
+        if (depthTexture && depthTexture.compareFunction !== null &&
+            Number.isInteger(index) && index >= 0 && index < 4) {
           cascades.push({
             index,
             texture: depthTexture,
@@ -469,7 +472,7 @@ export class VolumetricFogPass extends Pass {
         const light = object as THREE.DirectionalLight;
         if (!light.isDirectionalLight || !light.castShadow) return;
         const depthTexture = light.shadow.map?.depthTexture;
-        if (!depthTexture) return;
+        if (!depthTexture || depthTexture.compareFunction === null) return;
         cascades.push({
           index: 0,
           texture: depthTexture,
