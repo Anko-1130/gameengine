@@ -306,6 +306,15 @@ export class VolumetricFogPass extends Pass {
     this.material.uniforms.uSampleCount.value = samples;
   }
 
+  /** Adjusts ray-march work under the shared frame budget. */
+  setBudgetSamples(samples: number): void {
+    if (!Number.isInteger(samples) || samples < 8 || samples > 48) {
+      throw new RangeError('Volumetric fog budget samples must be an integer from 8 to 48.');
+    }
+    this.settings.samples = samples;
+    this.material.uniforms.uSampleCount.value = samples;
+  }
+
   setSettings(settings: Partial<VolumetricFogSettings>): void {
     const next = validateVolumetricFogSettings({
       ...this.settings,
