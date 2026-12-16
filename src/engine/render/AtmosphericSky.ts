@@ -1,0 +1,169 @@
+import * as THREE from 'three';
+
+export interface AtmosphereLightingState {
+  daylight: number;
+  skyColor: THREE.Color;
+  groundColor: THREE.Color;
+  hemisphereIntensity: number;
+}
+
+/**
+ * Procedural Rayleigh/Mie sky dome.
+ *
+ * The shader is evaluated in world direction space, so camera translation does
+ * not create parallax. The dome is camera-centered and is intentionally kept
+ * out of the depth buffer. Sun direction is supplied by the active CSM light.
+ */
+export class AtmosphericSky {
+  readonly mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+  readonly sunDirection = new THREE.Vector3(0.3, 0.82, 0.48).normalize();
+  readonly state: AtmosphereLightingState = {
+    daylight: 1,
+    skyColor: new THREE.Color(0x91bce8),
+    groundColor: new THREE.Color(0x51483e),
+    hemisphereIntensity: 1.25,
+  };
+
+  private readonly cameraOffset = new THREE.Vector3();
+
+  constructor(radius = 900) {
+    if (!Number.isFinite(radius) || radius < 100) {
+      throw new RangeError('Atmosphere sky radius must be at least 100.');
+    }
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uSunDirection: { value: this.sunDirection },
+        uSunIntensity: { value: 18.0 },
+        uRayleighStrength: { value: 1.0 },
+        uMieStrength: { value: 0.85 },
+        uExposure: { value: 1.0 },
+      },
+      vertexShader: `
+varying vec3 vWorldDirection;
+void main() {
+  vWorldDirection = normalize(mat3(modelMatrix) * position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`,
+      fragmentShader: `
+uniform vec3 uSunDirection;
+uniform float uSunIntensity;
+uniform float uRayleighStrength;
+uniform float uMieStrength;
+uniform float uExposure;
+varying vec3 vWorldDirection;
+
+const float PI = 3.141592653589793;
+const vec3 BETA_R = vec3(5.8e-3, 13.5e-3, 33.1e-3);
+const vec3 BETA_M = vec3(21.0e-3);
+
+float rayleighPhase(float cosine) {
+  return 3.0 * (1.0 + cosine * cosine) / (16.0 * PI);
+}
+
+float miePhase(float cosine) {
+  const float g = 0.76;
+  float g2 = g * g;
+  float denominator = max(1.0 + g2 - 2.0 * g * cosine, 0.001);
+  return (1.0 - g2) / (4.0 * PI * pow(denominator, 1.5));
+}
+
+void main() {
+  vec3 viewDirection = normalize(vWorldDirection);
+  vec3 sunDirection = normalize(uSunDirection);
+  float mu = clamp(dot(viewDirection, sunDirection), -1.0, 1.0);
+  float elevation = clamp(sunDirection.y, -0.16, 1.0);
+  float daylight = smoothstep(-0.12, 0.16, elevation);
+
+  // A bounded optical path approximation avoids the horizon singularity of
+  // an infinite plane-parallel atmosphere while retaining the long-path glow.
+  float horizonPath = 1.0 / max(abs(viewDirection.y) + 0.12, 0.12);
+  float viewHeight = max(viewDirection.y, 0.0);
+  float zenithFade = pow(max(viewHeight, 0.0), 0.42);
+  vec3 transmittance = exp(-BETA_R * horizonPath * 0.42 - BETA_M * horizonPath * 0.12);
+
+  float phaseR = rayleighPhase(mu);
+  float phaseM = miePhase(mu);
+  vec3 rayleigh = (1.0 - transmittance) * vec3(0.34, 0.58, 1.0) *
+    phaseR * uRayleighStrength * 145.0;
+  vec3 mie = (1.0 - transmittance) * vec3(1.0, 0.72, 0.48) *
+    phaseM * uMieStrength * 2.6;
+
+  vec3 zenithColor = mix(vec3(0.006, 0.012, 0.035), vec3(0.035, 0.16, 0.43), daylight);
+  vec3 horizonColor = mix(vec3(0.018, 0.022, 0.045), vec3(0.72, 0.79, 0.88), daylight);
+  float horizonBlend = exp(-abs(viewDirection.y) * 3.2);
+  vec3 baseSky = mix(zenithColor * (0.45 + zenithFade), horizonColor, horizonBlend);
+
+  float sunset = (1.0 - smoothstep(-0.08, 0.24, elevation)) *
+    smoothstep(-0.28, -0.02, elevation);
+  vec3 sunsetTint = vec3(1.0, 0.34, 0.12);
+  vec3 inScattering = (rayleigh + mie) * uSunIntensity;
+  inScattering = mix(inScattering, inScattering * sunsetTint, sunset * 0.72);
+
+  float sunDisk = smoothstep(cos(0.0093), cos(0.00465), mu);
+  float sunHalo = pow(max(mu, 0.0), 48.0) * 0.12 +
+    pow(max(mu, 0.0), 9.0) * 0.025;
+  vec3 sunColor = mix(vec3(1.0, 0.35, 0.16), vec3(1.0, 0.91, 0.76),
+    smoothstep(-0.08, 0.28, elevation));
+  vec3 diskRadiance = sunColor * (sunDisk * 24.0 + sunHalo * uSunIntensity);
+
+  // Below the horizon the atmosphere transitions smoothly to a low-energy
+  // night sky instead of clamping to a flat daytime gradient.
+  vec3 nightFloor = vec3(0.0025, 0.004, 0.012) *
+    (0.35 + 0.65 * (1.0 - abs(viewDirection.y)));
+  vec3 skyRadiance = baseSky + inScattering + diskRadiance;
+  skyRadiance = mix(nightFloor + skyRadiance * 0.12, skyRadiance, daylight);
+  gl_FragColor = vec4(max(skyRadiance * uExposure, vec3(0.0)), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`,
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+      fog: false,
+      toneMapped: true,
+    });
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 24), material);
+    this.mesh.name = 'AETHER_PHYSICAL_ATMOSPHERE';
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = -1000;
+    this.mesh.matrixAutoUpdate = true;
+  }
+
+  update(cameraPosition: THREE.Vector3, sunDirection: THREE.Vector3): AtmosphereLightingState {
+    if (![cameraPosition.x, cameraPosition.y, cameraPosition.z,
+      sunDirection.x, sunDirection.y, sunDirection.z].every(Number.isFinite) ||
+      sunDirection.lengthSq() < 1e-8) {
+      throw new RangeError('Atmosphere camera and sun vectors must be finite and sun direction non-zero.');
+    }
+    this.cameraOffset.copy(cameraPosition);
+    this.mesh.position.copy(this.cameraOffset);
+    this.sunDirection.copy(sunDirection).normalize();
+    this.mesh.material.uniforms.uSunDirection.value.copy(this.sunDirection);
+
+    const elevation = this.sunDirection.y;
+    const daylight = THREE.MathUtils.smoothstep(elevation, -0.12, 0.16);
+    const dusk = (1 - THREE.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.32)) *
+      THREE.MathUtils.smoothstep(elevation, -0.3, 0.02);
+    this.state.daylight = daylight;
+    this.state.skyColor.setRGB(
+      THREE.MathUtils.lerp(0.012, 0.28, daylight) + dusk * 0.28,
+      THREE.MathUtils.lerp(0.018, 0.48, daylight) + dusk * 0.09,
+      THREE.MathUtils.lerp(0.045, 0.82, daylight) - dusk * 0.12,
+    );
+    this.state.groundColor.setRGB(
+      THREE.MathUtils.lerp(0.012, 0.22, daylight) + dusk * 0.035,
+      THREE.MathUtils.lerp(0.016, 0.17, daylight) + dusk * 0.012,
+      THREE.MathUtils.lerp(0.035, 0.12, daylight),
+    );
+    this.state.hemisphereIntensity = THREE.MathUtils.lerp(0.12, 1.35, daylight) +
+      dusk * 0.24;
+    return this.state;
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}
