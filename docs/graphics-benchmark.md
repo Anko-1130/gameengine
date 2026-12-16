@@ -23,6 +23,7 @@ GraphicsBenchmarkRunner measures a supplied render callback and reads WebGL2 EXT
 - Unity HDRP and Unreal must be measured on the same target machine using their installed runtimes; this repository cannot execute those runtimes in CI.
 - Fair comparisons require identical imported scene assets and matched settings. Publish both exact settings and image/performance results.
 - Temporal SSGI reprojects camera motion but does not yet have per-object motion vectors; moving objects can still produce temporal artifacts.
+- Volumetric fog is an optional depth-aware screen-space ray-march pass. It supports height density and Henyey-Greenstein phase scattering, but it is not a froxel volume, has no volumetric shadow injection, and requires the deferred depth buffer.
 - GI probe volume captures are queued progressively. Wait until readyProbeCount equals probeCount before measuring.
 - Box-projected reflection probes currently use world-axis-aligned boxes; oriented rotated boxes are not yet supported.
 
