@@ -60,6 +60,14 @@ export const RENDER_PROFILES: Record<RenderQuality, RenderProfile> = {
   high: { ...SEMI_REAL_PROFILE, shadowMapSize: 4096, pixelRatioCap: 2, bloomStrength: 0.16 },
 };
 
+/** Returns a defensive copy and rejects invalid values crossing JS/API boundaries. */
+export function getRenderProfile(quality: RenderQuality): RenderProfile {
+  if (!Object.prototype.hasOwnProperty.call(RENDER_PROFILES, quality)) {
+    throw new RangeError('Unknown render quality profile: ' + String(quality));
+  }
+  return { ...RENDER_PROFILES[quality] };
+}
+
 export class EngineRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly world = new THREE.Scene();
@@ -97,6 +105,7 @@ export class EngineRenderer {
   private deferredLightingEnabled = false;
   private deferredSSGIEnabled = true;
   private readonly renderGraph: RenderGraph;
+  private disposed = false;
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
   private readonly renderGraphResources = new Map<string, unknown>();
@@ -329,7 +338,7 @@ export class EngineRenderer {
 
   setQuality(quality: RenderQuality): void {
     this.activeQuality = quality;
-    this.profile = { ...RENDER_PROFILES[quality] };
+    this.profile = getRenderProfile(quality);
     this.renderer.toneMappingExposure = this.profile.exposure;
     this.renderer.shadowMap.enabled = this.profile.shadows;
     this.cascadedShadows.setEnabled(this.profile.shadows);
@@ -354,6 +363,7 @@ export class EngineRenderer {
   }
 
   setRenderScale(scale: number): void {
+    if (!Number.isFinite(scale)) throw new RangeError('Render scale must be finite.');
     const next = THREE.MathUtils.clamp(scale, 0.65, 1);
     if (Math.abs(next - this.renderScale) < 0.001) return;
     this.renderScale = next;
@@ -677,30 +687,49 @@ export class EngineRenderer {
   }
 
   async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
+    if (this.disposed) throw new Error('EngineRenderer has been disposed.');
     const hdr = await new RGBELoader().loadAsync(url);
-    hdr.mapping = THREE.EquirectangularReflectionMapping;
-    const target = this.pmrem.fromEquirectangular(hdr);
-    try {
-      await this.environmentIrradiance.updateFromTexture(hdr);
-    } catch {
-      // Keep the last valid diffuse probe if this device cannot read the capture target.
-    }
-
-    // PMREM is the roughness-filtered IBL representation. Keep the original
-    // HDR source for the visible sky so sharp sun discs, cloud edges and
-    // horizon detail are not constrained by the lower-resolution PMREM atlas.
-    this.world.environment = target.texture;
-    if (showAsBackground) {
-      const previousBackground = this.environmentBackgroundTexture;
-      this.environmentBackgroundTexture = hdr;
-      this.world.background = hdr;
-      if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
-    } else {
+    if (this.disposed) {
       hdr.dispose();
+      return;
     }
+    hdr.mapping = THREE.EquirectangularReflectionMapping;
+    let target: THREE.WebGLRenderTarget | null = null;
+    try {
+      target = this.pmrem.fromEquirectangular(hdr);
+      try {
+        await this.environmentIrradiance.updateFromTexture(hdr);
+      } catch {
+        // Keep the last valid diffuse probe if this device cannot read the capture target.
+      }
+      // An asynchronous HDR load may finish after the renderer has been torn down.
+      if (this.disposed) {
+        target.dispose();
+        hdr.dispose();
+        return;
+      }
 
-    this.environmentTarget?.dispose();
-    this.environmentTarget = target;
+      // PMREM is the roughness-filtered IBL representation. Keep the original
+      // HDR source for the visible sky so sharp sun discs, cloud edges and
+      // horizon detail are not constrained by the lower-resolution PMREM atlas.
+      this.world.environment = target.texture;
+      if (showAsBackground) {
+        const previousBackground = this.environmentBackgroundTexture;
+        this.environmentBackgroundTexture = hdr;
+        this.world.background = hdr;
+        if (previousBackground && previousBackground !== hdr) previousBackground.dispose();
+      } else {
+        hdr.dispose();
+      }
+
+      this.environmentTarget?.dispose();
+      this.environmentTarget = target;
+      target = null;
+    } catch (error) {
+      target?.dispose();
+      hdr.dispose();
+      throw error;
+    }
   }
 
   sync(scene: Scene): void {
@@ -869,6 +898,8 @@ export class EngineRenderer {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.transformControls.detach();
     this.transformControls.dispose();
     this.controls.dispose();
