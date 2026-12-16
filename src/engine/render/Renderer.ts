@@ -345,6 +345,11 @@ export class EngineRenderer {
       writes: ['backbuffer'],
       after: ['reflection-probes'],
       execute: () => {
+        this.deferredLightingPass.setCloudShadowMap(
+          this.atmosphereSky.cloudShadowTexture,
+          this.atmosphereSky.cloudShadowWorldScale,
+          0.68,
+        );
         this.motionVectorPass.enabled = this.deferredLightingEnabled &&
           this.deferredSSGIEnabled && this.deferredGBuffer.supported;
         this.deferredSSGIPass.setMotionVectorTexture(
