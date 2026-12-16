@@ -35,6 +35,7 @@ export class GraphicsBenchmarkRunner {
   readonly resolutionLabel: string;
 
   private readonly profiler: FrameProfiler;
+  private readonly previousInfoAutoReset: boolean;
   private readonly gl: WebGL2RenderingContext;
   private readonly timerExtension: DisjointTimerQueryWebGL2 | null;
   private readonly pendingQueries: WebGLQuery[] = [];
@@ -55,6 +56,8 @@ export class GraphicsBenchmarkRunner {
     this.qualityProfile = options.qualityProfile ?? 'high';
     this.resolutionLabel = options.resolutionLabel ?? '1920x1080';
     this.profiler = new FrameProfiler(this.sampleFrames);
+    this.previousInfoAutoReset = renderer.info.autoReset;
+    renderer.info.autoReset = false;
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     if (typeof this.gl.beginQuery !== 'function') {
       throw new Error('GraphicsBenchmarkRunner requires a WebGL2 renderer.');
@@ -86,6 +89,7 @@ export class GraphicsBenchmarkRunner {
   measureFrame(render: () => void, scene?: THREE.Scene): void {
     if (this.disposed) throw new Error('Benchmark runner has been disposed.');
     if (this.recordedFrames >= this.sampleFrames) return;
+    this.renderer.info.reset();
     const start = performance.now();
     this.beginGpuQuery();
     try {
@@ -114,6 +118,7 @@ export class GraphicsBenchmarkRunner {
         });
         this.recordedFrames++;
       }
+      this.renderer.info.reset();
     }
   }
 
@@ -144,6 +149,8 @@ export class GraphicsBenchmarkRunner {
     }
     for (const query of this.pendingQueries) this.gl.deleteQuery(query);
     this.pendingQueries.length = 0;
+    this.renderer.info.reset();
+    this.renderer.info.autoReset = this.previousInfoAutoReset;
   }
 
   private beginGpuQuery(): void {
@@ -185,7 +192,7 @@ export function graphicsBenchmarkReportsToCSV(reports: readonly GraphicsBenchmar
   const columns = [
     'engine', 'scene', 'qualityProfile', 'resolution', 'gpuTimerAvailable', 'sampleFrames',
     'cpuAvgMs', 'cpuP50Ms', 'cpuP95Ms', 'cpuP99Ms', 'gpuAvgMs', 'gpuP50Ms', 'gpuP95Ms',
-    'averageFps', 'drawCalls', 'triangles', 'geometries', 'textures',
+    'averageFps', 'drawCalls', 'triangles', 'geometries', 'textures', 'visibleObjects',
   ];
   const quote = (value: string | number | boolean | null): string => {
     const text = value === null ? '' : String(value);
@@ -200,7 +207,7 @@ export function graphicsBenchmarkReportsToCSV(reports: readonly GraphicsBenchmar
       metrics.cpuFrameMs.p99, metrics.gpuFrameMs?.average ?? null,
       metrics.gpuFrameMs?.p50 ?? null, metrics.gpuFrameMs?.p95 ?? null,
       metrics.averageFps, metrics.averageDrawCalls, metrics.averageTriangles,
-      metrics.averageGeometries, metrics.averageTextures,
+      metrics.averageGeometries, metrics.averageTextures, metrics.averageVisibleObjects,
     ].map(quote).join(',');
   });
   return [columns.map(quote).join(','), ...rows].join('\n');
