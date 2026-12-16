@@ -36,6 +36,80 @@ export interface VegetationScatterOptions {
   hueJitter?: number;
   wind?: VegetationWindOptions;
   foliage?: VegetationFoliageOptions;
+  /** GPU per-instance frustum rejection; enabled by default for vegetation batches. */
+  gpuCulling?: boolean;
+}
+
+function installVegetationGpuFrustumCulling(
+  mesh: THREE.InstancedMesh,
+  geometry: THREE.BufferGeometry,
+  materials: THREE.Material[],
+): (camera: THREE.Camera) => void {
+  geometry.computeBoundingSphere();
+  const geometryRadius = geometry.boundingSphere?.radius ?? 1;
+  const projectionView = new THREE.Matrix4();
+  const frustum = new THREE.Frustum();
+  const planes = Array.from({ length: 6 }, () => new THREE.Vector4());
+  const update = (camera: THREE.Camera): void => {
+    camera.updateMatrixWorld(true);
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    projectionView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projectionView);
+    for (let index = 0; index < 6; index++) {
+      const plane = frustum.planes[index];
+      planes[index].set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+    }
+    for (const material of materials) {
+      const shader = material.userData.aetherVegetationCullShader as {
+        uniforms: Record<string, { value: unknown }>;
+      } | undefined;
+      if (!shader) continue;
+      const target = shader.uniforms.aetherFrustumPlanes.value as THREE.Vector4[];
+      for (let index = 0; index < 6; index++) target[index].copy(planes[index]);
+    }
+  };
+  for (const material of materials) {
+    const originalCompile = material.onBeforeCompile;
+    const originalCacheKey = material.customProgramCacheKey;
+    material.onBeforeCompile = (shader, renderer) => {
+      originalCompile.call(material, shader, renderer);
+      shader.uniforms.aetherFrustumPlanes = {
+        value: Array.from({ length: 6 }, () => new THREE.Vector4()),
+      };
+      shader.uniforms.aetherCullRadius = { value: geometryRadius };
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        `#include <common>
+uniform vec4 aetherFrustumPlanes[6];
+uniform float aetherCullRadius;`,
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+#ifdef USE_INSTANCING
+  vec4 aetherInstanceWorldCenter = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  float aetherModelScale = max(length(modelMatrix[0].xyz),
+    max(length(modelMatrix[1].xyz), length(modelMatrix[2].xyz)));
+  float aetherInstanceScale = max(length(instanceMatrix[0].xyz),
+    max(length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)));
+  float aetherInstanceRadius = aetherCullRadius * aetherModelScale * aetherInstanceScale;
+  bool aetherInstanceVisible = true;
+  for (int aetherPlaneIndex = 0; aetherPlaneIndex < 6; aetherPlaneIndex++) {
+    if (dot(aetherFrustumPlanes[aetherPlaneIndex].xyz, aetherInstanceWorldCenter.xyz) +
+        aetherFrustumPlanes[aetherPlaneIndex].w < -aetherInstanceRadius) {
+      aetherInstanceVisible = false;
+    }
+  }
+  if (!aetherInstanceVisible) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif`,
+      );
+      material.userData.aetherVegetationCullShader = shader;
+    };
+    material.customProgramCacheKey = () =>
+      originalCacheKey.call(material) + '|aether-vegetation-gpu-frustum-cull-v1';
+    material.needsUpdate = true;
+  }
+  return update;
 }
 
 /** Deterministic, seeded vegetation placement using one GPU instanced batch. */
@@ -94,6 +168,7 @@ export class VegetationScatter {
       return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
     };
 
+    const gpuCulling = options.gpuCulling ?? true;
     let activeMaterial = material;
     let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
@@ -342,10 +417,20 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
       depthMaterial.alphaTest = sourceMaterial.alphaTest;
     }
 
+    if (gpuCulling && activeMaterial === material) activeMaterial = material.clone();
+    if (gpuCulling && !depthMaterial) {
+      depthMaterial = new THREE.MeshDepthMaterial();
+      depthMaterial.side = THREE.DoubleSide;
+      const depthSource = activeMaterial as THREE.MeshStandardMaterial;
+      depthMaterial.map = depthSource.map;
+      depthMaterial.alphaMap = depthSource.alphaMap;
+      depthMaterial.alphaTest = depthSource.alphaTest;
+    }
+
     const batch = new InstancedMeshComponent(activeGeometry, activeMaterial, Math.max(1, count), 0);
-    if (wind || foliage) {
+    if (wind || foliage || gpuCulling) {
       if (wind) batch.ownGeometry(activeGeometry);
-      batch.ownMaterial(activeMaterial as THREE.Material);
+      if (wind || foliage || gpuCulling) batch.ownMaterial(activeMaterial as THREE.Material);
       if (windMaterialForDisposal && windMaterialForDisposal !== activeMaterial) {
         batch.ownMaterial(windMaterialForDisposal as THREE.Material);
       }
@@ -358,8 +443,24 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
         if (windTimeUniform) windTimeUniform.value = now;
         if (depthWindTimeUniform) depthWindTimeUniform.value = now;
       };
-      batch.mesh.onBeforeRender = updateWindTime;
-      batch.mesh.onBeforeShadow = updateWindTime;
+      let updateGpuCull: ((camera: THREE.Camera) => void) | undefined;
+      if (gpuCulling && depthMaterial) {
+        updateGpuCull = installVegetationGpuFrustumCulling(
+          batch.mesh, activeGeometry, [activeMaterial, depthMaterial],
+        );
+      }
+      const previousOnBeforeRender = batch.mesh.onBeforeRender;
+      const previousOnBeforeShadow = batch.mesh.onBeforeShadow;
+      batch.mesh.onBeforeRender = (renderer, scene, camera, renderGeometry, renderMaterial, group) => {
+        previousOnBeforeRender.call(batch.mesh, renderer, scene, camera, renderGeometry, renderMaterial, group);
+        updateWindTime();
+        updateGpuCull?.(camera);
+      };
+      batch.mesh.onBeforeShadow = (renderer, object, camera, shadowCamera, renderGeometry, renderMaterial, group) => {
+        previousOnBeforeShadow.call(batch.mesh, renderer, object, camera, shadowCamera, renderGeometry, renderMaterial, group);
+        updateWindTime();
+        updateGpuCull?.(shadowCamera);
+      };
     }
     const position = new THREE.Vector3();
     const rotation = new THREE.Quaternion();
