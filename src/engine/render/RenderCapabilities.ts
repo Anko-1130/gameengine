@@ -35,7 +35,7 @@ export function detectWebGL2Capabilities(gl: WebGL2RenderingContext): RenderCapa
     maxDrawBuffers,
     maxColorAttachments,
     supportsMRT: maxDrawBuffers >= 2 && maxColorAttachments >= 2,
-    supportsDeferredGBuffer: maxDrawBuffers >= 6 && maxColorAttachments >= 6 && supportsFloatColorBuffer,
+    supportsDeferredGBuffer: maxDrawBuffers >= 5 && maxColorAttachments >= 5 && supportsFloatColorBuffer,
     supportsFloatColorBuffer,
     supportsTimestampQueries,
     supportsCompute: false,

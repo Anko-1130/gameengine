@@ -10,7 +10,6 @@ uniform sampler2D tNormalRoughness;
 uniform sampler2D tAlbedoMetalness;
 uniform sampler2D tEmissive;
 uniform sampler2D tFoliageSSSProfile;
-uniform sampler2D tFoliageSSSProfileParams;
 uniform sampler2D tDepth;
 uniform mat4 uInverseProjection;
 uniform mat4 uInverseView;
@@ -324,10 +323,11 @@ void main() {
   vec3 albedo = max(albedoMetalness.rgb, vec3(0.0));
   float metalness = clamp(albedoMetalness.a, 0.0, 1.0);
   float roughness = clamp(normalRoughness.a, 0.04, 1.0);
-  vec3 emissive = texture2D(tEmissive, vUv).rgb;
+  vec4 emissiveAO = texture2D(tEmissive, vUv);
+  vec3 emissive = emissiveAO.rgb;
   vec4 foliageSSSProfile = texture2D(tFoliageSSSProfile, vUv);
-  vec4 foliageSSSParams = texture2D(tFoliageSSSProfileParams, vUv);
-  bool foliageSSSEnabled = foliageSSSParams.g > 0.5 && foliageSSSProfile.a > 0.0;
+  bool foliageSSSEnabled = foliageSSSProfile.a > 0.0;
+  float foliageSSSWrap = clamp(emissiveAO.a, 0.0, 1.0);
 
   vec3 f0 = mix(vec3(0.04), albedo, metalness);
   float nDotV = max(dot(n, v), 0.0);
@@ -428,7 +428,7 @@ void main() {
     if (foliageSSSEnabled) {
       float backFaceNdotL = max(dot(-n, lightDirection), 0.0);
       if (backFaceNdotL > 0.0) {
-        float wrap = clamp(foliageSSSParams.r, 0.0, 1.0);
+        float wrap = foliageSSSWrap;
         float wrappedLobe = clamp((backFaceNdotL + wrap) / (1.0 + wrap), 0.0, 1.0);
         float scatteringPower = clamp(foliageSSSProfile.a, 0.25, 8.0);
         float directionalLobe = pow(backFaceNdotL, scatteringPower);
@@ -473,7 +473,6 @@ export class DeferredLightingPass extends Pass {
         tAlbedoMetalness: { value: null },
         tEmissive: { value: null },
         tFoliageSSSProfile: { value: null },
-        tFoliageSSSProfileParams: { value: null },
         tDepth: { value: null },
         uInverseProjection: { value: new THREE.Matrix4() },
         uInverseView: { value: new THREE.Matrix4() },
@@ -834,7 +833,6 @@ export class DeferredLightingPass extends Pass {
     this.material.uniforms.tAlbedoMetalness.value = textures[2];
     this.material.uniforms.tEmissive.value = textures[3];
     this.material.uniforms.tFoliageSSSProfile.value = textures[4] ?? null;
-    this.material.uniforms.tFoliageSSSProfileParams.value = textures[5] ?? null;
     this.material.uniforms.tDepth.value = this.gBuffer.depthTexture;
     this.material.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
     this.material.uniforms.uInverseView.value.copy(this.camera.matrixWorld);

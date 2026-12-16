@@ -6,7 +6,7 @@ import { DeferredGBuffer } from './DeferredGBuffer';
 describe('DeferredLightingPass', () => {
   it('evaluates foliage back-light scattering in the deferred direct-light loop', () => {
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('tFoliageSSSProfile');
-    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('tFoliageSSSParams');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('foliageSSSWrap = clamp(emissiveAO.a, 0.0, 1.0)');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('backFaceNdotL = max(dot(-n, lightDirection), 0.0)');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('pow(backFaceNdotL, scatteringPower)');
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('foliageSSSProfile.rgb * radiance * transmission');

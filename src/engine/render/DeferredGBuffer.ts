@@ -6,22 +6,20 @@ layout(location = 1) out vec4 aetherGBufferNormalRoughness;
 layout(location = 2) out vec4 aetherGBufferAlbedoMetalness;
 layout(location = 3) out vec4 aetherGBufferEmissiveAO;
 layout(location = 4) out vec4 aetherGBufferFoliageSSS;
-layout(location = 5) out vec4 aetherGBufferFoliageSSSParams;
 `;
 
 const OUTPUT_WRITES = `
 aetherGBufferNormalRoughness = vec4(normalize(normal) * 0.5 + 0.5, max(roughnessFactor, 0.04));
 aetherGBufferAlbedoMetalness = vec4(diffuseColor.rgb, metalnessFactor);
-aetherGBufferEmissiveAO = vec4(totalEmissiveRadiance, 1.0);
 #ifdef AETHER_FOLIAGE_SSS
+aetherGBufferEmissiveAO = vec4(totalEmissiveRadiance, aetherFoliageTransmissionWrap);
 aetherGBufferFoliageSSS = vec4(
   aetherFoliageTransmissionColor * aetherFoliageScatterProfile() * aetherFoliageTransmissionStrength,
   aetherFoliageScatteringPower
 );
-aetherGBufferFoliageSSSParams = vec4(aetherFoliageTransmissionWrap, 1.0, 0.0, 0.0);
 #else
+aetherGBufferEmissiveAO = vec4(totalEmissiveRadiance, 1.0);
 aetherGBufferFoliageSSS = vec4(0.0);
-aetherGBufferFoliageSSSParams = vec4(0.0);
 #endif
 `;
 
@@ -132,7 +130,7 @@ export class DeferredGBuffer {
       Math.max(1, Math.floor(width)),
       Math.max(1, Math.floor(height)),
       {
-        count: 6,
+        count: 5,
         format: THREE.RGBAFormat,
         type: THREE.HalfFloatType,
         minFilter: THREE.NearestFilter,
@@ -149,7 +147,6 @@ export class DeferredGBuffer {
       'Aether Base Color + Metalness',
       'Aether Emissive + AO',
       'Aether Foliage SSS Profile (RGB Transmission, A Scattering Power)',
-      'Aether Foliage SSS Parameters (R Wrap, G Enabled)',
     ];
     for (let index = 0; index < this.target.textures.length; index++) {
       this.target.textures[index].name = names[index] ?? `Aether G-Buffer ${index}`;
