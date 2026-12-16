@@ -131,6 +131,17 @@ namespace Aether.Editor
             probe.size = new Vector3(8f, 5f, 16f);
             probe.center = new Vector3(0f, 2.5f, -5f);
 
+            HDAdditionalReflectionData hdProbe = probeObject.AddComponent<HDAdditionalReflectionData>();
+            hdProbe.settingsRaw.mode = ProbeSettings.Mode.Realtime;
+            hdProbe.settingsRaw.realtimeMode = ProbeSettings.RealtimeMode.OnEnable;
+            hdProbe.settingsRaw.timeSlicing = false;
+            hdProbe.influenceVolume.shape = InfluenceShape.Box;
+            hdProbe.influenceVolume.boxSize = new Vector3(8f, 5f, 16f);
+            hdProbe.influenceVolume.boxBlendDistancePositive = new Vector3(0.8f, 0.8f, 0.8f);
+            hdProbe.influenceVolume.boxBlendDistanceNegative = new Vector3(0.8f, 0.8f, 0.8f);
+
+            CreateBenchmarkLightingVolume();
+
             Mesh leafMesh = CreateLeafMesh();
             string leafMeshPath = AssetDatabase.GenerateUniqueAssetPath(
                 GeneratedFolder + "/Benchmark_Leaf_Mesh.asset"
@@ -185,6 +196,50 @@ namespace Aether.Editor
                 $"AETHER HDRP benchmark scene created at {scenePath}. " +
                 "The foliage batch is GPU-instanced; GI and hardware ray tracing still require HDRP Wizard configuration."
             );
+        }
+
+        private static void CreateBenchmarkLightingVolume()
+        {
+            var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+            profile.name = "AETHER HDRP Benchmark Volume Profile";
+
+            GlobalIllumination gi = profile.Add<GlobalIllumination>();
+            gi.enable.overrideState = true;
+            gi.enable.value = true;
+            gi.tracing.overrideState = true;
+            gi.tracing.value = RayCastingMode.RayMarching;
+            gi.fullResolutionSS.overrideState = true;
+            gi.fullResolutionSS.value = true;
+            gi.depthBufferThickness.overrideState = true;
+            gi.depthBufferThickness.value = 0.1f;
+
+            ContactShadows contact = profile.Add<ContactShadows>();
+            contact.enable.overrideState = true;
+            contact.enable.value = true;
+            contact.length.overrideState = true;
+            contact.length.value = 0.2f;
+            contact.opacity.overrideState = true;
+            contact.opacity.value = 0.85f;
+            contact.maxDistance.overrideState = true;
+            contact.maxDistance.value = 25f;
+
+            VisualEnvironment environment = profile.Add<VisualEnvironment>();
+            environment.skyType.overrideState = true;
+            environment.skyType.value = (int)SkyType.PhysicallyBased;
+            environment.skyAmbientMode.overrideState = true;
+            environment.skyAmbientMode.value = SkyAmbientMode.Dynamic;
+            profile.Add<PhysicallyBasedSky>();
+
+            string profilePath = AssetDatabase.GenerateUniqueAssetPath(
+                GeneratedFolder + "/AETHER_HDRP_Benchmark_Volume_Profile.asset"
+            );
+            AssetDatabase.CreateAsset(profile, profilePath);
+
+            var volumeObject = new GameObject("AETHER HDRP Benchmark Global Volume");
+            var volume = volumeObject.AddComponent<Volume>();
+            volume.isGlobal = true;
+            volume.priority = 10f;
+            volume.sharedProfile = profile;
         }
 
         private static Material CreateLitMaterial(
