@@ -225,7 +225,7 @@ void main() {
     }
   }
 
-  outRadiance = vec4(accumulatedGI, max(-(uPreviousView * vec4(worldPosition, 1.0)).z, 0.0));
+  outRadiance = vec4(accumulatedGI, max(-viewPosition.z, 0.0));
   outWorldNormal = vec4(worldNormal * 0.5 + 0.5, 1.0);
 }
 `;
