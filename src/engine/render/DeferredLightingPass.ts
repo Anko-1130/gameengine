@@ -856,13 +856,12 @@ export class DeferredLightingPass extends Pass {
 
         if (light.isSpotLight) {
           light.getWorldDirection(worldDirection);
-          const toCamera = worldDirection.clone().multiplyScalar(0);
-          toCamera.copy(cameraWorldPosition).sub(worldPosition);
-          if (toCamera.lengthSq() > 1e-8) toCamera.normalize();
+          viewDirection.copy(cameraWorldPosition).sub(worldPosition);
+          if (viewDirection.lengthSq() > 1e-8) viewDirection.normalize();
           const spot = light as THREE.SpotLight;
           const outer = Math.cos(spot.angle);
           const inner = Math.cos(spot.angle * (1 - spot.penumbra));
-          const cone = THREE.MathUtils.smoothstep(worldDirection.dot(toCamera), outer, inner);
+          const cone = THREE.MathUtils.smoothstep(worldDirection.dot(viewDirection), outer, inner);
           // Keep a small floor because camera direction is only a proxy for
           // illumination on visible surfaces, not a complete light-volume test.
           attenuation *= Math.max(cone, 0.05);
