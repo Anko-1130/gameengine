@@ -369,12 +369,26 @@ export class DeferredSSGIPass extends Pass {
   get hasValidHistory(): boolean { return this.historyIsValid; }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
-    this.rays = quality === 'high' ? 8 : quality === 'balanced' ? 4 : 2;
-    this.steps = quality === 'high' ? 16 : quality === 'balanced' ? 8 : 5;
-    this.maxDistance = quality === 'high' ? 5.0 : quality === 'balanced' ? 3.5 : 2.2;
-    this.thickness = quality === 'high' ? 0.1 : quality === 'balanced' ? 0.14 : 0.2;
-    this.intensity = quality === 'high' ? 0.22 : quality === 'balanced' ? 0.16 : 0.1;
-    this.historyWeight = quality === 'high' ? 0.93 : quality === 'balanced' ? 0.88 : 0.76;
+    if (quality !== 'mobile' && quality !== 'balanced' && quality !== 'high') {
+      throw new RangeError('Unknown SSGI quality profile.');
+    }
+    const nextRays = quality === 'high' ? 8 : quality === 'balanced' ? 4 : 2;
+    const nextSteps = quality === 'high' ? 16 : quality === 'balanced' ? 8 : 5;
+    const nextMaxDistance = quality === 'high' ? 5.0 : quality === 'balanced' ? 3.5 : 2.2;
+    const nextThickness = quality === 'high' ? 0.1 : quality === 'balanced' ? 0.14 : 0.2;
+    const nextIntensity = quality === 'high' ? 0.22 : quality === 'balanced' ? 0.16 : 0.1;
+    const nextHistoryWeight = quality === 'high' ? 0.93 : quality === 'balanced' ? 0.88 : 0.76;
+    const settingsChanged =
+      this.rays !== nextRays || this.steps !== nextSteps ||
+      this.maxDistance !== nextMaxDistance || this.thickness !== nextThickness ||
+      this.intensity !== nextIntensity || this.historyWeight !== nextHistoryWeight;
+    this.rays = nextRays;
+    this.steps = nextSteps;
+    this.maxDistance = nextMaxDistance;
+    this.thickness = nextThickness;
+    this.intensity = nextIntensity;
+    this.historyWeight = nextHistoryWeight;
+    if (settingsChanged) this.invalidateHistory();
     this.giMaterial.uniforms.uRayCount.value = this.rays;
     this.giMaterial.uniforms.uStepCount.value = this.steps;
     this.giMaterial.uniforms.uMaxDistance.value = this.maxDistance;
@@ -384,11 +398,15 @@ export class DeferredSSGIPass extends Pass {
   }
 
   setIntensity(intensity: number): void {
-    this.intensity = THREE.MathUtils.clamp(intensity, 0, 0.5);
+    if (!Number.isFinite(intensity)) throw new RangeError('SSGI intensity must be finite.');
+    const nextIntensity = THREE.MathUtils.clamp(intensity, 0, 0.5);
+    if (nextIntensity !== this.intensity) this.invalidateHistory();
+    this.intensity = nextIntensity;
     this.giMaterial.uniforms.uIntensity.value = this.intensity;
   }
 
   setHistoryWeight(weight: number): void {
+    if (!Number.isFinite(weight)) throw new RangeError('SSGI history weight must be finite.');
     this.historyWeight = THREE.MathUtils.clamp(weight, 0, 0.97);
     this.temporalMaterial.uniforms.uHistoryWeight.value = this.historyWeight;
   }
@@ -398,6 +416,9 @@ export class DeferredSSGIPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+      throw new RangeError('SSGI render dimensions must be finite and non-negative.');
+    }
     const nextWidth = Math.max(1, Math.floor(width));
     const nextHeight = Math.max(1, Math.floor(height));
     this.giMaterial.uniforms.uResolution.value.set(nextWidth, nextHeight);
