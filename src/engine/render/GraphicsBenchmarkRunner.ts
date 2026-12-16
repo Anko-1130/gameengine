@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FrameProfiler, type ProfilerSnapshot } from './FrameProfiler';
+import { FrameProfiler, type MetricSummary, type ProfilerSnapshot } from './FrameProfiler';
 
 interface DisjointTimerQueryWebGL2 {
   TIME_ELAPSED_EXT: number;
@@ -20,6 +20,7 @@ export interface GraphicsBenchmarkReport {
   qualityProfile: string;
   resolution: string;
   gpuTimerAvailable: boolean;
+  gpuSampleCount: number;
   warmupFrames: number;
   sampleFrames: number;
   capturedAt: string;
@@ -39,10 +40,11 @@ export class GraphicsBenchmarkRunner {
   private readonly gl: WebGL2RenderingContext;
   private readonly timerExtension: DisjointTimerQueryWebGL2 | null;
   private readonly pendingQueries: WebGLQuery[] = [];
+  private readonly gpuSamples: Float64Array;
+  private gpuSampleCount = 0;
   private activeQuery: WebGLQuery | null = null;
   private frameIndex = 0;
   private recordedFrames = 0;
-  private latestGpuFrameMs: number | undefined;
   private disposed = false;
 
   constructor(private readonly renderer: THREE.WebGLRenderer, options: GraphicsBenchmarkOptions = {}) {
@@ -66,6 +68,7 @@ export class GraphicsBenchmarkRunner {
     this.resolutionLabel = options.resolutionLabel ??
       `${Math.round(drawingBufferSize.x)}x${Math.round(drawingBufferSize.y)}`;
     this.profiler = new FrameProfiler(this.sampleFrames);
+    this.gpuSamples = new Float64Array(this.sampleFrames);
   }
 
   get gpuTimerAvailable(): boolean { return this.timerExtension !== null; }
@@ -99,7 +102,7 @@ export class GraphicsBenchmarkRunner {
     } finally {
       const cpuFrameMs = Math.max(0, performance.now() - start);
       this.endGpuQuery();
-      this.latestGpuFrameMs = this.pollGpuQuery() ?? this.latestGpuFrameMs;
+      this.pollGpuQueries();
       this.frameIndex++;
       if (this.frameIndex > this.warmupFrames) {
         let visibleObjects = 0;
@@ -110,7 +113,6 @@ export class GraphicsBenchmarkRunner {
         });
         this.profiler.record({
           cpuFrameMs,
-          ...(this.latestGpuFrameMs === undefined ? {} : { gpuFrameMs: this.latestGpuFrameMs }),
           drawCalls: this.renderer.info.render.calls,
           triangles: this.renderer.info.render.triangles,
           geometries: this.renderer.info.memory.geometries,
@@ -126,16 +128,20 @@ export class GraphicsBenchmarkRunner {
 
   createReport(): GraphicsBenchmarkReport {
     if (this.recordedFrames < 1) throw new Error('No measured frames have been recorded.');
+    this.pollGpuQueries();
+    const metrics = this.profiler.snapshot();
+    metrics.gpuFrameMs = summarizeGpuFrameTimes(this.gpuSamples.subarray(0, this.gpuSampleCount));
     return {
       engine: this.engineLabel,
       scene: 'Aether Graphics Benchmark - PBR GI Interior',
       qualityProfile: this.qualityProfile,
       resolution: this.resolutionLabel,
       gpuTimerAvailable: this.gpuTimerAvailable,
+      gpuSampleCount: this.gpuSampleCount,
       warmupFrames: this.warmupFrames,
       sampleFrames: this.recordedFrames,
       capturedAt: new Date().toISOString(),
-      metrics: this.profiler.snapshot(),
+      metrics,
     };
   }
 
@@ -171,28 +177,51 @@ export class GraphicsBenchmarkRunner {
     this.activeQuery = null;
   }
 
-  private pollGpuQuery(): number | undefined {
-    if (!this.timerExtension || this.pendingQueries.length === 0) return undefined;
+  private pollGpuQueries(): void {
+    if (!this.timerExtension || this.pendingQueries.length === 0) return;
     if (this.gl.getParameter(this.timerExtension.GPU_DISJOINT_EXT)) {
       for (const query of this.pendingQueries) this.gl.deleteQuery(query);
       this.pendingQueries.length = 0;
-      return undefined;
+      return;
     }
-    for (let index = this.pendingQueries.length - 1; index >= 0; index--) {
+    for (let index = 0; index < this.pendingQueries.length;) {
       const query = this.pendingQueries[index];
-      if (!this.gl.getQueryParameter(query, this.gl.QUERY_RESULT_AVAILABLE)) continue;
+      if (!this.gl.getQueryParameter(query, this.gl.QUERY_RESULT_AVAILABLE)) {
+        index++;
+        continue;
+      }
       const nanoseconds = this.gl.getQueryParameter(query, this.gl.QUERY_RESULT) as number;
       this.gl.deleteQuery(query);
       this.pendingQueries.splice(index, 1);
-      return nanoseconds / 1_000_000;
+      if (Number.isFinite(nanoseconds) && nanoseconds >= 0 && this.gpuSampleCount < this.gpuSamples.length) {
+        this.gpuSamples[this.gpuSampleCount++] = nanoseconds / 1_000_000;
+      }
     }
-    return undefined;
   }
+}
+
+
+/** Summarizes only completed, valid asynchronous GPU timer-query samples. */
+export function summarizeGpuFrameTimes(samples: ArrayLike<number>): MetricSummary | null {
+  const values = Array.from({ length: samples.length }, (_, index) => samples[index])
+    .filter((value): value is number => Number.isFinite(value) && value >= 0)
+    .sort((a, b) => a - b);
+  if (values.length === 0) return null;
+  const percentile = (p: number): number =>
+    values[Math.min(values.length - 1, Math.ceil(p * values.length) - 1)];
+  return {
+    average: values.reduce((sum, value) => sum + value, 0) / values.length,
+    p50: percentile(0.5),
+    p95: percentile(0.95),
+    p99: percentile(0.99),
+    min: values[0],
+    max: values[values.length - 1],
+  };
 }
 
 export function graphicsBenchmarkReportsToCSV(reports: readonly GraphicsBenchmarkReport[]): string {
   const columns = [
-    'engine', 'scene', 'qualityProfile', 'resolution', 'gpuTimerAvailable', 'sampleFrames',
+    'engine', 'scene', 'qualityProfile', 'resolution', 'gpuTimerAvailable', 'gpuSampleCount', 'sampleFrames',
     'cpuAvgMs', 'cpuP50Ms', 'cpuP95Ms', 'cpuP99Ms', 'gpuAvgMs', 'gpuP50Ms', 'gpuP95Ms',
     'averageFps', 'drawCalls', 'triangles', 'geometries', 'textures', 'visibleObjects',
   ];
@@ -204,7 +233,7 @@ export function graphicsBenchmarkReportsToCSV(reports: readonly GraphicsBenchmar
     const metrics = report.metrics;
     return [
       report.engine, report.scene, report.qualityProfile, report.resolution,
-      report.gpuTimerAvailable, report.sampleFrames,
+      report.gpuTimerAvailable, report.gpuSampleCount, report.sampleFrames,
       metrics.cpuFrameMs.average, metrics.cpuFrameMs.p50, metrics.cpuFrameMs.p95,
       metrics.cpuFrameMs.p99, metrics.gpuFrameMs?.average ?? null,
       metrics.gpuFrameMs?.p50 ?? null, metrics.gpuFrameMs?.p95 ?? null,
