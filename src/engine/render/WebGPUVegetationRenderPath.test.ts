@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
+
+function makeFakeDevice() {
+  const writes: Array<{ buffer: unknown; offset: number; length: number }> = [];
+  const calls: string[] = [];
+  const buffer = () => ({ destroy: vi.fn() });
+  const device = {
+    queue: {
+      writeBuffer: (target: unknown, offset: number, data: ArrayBufferView) => {
+        writes.push({ buffer: target, offset, length: data.byteLength });
+      },
+      submit: vi.fn(() => calls.push('submit')),
+    },
+    createBuffer: vi.fn(() => buffer()),
+    createShaderModule: vi.fn(({ code }: { code: string }) => {
+      expect(code).toContain('@vertex');
+      return { code };
+    }),
+    createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({ kind: 'compute-layout' }) })),
+    createRenderPipeline: vi.fn(() => ({ getBindGroupLayout: () => ({ kind: 'render-layout' }) })),
+    createBindGroup: vi.fn(() => ({})),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => calls.push('compute-pipeline'),
+        setBindGroup: () => calls.push('compute-bind-group'),
+        dispatchWorkgroups: (count: number) => calls.push(`dispatch:${count}`),
+        end: () => calls.push('compute-end'),
+      }),
+      beginRenderPass: () => ({
+        setPipeline: () => calls.push('render-pipeline'),
+        setBindGroup: () => calls.push('render-bind-group'),
+        setVertexBuffer: () => calls.push('vertex-buffer'),
+        setIndexBuffer: () => calls.push('index-buffer'),
+        drawIndexedIndirect: () => calls.push('draw-indexed-indirect'),
+        end: () => calls.push('render-end'),
+      }),
+      finish: () => ({ commandBuffer: true }),
+    }),
+  };
+  return { device, calls, writes };
+}
+
+function makeMesh(): THREE.InstancedMesh {
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 4);
+  mesh.count = 2;
+  mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(1, 2, 3));
+  mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation(4, 5, 6));
+  mesh.setColorAt(0, new THREE.Color(0.2, 0.4, 0.6));
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.instanceColor!.needsUpdate = true;
+  mesh.updateWorldMatrix(true, false);
+  return mesh;
+}
+
+describe('WebGPUVegetationRenderPath', () => {
+  it('packs existing InstancedMesh matrices, colors and world-space bounds', () => {
+    const mesh = makeMesh();
+    mesh.position.set(10, 0, 0);
+    const packed = packVegetationInstancedMesh(mesh);
+    expect(packed.instanceCount).toBe(2);
+    expect(packed.instances).toHaveLength(40);
+    expect(packed.instances[12]).toBeCloseTo(11);
+    expect(packed.instances[16]).toBeCloseTo(0.2);
+    expect(packed.bounds).toHaveLength(8);
+    expect(packed.bounds[0]).toBeCloseTo(11);
+    expect(packed.indices.length).toBeGreaterThan(0);
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  });
+
+  it('encodes compute compaction, vertex indirection and indexed indirect draw in order', () => {
+    const mesh = makeMesh();
+    const packed = packVegetationInstancedMesh(mesh);
+    const fake = makeFakeDevice();
+    const path = new WebGPUVegetationRenderPath(fake.device as never, packed, 'bgra8unorm');
+    const encoder = fake.device.createCommandEncoder();
+    path.encode(
+      encoder,
+      new Float32Array([
+        1, 0, 0, 100, -1, 0, 0, 100,
+        0, 1, 0, 100, 0, -1, 0, 100,
+        0, 0, 1, 100, 0, 0, -1, 100,
+      ]),
+      2,
+      {},
+      {},
+      new THREE.Matrix4().elements as unknown as Float32Array,
+    );
+    expect(fake.calls).toEqual([
+      'compute-pipeline', 'compute-bind-group', 'dispatch:1', 'compute-end',
+      'render-pipeline', 'render-bind-group', 'vertex-buffer', 'index-buffer',
+      'draw-indexed-indirect', 'render-end',
+    ]);
+    expect(fake.writes.some(write => write.length === 96)).toBe(true);
+    path.dispose();
+    path.dispose();
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  });
+
+  it('rejects malformed frusta and out-of-capacity updates', () => {
+    const mesh = makeMesh();
+    const packed = packVegetationInstancedMesh(mesh);
+    const fake = makeFakeDevice();
+    const path = new WebGPUVegetationRenderPath(fake.device as never, packed, 'bgra8unorm');
+    expect(() => path.encode(fake.device.createCommandEncoder(), new Float32Array(3), 2, {}, {}, new Float32Array(16))).toThrow(RangeError);
+    expect(() => path.updateInstances(new Float32Array(1), new Float32Array(1))).toThrow(RangeError);
+    path.dispose();
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  });
+});
