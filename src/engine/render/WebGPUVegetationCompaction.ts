@@ -21,6 +21,9 @@ export interface AetherGPUComputePass {
 export interface AetherGPUCommandEncoder {
   beginComputePass(): AetherGPUComputePass;
 }
+export interface AetherGPUIndexedRenderPass {
+  drawIndexedIndirect(buffer: AetherGPUBuffer, offset: number): void;
+}
 export interface AetherGPUDevice {
   createBuffer(descriptor: { label?: string; size: number; usage: number }): AetherGPUBuffer;
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
@@ -191,6 +194,12 @@ export class WebGPUVegetationCompaction {
     pass.dispatchWorkgroups(Math.ceil(instanceCount / WORKGROUP_SIZE));
     pass.end();
     return Math.ceil(instanceCount / WORKGROUP_SIZE);
+  }
+
+  /** Submit the compacted visible instances without a CPU readback. */
+  drawIndexedIndirect(renderPass: AetherGPUIndexedRenderPass): void {
+    if (this.disposed) throw new Error('WebGPU vegetation compaction has been disposed.');
+    renderPass.drawIndexedIndirect(this.indirectArguments, 0);
   }
 
   dispose(): void {
