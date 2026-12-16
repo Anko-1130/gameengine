@@ -590,9 +590,9 @@ export class EngineRenderer {
   }
 
   /**
-   * Call after animated or simulated geometry changes. The current SSGI path
-   * conservatively drops the full temporal history to prevent moving-object
-   * trails; per-object velocity-buffer reprojection is a later upgrade.
+   * Call after geometry changes that bypass the tracked rigid, skinned, or
+   * vegetation-wind motion paths. This conservatively invalidates temporal GI
+   * history for custom deformation without a registered previous-frame state.
    */
   notifyDynamicObjectsMoved(): void {
     this.deferredSSGIPass.invalidateHistory();
