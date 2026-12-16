@@ -300,6 +300,8 @@ export class VolumetricFogPass extends Pass {
     this.quad = new FullScreenQuad(this.material);
   }
 
+  get currentSampleCount(): number { return this.settings.samples; }
+
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
     const samples = quality === 'high' ? 40 : quality === 'balanced' ? 24 : 12;
     this.settings.samples = samples;
