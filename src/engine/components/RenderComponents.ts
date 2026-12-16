@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { packVegetationInstancedMesh, WebGPUVegetationRenderPath, type GPUDeviceWithEncoder } from '../render/WebGPUVegetationRenderPath';
 
 export class MeshComponent {
   private disposed = false;
@@ -56,6 +57,21 @@ export class InstancedMeshComponent {
   createObject(): THREE.InstancedMesh {
     this.commit();
     return this.mesh;
+  }
+
+  /** Creates a native WebGPU draw path from this exact instance batch. */
+  createWebGPUVegetationPath(
+    device: GPUDeviceWithEncoder,
+    colorFormat: string,
+    depthFormat = 'depth24plus',
+  ): WebGPUVegetationRenderPath {
+    this.commit();
+    return new WebGPUVegetationRenderPath(
+      device,
+      packVegetationInstancedMesh(this.mesh),
+      colorFormat,
+      depthFormat,
+    );
   }
 
   ownGeometry(geometry: THREE.BufferGeometry): this {
