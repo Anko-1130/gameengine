@@ -3,7 +3,7 @@ import { InstancedMeshComponent, LODComponent } from '../components/RenderCompon
 import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
-import type { GPUDeviceWithEncoder, WebWebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
+import type { GPUDeviceWithEncoder, WebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
 import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
