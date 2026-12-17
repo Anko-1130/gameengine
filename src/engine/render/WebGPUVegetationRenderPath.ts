@@ -16,7 +16,7 @@ interface GPUComputePassLike {
   dispatchWorkgroups(x: number, y?: number, z?: number): void;
   end(): void;
 }
-interface GPURenderPassLike {
+export interface GPUVegetationRenderPassLike {
   setPipeline(pipeline: unknown): void;
   setBindGroup(index: number, group: unknown): void;
   setVertexBuffer(slot: number, buffer: GPUBufferLike): void;
@@ -26,7 +26,7 @@ interface GPURenderPassLike {
 }
 export interface GPUCommandEncoderLike {
   beginComputePass(): GPUComputePassLike;
-  beginRenderPass(descriptor: any): GPURenderPassLike;
+  beginRenderPass(descriptor: any): GPUVegetationRenderPassLike;
   finish(): unknown;
 }
 export interface GPUDeviceWithEncoder extends GPUDeviceLike {
@@ -568,15 +568,13 @@ export class WebGPUVegetationRenderPath {
     this.activeInstanceCount = activeInstanceCount;
   }
 
-  encode(
+  /** Encodes visibility compaction and the per-batch frame constants. */
+  encodeCompaction(
     encoder: GPUCommandEncoderLike,
     frustumPlanes: Float32Array,
-    colorView: unknown,
-    depthView: unknown,
     viewProjection: THREE.Matrix4,
     objectWorldMatrix: THREE.Matrix4,
     instanceCount = this.activeInstanceCount,
-    loadOp: 'load' | 'clear' = 'load',
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
@@ -611,7 +609,30 @@ export class WebGPUVegetationRenderPath {
     compute.setBindGroup(0, this.computeGroup);
     if (instanceCount > 0) compute.dispatchWorkgroups(Math.ceil(instanceCount / WORKGROUP_SIZE));
     compute.end();
+  }
 
+  /** Draws this compacted batch into a render pass shared by other batches. */
+  draw(render: GPUVegetationRenderPassLike): void {
+    this.assertLive();
+    render.setPipeline(this.renderPipeline);
+    render.setBindGroup(0, this.renderGroup);
+    render.setVertexBuffer(0, this.vertexBuffer);
+    render.setIndexBuffer(this.indexBuffer, this.indexFormat);
+    render.drawIndexedIndirect(this.indirectBuffer, 0);
+  }
+
+  /** Convenience path for a single batch; multi-batch systems should share one render pass. */
+  encode(
+    encoder: GPUCommandEncoderLike,
+    frustumPlanes: Float32Array,
+    colorView: unknown,
+    depthView: unknown,
+    viewProjection: THREE.Matrix4,
+    objectWorldMatrix: THREE.Matrix4,
+    instanceCount = this.activeInstanceCount,
+    loadOp: 'load' | 'clear' = 'load',
+  ): void {
+    this.encodeCompaction(encoder, frustumPlanes, viewProjection, objectWorldMatrix, instanceCount);
     const render = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
@@ -626,11 +647,7 @@ export class WebGPUVegetationRenderPath {
         depthStoreOp: 'store',
       },
     });
-    render.setPipeline(this.renderPipeline);
-    render.setBindGroup(0, this.renderGroup);
-    render.setVertexBuffer(0, this.vertexBuffer);
-    render.setIndexBuffer(this.indexBuffer, this.indexFormat);
-    render.drawIndexedIndirect(this.indirectBuffer, 0);
+    this.draw(render);
     render.end();
   }
 
