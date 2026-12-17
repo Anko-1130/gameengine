@@ -71,6 +71,7 @@ import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
+import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
 import { configureWebGPUSpotLightShadow, PCSSShadowFilter } from './WebGPUShadowFilters';
 
 export interface WebGPURenderCapabilities {
@@ -166,6 +167,8 @@ export class WebGPUEngineRenderer {
   };
 
   private readonly sky: SkyMesh;
+  private readonly atmosphereScatteringLut = new AtmosphereScatteringLut({ width: 96, height: 32, sunSlices: 16 });
+  private readonly atmosphereAltitude = uniform(0.025);
   private readonly sun: THREE.DirectionalLight;
   private readonly csm: CSMShadowNode;
   private readonly pipeline: THREE.RenderPipeline;
@@ -310,6 +313,7 @@ export class WebGPUEngineRenderer {
     this.sky.cloudCoverage.value = 0.36;
     this.sky.cloudDensity.value = 0.42;
     this.sky.cloudElevation.value = 0.48;
+    this.attachCalibratedAtmosphereLut();
     this.world.add(this.sky);
     this.updateSkySun(35, 25);
 
@@ -559,6 +563,7 @@ export class WebGPUEngineRenderer {
       this.volumeMesh.updateMatrixWorld(true);
     }
     this.camera.updateMatrixWorld(true);
+    this.atmosphereAltitude.value = THREE.MathUtils.clamp(this.camera.position.y / 80000, 0, 1);
     if (this.csm.camera) this.csm.updateFrustums();
     this.updateReflectionProbes(deltaSeconds);
     void this.giCaptureScheduler.processFrame(1);
@@ -724,6 +729,59 @@ export class WebGPUEngineRenderer {
     }
     this.syncNativeSpotlightShadows();
     this.syncReflectionProbes(scene);
+  }
+
+  /**
+   * Composites the calibrated WebGL atmospheric single-scattering LUT with
+   * Three.js' native WebGPU sky model. Four-tap interpolation in view cosine
+   * and altitude plus linear interpolation between sun-angle slices avoids
+   * nearest-slice banding while preserving native cloud shading.
+   */
+  private attachCalibratedAtmosphereLut(): void {
+    const lut = this.atmosphereScatteringLut;
+    const sourceColorNode = this.sky.material.colorNode;
+    if (!sourceColorNode) return;
+    const viewCoordinate = positionWorld.sub(cameraPosition).normalize().y
+      .clamp(-1, 1).add(1).mul((lut.width - 1) * 0.5);
+    const altitudeCoordinate = this.atmosphereAltitude.mul(lut.height - 1);
+    const sunCoordinate = this.sunDirection.y.clamp(-1, 1).add(1).mul((lut.sunSlices - 1) * 0.5);
+    const sampleSlice = (slice: any): any => {
+      const x0 = floor(viewCoordinate);
+      const x1 = min(x0.add(1), lut.width - 1);
+      const tx = viewCoordinate.sub(x0);
+      const y0 = floor(altitudeCoordinate);
+      const y1 = min(y0.add(1), lut.height - 1);
+      const ty = altitudeCoordinate.sub(y0);
+      const atlasUv = (x: any, y: any): any => vec2(
+        x.add(0.5).div(lut.width),
+        slice.mul(lut.height).add(y).add(0.5).div(lut.height * lut.sunSlices),
+      );
+      const textureNode = texture(lut.texture);
+      const lower = mix(
+        textureNode.sample(atlasUv(x0, y0)).rgb,
+        textureNode.sample(atlasUv(x1, y0)).rgb,
+        tx,
+      );
+      const upper = mix(
+        textureNode.sample(atlasUv(x0, y1)).rgb,
+        textureNode.sample(atlasUv(x1, y1)).rgb,
+        tx,
+      );
+      return mix(lower, upper, ty);
+    };
+    const lowerSun = floor(sunCoordinate);
+    const upperSun = min(lowerSun.add(1), lut.sunSlices - 1);
+    const sunFraction = sunCoordinate.sub(lowerSun);
+    const calibrated = mix(sampleSlice(lowerSun), sampleSlice(upperSun), sunFraction);
+    const scatteringRadiance = calibrated.mul(18);
+    // Keep native SkyMesh's sun disc, haze and procedural clouds; the calibrated
+    // LUT corrects its base radiance rather than replacing those effects.
+    this.sky.material.colorNode = mix(
+      sourceColorNode,
+      vec4(scatteringRadiance, sourceColorNode.a),
+      float(0.22),
+    );
+    this.sky.material.needsUpdate = true;
   }
 
   private syncNativeSpotlightShadows(): void {
@@ -1424,6 +1482,7 @@ export class WebGPUEngineRenderer {
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
+    this.atmosphereScatteringLut.dispose();
     this.giPass.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
