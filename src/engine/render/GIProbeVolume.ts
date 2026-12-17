@@ -196,6 +196,42 @@ export class GIProbeVolume {
     return this.probes[index] !== null;
   }
 
+  /**
+   * Invalidates one captured cell without changing the volume grid.
+   *
+   * This is used by dynamic-scene updates so affected probes can be recaptured
+   * through the renderer's existing frame-budgeted capture scheduler.
+   */
+  clearProbe(index: number): boolean {
+    this.assertActive();
+    this.assertIndex(index);
+    if (!this.probes[index]) return false;
+    this.probes[index] = null;
+    const sh = this.shTexture.image.data as Float32Array;
+    sh.fill(0, index * 9 * 4, (index + 1) * 9 * 4);
+    this.visibility[index] = 1;
+    this.bentNormals[index].set(0, 1, 0);
+    this.bentNormalStrengths[index] = 0;
+    this.shTexture.needsUpdate = true;
+    this.updateOcclusionTexture();
+    return true;
+  }
+
+  /** Clears captured probes whose capture regions overlap the supplied world-space bounds. */
+  clearProbes(bounds: THREE.Box3): number {
+    this.assertActive();
+    if (!bounds || bounds.isEmpty() ||
+        ![bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z].every(Number.isFinite)) {
+      throw new RangeError('GI probe invalidation bounds must be finite and non-empty.');
+    }
+    const expanded = bounds.clone().expandByScalar(this.captureRadius);
+    let cleared = 0;
+    for (let index = 0; index < this.probeCount; index++) {
+      if (expanded.containsPoint(this.probePositions[index]) && this.clearProbe(index)) cleared++;
+    }
+    return cleared;
+  }
+
   setProbe(index: number, probe: THREE.LightProbe, occlusion: GIProbeOcclusion = {}): void {
     this.assertActive();
     this.assertIndex(index);
