@@ -35,6 +35,8 @@ import {
   vec3,
   vec4,
   velocity,
+  reflectVector,
+  pmremTexture,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
@@ -62,6 +64,7 @@ import {
 import { TerrainComponent } from '../components/TerrainComponent';
 import type { RenderProfile, RenderQuality } from './Renderer';
 import { GIProbeVolume } from './GIProbeVolume';
+import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 
@@ -142,7 +145,7 @@ export class WebGPUEngineRenderer {
     supportsVolumetricShadowing: false,
     supportsSpatialGIProbes: true,
     supportsGIProbeCapture: true,
-    supportsLocalReflectionProbes: false,
+    supportsLocalReflectionProbes: true,
     supportsFoliageSubsurface: false,
     supportsCustomGLSLMaterials: false,
   };
@@ -179,6 +182,11 @@ export class WebGPUEngineRenderer {
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
+  private readonly reflectionProbePMREMs = new Map<number, THREE.CubeRenderTarget>();
+  private readonly dirtyReflectionProbeIds = new Set<number>();
+  private readonly pmrem: THREE.PMREMGenerator;
+  private localReflectionEnvironmentNode: any | null = null;
   private readonly records = new Map<number, RenderableRecord>();
   private readonly unsupported = new Map<string, string>();
   private selectedId: number | null = null;
@@ -210,6 +218,7 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    this.pmrem = new THREE.PMREMGenerator(renderer);
     // EnvironmentIrradiance uses the renderer's common readback API. The
     // legacy WebGL type is only retained at the TS boundary; the runtime
     // WebGPURenderer path is selected by LightProbeGenerator.isWebGLRenderer.
@@ -506,6 +515,7 @@ export class WebGPUEngineRenderer {
     }
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
+    this.updateReflectionProbes(deltaSeconds);
     void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
     this.frameIndex++;
@@ -643,6 +653,132 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
+    this.syncReflectionProbes(scene);
+  }
+
+  private syncReflectionProbes(scene: Scene): void {
+    const live = new Set<number>();
+    for (const entity of scene.entities.values()) {
+      const probe = entity.get(ReflectionProbeComponent);
+      const owner = this.objects.get(entity.id);
+      if (!probe || !owner || entity.isDisposed) continue;
+      live.add(entity.id);
+      probe.setBackend('webgpu');
+      const previous = this.reflectionProbes.get(entity.id);
+      if (previous && previous.probe !== probe) {
+        previous.probe.dispose();
+        this.reflectionProbePMREMs.get(entity.id)?.dispose();
+        this.reflectionProbePMREMs.delete(entity.id);
+        this.dirtyReflectionProbeIds.delete(entity.id);
+      }
+      this.reflectionProbes.set(entity.id, { probe, owner });
+      owner.updateWorldMatrix(true, false);
+      probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
+    }
+
+    let changed = false;
+    for (const [id, entry] of this.reflectionProbes) {
+      if (live.has(id)) continue;
+      entry.probe.dispose();
+      this.reflectionProbePMREMs.get(id)?.dispose();
+      this.reflectionProbePMREMs.delete(id);
+      this.dirtyReflectionProbeIds.delete(id);
+      delete entry.owner.userData.aetherReflectionProbe;
+      this.reflectionProbes.delete(id);
+      changed = true;
+    }
+    if (changed) this.rebuildLocalReflectionEnvironmentNode();
+  }
+
+  private updateReflectionProbes(deltaSeconds: number): void {
+    // A cubemap capture and its GGX prefilter are intentionally budgeted to one
+    // probe per frame; previous PMREMs remain bound until replacement completes.
+    for (const [id, { probe, owner }] of this.reflectionProbes) {
+      if (!probe.update(this.renderer, this.world, deltaSeconds, owner)) continue;
+      this.dirtyReflectionProbeIds.add(id);
+      const nextPMREM = this.pmrem.fromCubemap(probe.texture) as THREE.CubeRenderTarget;
+      const previousPMREM = this.reflectionProbePMREMs.get(id);
+      this.reflectionProbePMREMs.set(id, nextPMREM);
+      previousPMREM?.dispose();
+      owner.userData.aetherReflectionProbe = {
+        texture: nextPMREM.texture,
+        position: probe.position,
+        influenceRadius: probe.influenceRadius,
+        boxHalfExtents: probe.boxHalfExtents,
+        maxLod: Math.max(0, nextPMREM.texture.mipmaps.length - 1),
+        isDisposed: probe.isDisposed,
+      };
+      this.dirtyReflectionProbeIds.delete(id);
+      this.rebuildLocalReflectionEnvironmentNode();
+      break;
+    }
+  }
+
+  private buildLocalReflectionEnvironmentNode(): any | null {
+    const probes = [...this.reflectionProbes.entries()]
+      .map(([id, entry]) => ({ id, ...entry, pmrem: this.reflectionProbePMREMs.get(id) }))
+      .filter(entry => entry.pmrem && !entry.probe.isDisposed)
+      .slice(0, 2);
+    if (probes.length === 0) return null;
+
+    const direction = reflectVector.normalize();
+    const global = this.world.environment
+      ? pmremTexture(this.world.environment, direction, roughness)
+      : vec3(0);
+    const localWeights: any[] = [];
+    const localSamples: any[] = [];
+
+    for (const entry of probes) {
+      const center = uniform(entry.probe.position.clone());
+      let sampleDirection: any = direction;
+      let weight: any;
+
+      if (entry.probe.boxHalfExtents) {
+        const extents = uniform(entry.probe.boxHalfExtents.clone());
+        const relative = positionWorld.sub(center);
+        const normalizedDistance = relative.abs().div(extents);
+        const edgeDistance = max(normalizedDistance.x, max(normalizedDistance.y, normalizedDistance.z));
+        weight = float(1).sub(edgeDistance).clamp(0, 1).pow(2);
+
+        const safeDirection = direction.add(vec3(0.00001));
+        const boxMin = center.sub(extents);
+        const boxMax = center.add(extents);
+        const distanceA = boxMax.sub(positionWorld).div(safeDirection);
+        const distanceB = boxMin.sub(positionWorld).div(safeDirection);
+        const exitDistance = min(max(distanceA, distanceB).x,
+          min(max(distanceA, distanceB).y, max(distanceA, distanceB).z)).max(0);
+        const intersection = positionWorld.add(direction.mul(exitDistance));
+        sampleDirection = intersection.sub(center).normalize();
+      } else {
+        weight = float(1).sub(positionWorld.sub(center).length().div(entry.probe.influenceRadius)).clamp(0, 1);
+        weight = weight.mul(weight);
+      }
+
+      localWeights.push(weight);
+      localSamples.push(pmremTexture(entry.pmrem!.texture, sampleDirection, roughness));
+    }
+
+    const totalLocal = localWeights.reduce((sum, weight) => sum.add(weight), float(0));
+    const globalWeight = float(1).sub(min(totalLocal, float(1)));
+    const totalWeight = max(totalLocal.add(globalWeight), float(0.0001));
+    let radiance: any = global.mul(globalWeight);
+    for (let i = 0; i < localSamples.length; i++) {
+      radiance = add(radiance, localSamples[i].mul(localWeights[i]));
+    }
+    return radiance.div(totalWeight);
+  }
+
+  private rebuildLocalReflectionEnvironmentNode(): void {
+    this.localReflectionEnvironmentNode = this.buildLocalReflectionEnvironmentNode();
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) this.attachLocalReflectionEnvironment(material);
+    }
+  }
+
+  private attachLocalReflectionEnvironment(material: THREE.Material): void {
+    if (!(material instanceof MeshStandardNodeMaterial)) return;
+    material.envNode = this.localReflectionEnvironmentNode;
+    material.needsUpdate = true;
   }
 
   private getBackendVegetationMaterial(
@@ -740,6 +876,7 @@ export class WebGPUEngineRenderer {
       );
     }
     this.attachProbeVolumeLighting(material);
+    this.attachLocalReflectionEnvironment(material);
   }
 
   private attachProbeVolumeLighting(material: THREE.Material): void {
@@ -850,6 +987,7 @@ export class WebGPUEngineRenderer {
         castShadowPositionNode?: any;
         normalNode?: any;
         emissiveNode?: any;
+        envNode?: any;
         userData: Record<string, any>;
       };
       const preservedNodes = {
@@ -857,6 +995,7 @@ export class WebGPUEngineRenderer {
         castShadowPositionNode: nodeMaterial.castShadowPositionNode,
         normalNode: nodeMaterial.normalNode,
         emissiveNode: nodeMaterial.emissiveNode,
+        envNode: nodeMaterial.envNode,
       };
       const preservedData = { ...nodeMaterial.userData };
       material.copy(source);
@@ -877,6 +1016,7 @@ export class WebGPUEngineRenderer {
         );
       }
       this.attachProbeVolumeLighting(material);
+      this.attachLocalReflectionEnvironment(material);
       return material;
     }
 
@@ -932,6 +1072,7 @@ export class WebGPUEngineRenderer {
     if (showAsBackground) this.world.background = hdr;
     this.world.environment = hdr;
     this.environmentTextures.add(hdr);
+    this.rebuildLocalReflectionEnvironmentNode();
     this.world.environmentIntensity = this.environmentGIEnabled ? 1 : 0;
     try {
       await this.environmentIrradiance.updateFromTexture(hdr);
@@ -1106,6 +1247,12 @@ export class WebGPUEngineRenderer {
     this.pipeline.dispose();
     this.giCaptureScheduler.dispose();
     this.environmentIrradiance.dispose();
+    for (const { probe } of this.reflectionProbes.values()) probe.dispose();
+    this.reflectionProbes.clear();
+    for (const target of this.reflectionProbePMREMs.values()) target.dispose();
+    this.reflectionProbePMREMs.clear();
+    this.dirtyReflectionProbeIds.clear();
+    this.pmrem.dispose();
     this.volumeMesh.geometry.dispose();
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
