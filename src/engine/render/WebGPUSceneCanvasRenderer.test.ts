@@ -4,7 +4,7 @@ import { MeshComponent } from '../components/RenderComponents';
 import { TerrainComponent } from '../components/TerrainComponent';
 import { Transform } from '../components/Transform';
 import { Scene } from '../core/Scene';
-import { WebGPUSceneCanvasRenderer, type WebGPUSceneCanvasRenderer as RendererType } from './WebGPUSceneCanvasRenderer';
+import { WebGPUSceneCanvasRenderer } from './WebGPUSceneCanvasRenderer';
 import type { WebGPUCanvasHostLike } from './WebGPUVegetationCanvasRenderer';
 
 function makeHost() {
