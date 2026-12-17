@@ -841,6 +841,10 @@ export class WebGPUEngineRenderer {
       }
     }
 
+    this.world.updateMatrixWorld(true);
+    const changedBounds = this.dynamicSceneChanges.update(this.objects);
+    if (changedBounds) this.notifyDynamicObjectsMoved(changedBounds.isEmpty() ? undefined : changedBounds);
+
     if (this.selectedId !== null) {
       const selected = this.objects.get(this.selectedId);
       if (selected && this.transformControls.object !== selected) this.transformControls.attach(selected);
@@ -1590,11 +1594,19 @@ export class WebGPUEngineRenderer {
    */
   notifyDynamicObjectsMoved(bounds?: THREE.Box3): number {
     this.assertLive();
+    const affectedBounds = bounds && !bounds.isEmpty() ? bounds : undefined;
+    for (const entry of this.reflectionProbes.values()) {
+      const extents = entry.probe.boxHalfExtents ??
+        new THREE.Vector3(entry.probe.influenceRadius, entry.probe.influenceRadius, entry.probe.influenceRadius);
+      const probeBounds = new THREE.Box3().setFromCenterAndSize(
+        entry.probe.position,
+        extents.clone().multiplyScalar(2),
+      );
+      if (!affectedBounds || probeBounds.intersectsBox(affectedBounds)) entry.probe.markDirty();
+    }
     const volume = this.giProbeVolume;
     if (!volume || volume.isDisposed) return 0;
-    const affectedBounds = bounds?.clone() ?? volume.bounds.clone();
-    if (affectedBounds.isEmpty()) return 0;
-    const invalidated = bounds
+    const invalidated = affectedBounds
       ? volume.clearProbes(affectedBounds)
       : volume.clearAllProbes();
     if (invalidated > 0) this.setGIProbeVolume(volume, true);
