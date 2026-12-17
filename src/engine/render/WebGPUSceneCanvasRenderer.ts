@@ -137,11 +137,6 @@ export class WebGPUSceneCanvasRenderer {
         targetTransform.scale.set(1, 1, 1);
       }
 
-      const proxyParent = sourceEntity.parentId === null
-        ? null
-        : this.proxyEntities.get(sourceEntity.parentId)?.id ?? null;
-      if (proxy.parentId !== proxyParent) this.proxyScene.setParent(proxy.id, proxyParent);
-
       const mesh = sourceEntity.get(MeshComponent);
       if (mesh) {
         const key = sourceEntity.id + ':mesh';
@@ -176,6 +171,17 @@ export class WebGPUSceneCanvasRenderer {
         liveSlotKeys.add(key);
         this.syncObjectSlot(key, proxy, object3d);
       }
+    }
+
+    // Resolve hierarchy only after every source entity has a proxy, so child
+    // entities created before their parents retain the same world transform.
+    for (const sourceEntity of source.entities.values()) {
+      const proxy = this.proxyEntities.get(sourceEntity.id);
+      if (!proxy) continue;
+      const proxyParent = sourceEntity.parentId === null
+        ? null
+        : this.proxyEntities.get(sourceEntity.parentId)?.id ?? null;
+      if (proxy.parentId !== proxyParent) this.proxyScene.setParent(proxy.id, proxyParent);
     }
 
     for (const [sourceId, proxy] of this.proxyEntities) {
@@ -228,9 +234,19 @@ export class WebGPUSceneCanvasRenderer {
     if (sourceInstances) {
       sourceInstances.updateMatrix();
       target.count = sourceInstances.count;
-      target.instanceMatrix.array.set(sourceInstances.instanceMatrix.array);
-      target.instanceMatrix.needsUpdate = true;
-      target.instanceColor = sourceInstances.instanceColor?.clone() ?? null;
+      if (!this.sameArray(target.instanceMatrix.array, sourceInstances.instanceMatrix.array)) {
+        target.instanceMatrix.array.set(sourceInstances.instanceMatrix.array);
+        target.instanceMatrix.needsUpdate = true;
+      }
+      if (sourceInstances.instanceColor) {
+        if (!target.instanceColor) target.setColorAt(0, new THREE.Color(1, 1, 1));
+        if (target.instanceColor && !this.sameArray(target.instanceColor.array, sourceInstances.instanceColor.array)) {
+          target.instanceColor.array.set(sourceInstances.instanceColor.array);
+          target.instanceColor.needsUpdate = true;
+        }
+      } else {
+        target.instanceColor = null;
+      }
       if (target.instanceColor) target.instanceColor.needsUpdate = true;
       target.userData.aetherNativeVegetation = sourceInstances.userData.aetherNativeVegetation;
       target.userData.aetherVegetationBudget = sourceInstances.userData.aetherVegetationBudget ??
@@ -271,6 +287,11 @@ export class WebGPUSceneCanvasRenderer {
       source.object.updateWorldMatrix(true, true);
       const lod = new THREE.LOD();
       const group = new THREE.Group();
+      group.position.copy(source.object.position);
+      group.quaternion.copy(source.object.quaternion);
+      group.scale.copy(source.object.scale);
+      group.matrixAutoUpdate = source.object.matrixAutoUpdate;
+      if (!group.matrixAutoUpdate) group.matrix.copy(source.object.matrix);
       source.object.traverse(object => {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.geometry || !mesh.material) return;
@@ -294,6 +315,11 @@ export class WebGPUSceneCanvasRenderer {
   private cloneLod(source: THREE.LOD): LODComponent {
     source.updateWorldMatrix(true, true);
     const result = new THREE.LOD();
+    result.position.copy(source.position);
+    result.quaternion.copy(source.quaternion);
+    result.scale.copy(source.scale);
+    result.matrixAutoUpdate = source.matrixAutoUpdate;
+    if (!result.matrixAutoUpdate) result.matrix.copy(source.matrix);
     for (const level of source.levels) {
       const group = new THREE.Group();
       group.position.copy(level.object.position);
@@ -325,6 +351,12 @@ export class WebGPUSceneCanvasRenderer {
     mesh.receiveShadow = source.receiveShadow;
     mesh.visible = source.visible;
     return mesh;
+  }
+
+  private sameArray(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+    return true;
   }
 
   private removeSlotsForEntity(sourceId: number): void {
