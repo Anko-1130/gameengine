@@ -37,7 +37,6 @@ export class WebGPUIndirectVegetationBatch {
   private readonly viewProjection = new THREE.Matrix4();
   private readonly scratchMatrix = new THREE.Matrix4();
   private readonly scratchCenter = new THREE.Vector3();
-  private readonly scratchScale = new THREE.Vector3();
   private readonly computeBounds: Float32Array;
   private lastMatrixVersion = -1;
   private lastColorVersion = -1;
