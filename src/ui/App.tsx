@@ -77,37 +77,6 @@ export default function App() {
 
     void (async () => {
       const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
-      let renderer: ActiveRenderer;
-      try {
-        renderer = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
-        if (cancelled) {
-          renderer.dispose();
-          engine.dispose();
-          return;
-        }
-        notify('Native WebGPU renderer initialized');
-      } catch (error) {
-        if (cancelled) {
-          engine.dispose();
-          return;
-        }
-        renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
-        notify('WebGPU initialization unavailable; WebGL2 compatibility renderer active');
-      }
-      if (cancelled) {
-        renderer.dispose();
-        engine.dispose();
-        return;
-      }
-      const input = new EngineInput(window);
-      engineForCleanup = engine;
-      rendererForCleanup = renderer;
-      inputForCleanup = input;
-      engineRef.current = engine;
-      rendererRef.current = renderer;
-      inputRef.current = input;
-      engine.scene.name = 'Aether Demo';
-
       const addMesh = (name: string, geometry: THREE.BufferGeometry, material: THREE.Material, position: THREE.Vector3) => {
         const entity = engine.scene.createEntity(name);
         const transform = entity.add(new Transform());
@@ -164,6 +133,49 @@ export default function App() {
       const grassEntity = engine.scene.createEntity('Wind-Swaying Grass');
       grassEntity.add(new Transform());
       grassEntity.add(grassBatch);
+
+      let renderer: ActiveRenderer;
+      const sampleMaterials = Array.isArray(grassBatch.mesh.material)
+        ? grassBatch.mesh.material
+        : [grassBatch.mesh.material];
+      const hasUnportedLegacyShader = sampleMaterials.some(material =>
+        material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+        material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey,
+      );
+      try {
+        if (hasUnportedLegacyShader) {
+          throw new Error('The scene contains foliage GLSL wind/SSS hooks that have not been ported to TSL.');
+        }
+        renderer = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
+        if (cancelled) {
+          renderer.dispose();
+          engine.dispose();
+          return;
+        }
+        notify('Native WebGPU renderer initialized');
+      } catch (error) {
+        if (cancelled) {
+          engine.dispose();
+          return;
+        }
+        renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
+        notify(hasUnportedLegacyShader
+          ? 'WebGL2 retained to preserve foliage wind and SSS; TSL foliage port is still required'
+          : 'WebGPU unavailable; WebGL2 compatibility renderer active');
+      }
+      if (cancelled) {
+        renderer.dispose();
+        engine.dispose();
+        return;
+      }
+      const input = new EngineInput(window);
+      engineForCleanup = engine;
+      rendererForCleanup = renderer;
+      inputForCleanup = input;
+      engineRef.current = engine;
+      rendererRef.current = renderer;
+      inputRef.current = input;
+      engine.scene.name = 'Aether Demo';
 
       const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
       grid.position.y = 0.005;
