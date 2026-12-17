@@ -7,6 +7,7 @@ import { AnimatorComponent } from '../engine/components/AnimatorComponent';
 import { MaterialFactory } from '../engine/components/MaterialFactory';
 import { MeshComponent, Object3DComponent } from '../engine/components/RenderComponents';
 import { EngineRenderer, RENDER_PROFILES, type RenderQuality, type TransformMode } from '../engine/render/Renderer';
+import { WebGPUEngineRenderer } from '../engine/render/WebGPUEngineRenderer';
 import { SceneSerializer } from '../engine/serialization/SceneSerializer';
 import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
@@ -20,10 +21,11 @@ type Axis = 'x' | 'y' | 'z';
 type TransformField = 'position' | 'rotation' | 'scale';
 type PrimitiveKind = 'Cube' | 'Sphere' | 'Capsule' | 'Plane' | 'Point Light' | 'Directional Light';
 interface HierarchyItem { id: number; name: string; }
+type ActiveRenderer = EngineRenderer | WebGPUEngineRenderer;
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const rendererRef = useRef<EngineRenderer | null>(null);
+  const rendererRef = useRef<ActiveRenderer | null>(null);
   const engineRef = useRef<Engine | null>(null);
   const physicsRef = useRef<PhysicsWorld | null>(null);
   const inputRef = useRef<EngineInput | null>(null);
@@ -68,150 +70,194 @@ export default function App() {
     let unregisterPhysics: (() => void) | undefined;
     let physics: PhysicsWorld | null = null;
     let giVolume: GIProbeVolume | null = null;
-    const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
-    const renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
-    const input = new EngineInput(window);
-    engineRef.current = engine;
-    rendererRef.current = renderer;
-    inputRef.current = input;
-    engine.scene.name = 'Aether Demo';
+    let engineForCleanup: Engine | null = null;
+    let rendererForCleanup: ActiveRenderer | null = null;
+    let inputForCleanup: EngineInput | null = null;
+    let resizeHandler: (() => void) | undefined;
 
-    const addMesh = (name: string, geometry: THREE.BufferGeometry, material: THREE.Material, position: THREE.Vector3) => {
-      const entity = engine.scene.createEntity(name);
-      const transform = entity.add(new Transform());
-      transform.position.copy(position);
-      entity.add(new MeshComponent(geometry, material, true));
-      return entity;
-    };
-
-    addMesh('Ground', new THREE.BoxGeometry(20, 0.18, 20), MaterialFactory.ground(), new THREE.Vector3(0, -0.09, 0));
-    const hero = addMesh('Hero Character', new THREE.CapsuleGeometry(0.48, 1.1, 8, 18),
-      MaterialFactory.semiReal('#b8c7d8', { roughness: 0.42, metalness: 0.08, clearcoat: 0.2 }), new THREE.Vector3(0, 1.16, 0));
-    addMesh('Architectural Block', new THREE.BoxGeometry(2.2, 2.2, 2.2),
-      MaterialFactory.semiReal('#d7dce2', { roughness: 0.3, metalness: 0.18 }), new THREE.Vector3(-3, 1.1, 0));
-    addMesh('Accent Sphere', new THREE.SphereGeometry(1, 48, 32),
-      MaterialFactory.semiReal('#c18d70', { roughness: 0.48 }), new THREE.Vector3(3, 1, 0));
-
-    // A single instanced foliage batch exercises wind, leaf transmission,
-    // double-sided shading, and matching animated shadow deformation.
-    const grassGeometry = new THREE.PlaneGeometry(0.22, 0.9, 1, 4);
-    grassGeometry.translate(0, 0.45, 0);
-    const grassSourceMaterial = new THREE.MeshStandardMaterial({
-      color: '#5d7d45',
-      roughness: 0.9,
-      metalness: 0,
-    });
-    const grassBatch = VegetationScatter.create(grassGeometry, grassSourceMaterial, {
-      count: 420,
-      areaX: 18,
-      areaZ: 18,
-      seed: 0x4a37,
-      minScale: 0.7,
-      maxScale: 1.25,
-      minScaleY: 0.8,
-      maxScaleY: 1.3,
-      heightAt: () => 0.004,
-      densityAt: (x, z) => {
-        const clearOfHero = Math.hypot(x, z) > 2.4;
-        const clearOfBlock = Math.hypot(x + 3, z) > 2.0;
-        const clearOfSphere = Math.hypot(x - 3, z) > 1.8;
-        return clearOfHero && clearOfBlock && clearOfSphere ? 1 : 0;
-      },
-      colorJitter: 0.1,
-      hueJitter: 0.035,
-      wind: { amplitude: 0.075, frequency: 0.14, speed: 0.9, gustStrength: 0.22 },
-      foliage: {
-        transmissionStrength: 0.38,
-        transmissionColor: '#a8cf7c',
-        thickness: 0.22,
-        absorptionColor: '#587b40',
-        scatteringPower: 1.8,
-        transmissionWrap: 0.32,
-      },
-    });
-    grassGeometry.dispose();
-    grassSourceMaterial.dispose();
-    const grassEntity = engine.scene.createEntity('Wind-Swaying Grass');
-    grassEntity.add(new Transform());
-    grassEntity.add(grassBatch);
-
-    const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
-    grid.position.y = 0.005;
-    renderer.world.add(grid);
-
-    // Build a compact probe volume for the sample scene only on GPUs that
-    // support the five-target deferred path. Captures are spread across frames.
-    if (renderer.capabilities.supportsDeferredGBuffer) {
-      renderer.sync(engine.scene);
-      giVolume = new GIProbeVolume({
-        bounds: new THREE.Box3(
-          new THREE.Vector3(-10, 0.25, -10),
-          new THREE.Vector3(10, 4.5, 10),
-        ),
-        spacing: new THREE.Vector3(10, 4.25, 10),
-        captureResolution: 32,
-        captureRadius: 18,
-      });
-      renderer.setGIProbeVolume(giVolume);
-    }
-
-    const resize = () => renderer.resize();
-    window.addEventListener('resize', resize);
-
-    let lastUiUpdate = 0;
-    let smoothedFrameMs = 1000 / 60;
-    const frame = (delta: number) => {
-      if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
-      renderer.updateAdaptiveResolution(delta);
-      renderer.sync(engine.scene);
-      renderer.render(delta);
-      const now = performance.now();
-      if (now - lastUiUpdate > 250) {
-        lastUiUpdate = now;
-        setFps(Math.round(1000 / Math.max(smoothedFrameMs, 1)));
-        setDrawCalls(renderer.statistics.drawCalls);
-        setTriangles(renderer.statistics.triangles);
-        setRenderScale(Math.round(renderer.currentRenderScale * 100));
-        window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
-          fps: Math.round(1 / Math.max(delta, 0.001)),
-          drawCalls: renderer.statistics.drawCalls,
-          triangles: renderer.statistics.triangles,
-          renderScale: renderer.currentRenderScale
-        } }));
+    void (async () => {
+      const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
+      let renderer: ActiveRenderer;
+      try {
+        renderer = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
+        if (cancelled) {
+          renderer.dispose();
+          engine.dispose();
+          return;
+        }
+        notify('Native WebGPU renderer initialized');
+      } catch (error) {
+        if (cancelled) {
+          engine.dispose();
+          return;
+        }
+        renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
+        notify('WebGPU initialization unavailable; WebGL2 compatibility renderer active');
       }
-    };
-    engine.start(frame);
-    refreshHierarchy();
-    setSelectedId(hero.id);
+      if (cancelled) {
+        renderer.dispose();
+        engine.dispose();
+        return;
+      }
+      const input = new EngineInput(window);
+      engineForCleanup = engine;
+      rendererForCleanup = renderer;
+      inputForCleanup = input;
+      engineRef.current = engine;
+      rendererRef.current = renderer;
+      inputRef.current = input;
+      engine.scene.name = 'Aether Demo';
 
-    PhysicsWorld.create().then(world => {
-      if (cancelled) { world.dispose(); return; }
-      physics = world;
-      physicsRef.current = world;
-      const ground = engine.scene.findByName('Ground')[0];
-      const groundTransform = ground?.get(Transform);
-      if (groundTransform) world.createBody(groundTransform, {
-        type: 'fixed',
-        shape: { type: 'cuboid', halfExtents: new THREE.Vector3(10, 0.09, 10) },
-        friction: 0.9,
+      const addMesh = (name: string, geometry: THREE.BufferGeometry, material: THREE.Material, position: THREE.Vector3) => {
+        const entity = engine.scene.createEntity(name);
+        const transform = entity.add(new Transform());
+        transform.position.copy(position);
+        entity.add(new MeshComponent(geometry, material, true));
+        return entity;
+      };
+
+      addMesh('Ground', new THREE.BoxGeometry(20, 0.18, 20), MaterialFactory.ground(), new THREE.Vector3(0, -0.09, 0));
+      const hero = addMesh('Hero Character', new THREE.CapsuleGeometry(0.48, 1.1, 8, 18),
+        MaterialFactory.semiReal('#b8c7d8', { roughness: 0.42, metalness: 0.08, clearcoat: 0.2 }), new THREE.Vector3(0, 1.16, 0));
+      addMesh('Architectural Block', new THREE.BoxGeometry(2.2, 2.2, 2.2),
+        MaterialFactory.semiReal('#d7dce2', { roughness: 0.3, metalness: 0.18 }), new THREE.Vector3(-3, 1.1, 0));
+      addMesh('Accent Sphere', new THREE.SphereGeometry(1, 48, 32),
+        MaterialFactory.semiReal('#c18d70', { roughness: 0.48 }), new THREE.Vector3(3, 1, 0));
+
+      const grassGeometry = new THREE.PlaneGeometry(0.22, 0.9, 1, 4);
+      grassGeometry.translate(0, 0.45, 0);
+      const grassSourceMaterial = new THREE.MeshStandardMaterial({
+        color: '#5d7d45',
+        roughness: 0.9,
+        metalness: 0,
       });
-      const heroTransform = hero.get(Transform);
-      if (heroTransform) heroBodyRef.current = world.createBody(heroTransform, {
-        type: 'dynamic',
-        shape: { type: 'capsule', halfHeight: 0.55, radius: 0.48 },
-        density: 1.2, friction: 0.78, ccd: true, linearDamping: 0.25,
+      const grassBatch = VegetationScatter.create(grassGeometry, grassSourceMaterial, {
+        count: 420,
+        areaX: 18,
+        areaZ: 18,
+        seed: 0x4a37,
+        minScale: 0.7,
+        maxScale: 1.25,
+        minScaleY: 0.8,
+        maxScaleY: 1.3,
+        heightAt: () => 0.004,
+        densityAt: (x, z) => {
+          const clearOfHero = Math.hypot(x, z) > 2.4;
+          const clearOfBlock = Math.hypot(x + 3, z) > 2.0;
+          const clearOfSphere = Math.hypot(x - 3, z) > 1.8;
+          return clearOfHero && clearOfBlock && clearOfSphere ? 1 : 0;
+        },
+        colorJitter: 0.1,
+        hueJitter: 0.035,
+        wind: { amplitude: 0.075, frequency: 0.14, speed: 0.9, gustStrength: 0.22 },
+        foliage: {
+          transmissionStrength: 0.38,
+          transmissionColor: '#a8cf7c',
+          thickness: 0.22,
+          absorptionColor: '#587b40',
+          scatteringPower: 1.8,
+          transmissionWrap: 0.32,
+        },
       });
-      unregisterPhysics = engine.addFixedUpdateSystem(dt => {
-        world.step(dt);
-        const body = heroBodyRef.current?.body;
-        if (!body) return;
-        const moveX = input.axis('moveRight', 'moveLeft');
-        const moveZ = input.axis('moveBackward', 'moveForward');
-        const velocity = body.linvel();
-        const speed = input.isActionPressed('sprint') ? 6.2 : 3.8;
-        body.setLinvel({ x: moveX * speed, y: velocity.y, z: moveZ * speed }, true);
-      });
-    }).catch(() => notify('Physics initialization failed'));
+      grassGeometry.dispose();
+      grassSourceMaterial.dispose();
+      const grassEntity = engine.scene.createEntity('Wind-Swaying Grass');
+      grassEntity.add(new Transform());
+      grassEntity.add(grassBatch);
+
+      const grid = new THREE.GridHelper(20, 40, 0x68717b, 0x89919a);
+      grid.position.y = 0.005;
+      renderer.world.add(grid);
+
+      renderer.sync(engine.scene);
+      const supportsSpatialProbes = !('supportsSpatialGIProbes' in renderer.capabilities) ||
+        renderer.capabilities.supportsSpatialGIProbes;
+      if (renderer.capabilities.supportsDeferredGBuffer && supportsSpatialProbes) {
+        giVolume = new GIProbeVolume({
+          bounds: new THREE.Box3(
+            new THREE.Vector3(-10, 0.25, -10),
+            new THREE.Vector3(10, 4.5, 10),
+          ),
+          spacing: new THREE.Vector3(10, 4.25, 10),
+          captureResolution: 32,
+          captureRadius: 18,
+        });
+        renderer.setGIProbeVolume(giVolume);
+      } else if ('backend' in renderer.capabilities && renderer.capabilities.backend === 'webgpu') {
+        notify('WebGPU active: SSGI is enabled; spatial probe GI remains unsupported');
+      }
+
+      const resize = () => renderer.resize();
+      resizeHandler = resize;
+      window.addEventListener('resize', resize);
+
+      renderer.setQuality(quality);
+      renderer.setTransformMode(toolMode);
+      renderer.setBloomEnabled(bloom);
+      renderer.setSSREnabled(ssr);
+      renderer.setGTAOEnabled(gtao);
+      renderer.setEnvironmentGIEnabled(environmentGI);
+      renderer.setDeferredGBufferEnabled(deferredGBuffer);
+      renderer.setAdaptiveResolution(adaptiveResolution, 60);
+
+      let lastUiUpdate = 0;
+      let smoothedFrameMs = 1000 / 60;
+      const frame = (delta: number) => {
+        if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
+        renderer.updateAdaptiveResolution(delta);
+        renderer.sync(engine.scene);
+        renderer.render(delta);
+        const now = performance.now();
+        if (now - lastUiUpdate > 250) {
+          lastUiUpdate = now;
+          setFps(Math.round(1000 / Math.max(smoothedFrameMs, 1)));
+          setDrawCalls(renderer.statistics.drawCalls);
+          setTriangles(renderer.statistics.triangles);
+          setRenderScale(Math.round(renderer.currentRenderScale * 100));
+          window.dispatchEvent(new CustomEvent("aether:metrics", { detail: {
+            fps: Math.round(1 / Math.max(delta, 0.001)),
+            drawCalls: renderer.statistics.drawCalls,
+            triangles: renderer.statistics.triangles,
+            renderScale: renderer.currentRenderScale
+          } }));
+        }
+      };
+      engine.start(frame);
+      refreshHierarchy();
+      setSelectedId(hero.id);
+
+      PhysicsWorld.create().then(world => {
+        if (cancelled) { world.dispose(); return; }
+        physics = world;
+        physicsRef.current = world;
+        const ground = engine.scene.findByName('Ground')[0];
+        const groundTransform = ground?.get(Transform);
+        if (groundTransform) world.createBody(groundTransform, {
+          type: 'fixed',
+          shape: { type: 'cuboid', halfExtents: new THREE.Vector3(10, 0.09, 10) },
+          friction: 0.9,
+        });
+        const heroTransform = hero.get(Transform);
+        if (heroTransform) heroBodyRef.current = world.createBody(heroTransform, {
+          type: 'dynamic',
+          shape: { type: 'capsule', halfHeight: 0.55, radius: 0.48 },
+          density: 1.2, friction: 0.78, ccd: true, linearDamping: 0.25,
+        });
+        unregisterPhysics = engine.addFixedUpdateSystem(dt => {
+          world.step(dt);
+          const body = heroBodyRef.current?.body;
+          if (!body) return;
+          const moveX = input.axis('moveRight', 'moveLeft');
+          const moveZ = input.axis('moveBackward', 'moveForward');
+          const velocity = body.linvel();
+          const speed = input.isActionPressed('sprint') ? 6.2 : 3.8;
+          body.setLinvel({ x: moveX * speed, y: velocity.y, z: moveZ * speed }, true);
+        });
+      }).catch(() => notify('Physics initialization failed'));
+    })().catch(error => {
+      console.error('Aether renderer initialization failed', error);
+      notify('Renderer initialization failed');
+    });
 
     return () => {
       cancelled = true;
@@ -219,17 +265,17 @@ export default function App() {
       physics?.dispose();
       physicsRef.current = null;
       heroBodyRef.current = null;
-      input.dispose();
+      inputForCleanup?.dispose();
       inputRef.current = null;
-      window.removeEventListener('resize', resize);
-      engine.dispose();
-      renderer.dispose();
+      if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+      engineForCleanup?.dispose();
+      rendererForCleanup?.dispose();
       giVolume?.dispose();
       rendererRef.current = null;
       engineRef.current = null;
       if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current);
     };
-  }, []);
+  }, []);;
 
   useEffect(() => {
     const engine = engineRef.current;
