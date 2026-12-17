@@ -70,6 +70,7 @@ import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
+import { configureWebGPUSpotLightShadow, PCSSShadowFilter } from './WebGPUShadowFilters';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -284,6 +285,7 @@ export class WebGPUEngineRenderer {
     this.sun.shadow.camera.bottom = -100;
     this.sun.shadow.bias = -0.00004;
     this.sun.shadow.normalBias = 0.015;
+    (this.sun.shadow as THREE.DirectionalLight['shadow'] & { filterNode?: unknown }).filterNode = PCSSShadowFilter;
     this.csm = new CSMShadowNode(this.sun, { cascades: 4, maxFar: 180, mode: 'practical', lightMargin: 80 });
     this.csm.fade = true;
     this.sun.shadow.shadowNode = this.csm;
@@ -691,7 +693,15 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
+    this.syncNativeSpotlightShadows();
     this.syncReflectionProbes(scene);
+  }
+
+  private syncNativeSpotlightShadows(): void {
+    this.world.traverse(object => {
+      const light = object as THREE.SpotLight;
+      if (light.isSpotLight && light.castShadow) configureWebGPUSpotLightShadow(light);
+    });
   }
 
   private updatePreviousFoliagePositions(timeSeconds: number): void {
