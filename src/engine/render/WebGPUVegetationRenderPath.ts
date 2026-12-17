@@ -110,6 +110,31 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
   if (material.vertexColors) {
     throw new Error('Geometry vertex colors are not supported by this native vegetation pipeline; use instance colors instead.');
   }
+  if (material.wireframe || material.flatShading || material.alphaHash || material.alphaToCoverage ||
+      material.clippingPlanes?.length || material.clipIntersection || material.clipShadows ||
+      material.polygonOffset || material.depthWrite === false || material.colorWrite === false ||
+      material.stencilWrite) {
+    throw new Error('This vegetation material uses raster or depth features not yet represented by the native WebGPU pipeline.');
+  }
+  if (mesh.geometry.morphAttributes && Object.values(mesh.geometry.morphAttributes).some(attributes => attributes.length > 0)) {
+    throw new Error('Morph-target vegetation geometry must be baked before native WebGPU rendering.');
+  }
+  if ('emissive' in material) {
+    const emissiveMaterial = material as THREE.MeshStandardMaterial;
+    if (emissiveMaterial.emissive.r !== 0 || emissiveMaterial.emissive.g !== 0 ||
+        emissiveMaterial.emissive.b !== 0 || emissiveMaterial.emissiveIntensity !== 1) {
+      throw new Error('Emissive vegetation materials must be explicitly ported to WGSL before native rendering.');
+    }
+  }
+  const physical = material as THREE.MeshPhysicalMaterial;
+  if (physical.isMeshPhysicalMaterial && (
+      (physical.clearcoat ?? 0) > 0 || (physical.sheen ?? 0) > 0 ||
+      (physical.transmission ?? 0) > 0 || (physical.ior ?? 1.5) !== 1.5 ||
+      (physical.iridescence ?? 0) > 0 || (physical.anisotropy ?? 0) > 0 ||
+      (physical.dispersion ?? 0) > 0
+  )) {
+    throw new Error('Advanced physical-material lobes are not yet represented by the native vegetation PBR shader.');
+  }
   for (const slot of UNSUPPORTED_TEXTURE_SLOTS) {
     if (slot in material && (material as unknown as Record<string, unknown>)[slot]) {
       throw new Error(`Material texture ${slot} must be explicitly ported before using native WebGPU vegetation.`);
