@@ -40,7 +40,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 ### C. Reflections and environment
 - [x] WebGPU local cubemap capture and GGX PMREM prefilter.
 - [x] Two-local-probe blending, global fallback and box projection.
-- [x] Temporal accumulation of SSR/local-probe reflections through final TRAA using scene depth and motion vectors; reflection-specific history rejection remains.
+- [x] Specular TemporalReprojectNode with hit-point parallax reprojection, depth/normal confidence and variance clipping; final TRAA remains as the output antialiasing pass.
 - [ ] Preserve probe resource lifetime across refresh, scene removal and renderer disposal.
 
 ### D. Atmosphere, clouds, fog and foliage
