@@ -249,7 +249,9 @@ export class WebGPUSceneCanvasRenderer {
       } else {
         target.instanceColor = null;
       }
-      if (target.instanceColor) target.instanceColor.needsUpdate = true;
+      target.matrix.copy(sourceInstances.matrix);
+      target.matrixAutoUpdate = false;
+      target.visible = sourceInstances.visible;
       target.userData.aetherNativeVegetation = sourceInstances.userData.aetherNativeVegetation;
       target.userData.aetherVegetationBudget = sourceInstances.userData.aetherVegetationBudget ??
         { baseCount: requiredCapacity, appliedScale: 1 };
