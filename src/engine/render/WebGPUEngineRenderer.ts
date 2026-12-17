@@ -18,6 +18,7 @@ import {
   positionLocal,
   positionGeometry,
   positionPrevious,
+  uv,
   positionWorld,
   uniform,
   texture,
@@ -102,7 +103,8 @@ export interface WebGPURenderCapabilities {
   supportsSpatialGIProbes: true;
   supportsGIProbeCapture: true;
   supportsLocalReflectionProbes: true;
-  supportsFoliageSubsurface: false;
+  supportsFoliageSubsurface: true;
+  supportsFoliageThicknessMap: true;
   supportsCustomGLSLMaterials: false;
 }
 
@@ -123,7 +125,7 @@ interface NativeVegetationMetadata {
     transmissionWrap: number;
     absorptionColor: [number, number, number];
     scatteringPower: number;
-    thicknessMapUnsupported: boolean;
+    thicknessMap: THREE.Texture | null;
   } | null;
 }
 
@@ -167,7 +169,8 @@ export class WebGPUEngineRenderer {
     supportsSpatialGIProbes: true,
     supportsGIProbeCapture: true,
     supportsLocalReflectionProbes: true,
-    supportsFoliageSubsurface: false,
+    supportsFoliageSubsurface: true,
+    supportsFoliageThicknessMap: true,
     supportsCustomGLSLMaterials: false,
   };
 
@@ -1027,7 +1030,7 @@ export class WebGPUEngineRenderer {
       this.unsupported.set(source.uuid, 'Native WebGPU vegetation currently requires MeshStandardMaterial-compatible foliage.');
       return this.getBackendMaterial(source, cache);
     }
-    if (!metadata.supported || metadata.foliage?.thicknessMapUnsupported) {
+    if (!metadata.supported) {
       this.unsupported.set(source.uuid, 'This foliage uses a thickness map or shader feature that is not yet supported by the TSL vegetation material.');
       return this.getBackendMaterial(source, cache);
     }
@@ -1108,15 +1111,21 @@ export class WebGPUEngineRenderer {
     const foliage = metadata.foliage;
     if (foliage && foliage.transmissionStrength > 0) {
       const transmission = vec3(...foliage.transmissionColor);
-      const absorption = vec3(...foliage.absorptionColor).mul(-foliage.thickness * 4).exp();
+      const thicknessSample = foliage.thicknessMap
+        ? texture(foliage.thicknessMap).sample(uv()).r
+        : float(1);
+      const surfaceThickness = thicknessSample.mul(foliage.thickness).clamp(0, 1);
+      const absorption = vec3(...foliage.absorptionColor).mul(surfaceThickness.mul(-4)).exp();
       const backLighting = normalWorld.negate().normalize().dot(this.sunDirection).max(0);
       const wrapped = backLighting.add(foliage.transmissionWrap)
         .div(1 + foliage.transmissionWrap).clamp(0, 1);
       const directionalLobe = backLighting.pow(foliage.scatteringPower);
       const attenuation = directionalLobe.add(wrapped.mul(0.25))
         .mul(foliage.transmissionStrength)
-        .mul(absorption);
-      material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation);
+        .mul(absorption)
+        .mul(surfaceThickness.mul(-2).exp());
+      const sunColor = vec3(this.sun.color.r, this.sun.color.g, this.sun.color.b).mul(this.sun.intensity);
+      material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation).mul(sunColor);
     }
 
     this.initializeNodeMaterial(material, source);
