@@ -35,7 +35,7 @@ describe('WebGPUIndirectVegetationBatch', () => {
 
     expect(batch.computeNode.isComputeNode).toBe(true);
     expect(batch.mesh.geometry.indirect).toBe(batch.indirectArguments);
-    expect(batch.mesh.instanceMatrix.isStorageInstancedBufferAttribute).toBe(true);
+    expect((batch.mesh.instanceMatrix as THREE.StorageInstancedBufferAttribute).isStorageInstancedBufferAttribute).toBe(true);
     expect(batch.mesh.count).toBe(source.instanceMatrix.count);
     expect(batch.indirectArguments.array[0]).toBe(batch.mesh.geometry.index?.count);
     expect(batch.indirectArguments.array[1]).toBe(0);
