@@ -1,0 +1,65 @@
+# WebGL2 / WebGPU Feature Comparison
+
+This document compares the two renderer implementations in this repository. It is a source-level implementation comparison, not a claim of visual or performance equivalence.
+
+## Current implementation matrix
+
+| Feature | WebGL2 (Renderer.ts) | WebGPU (WebGPUEngineRenderer.ts) | Parity |
+| --- | --- | --- | --- |
+| Deferred scene data | Deferred G-buffer and deferred PBR lighting | Scene MRT for color, diffuse, normals, metal/roughness and velocity | Partial: distinct implementations; image parity not established |
+| Directional shadows | CascadedShadowSystem, practical splits, stabilized shadow cameras, bias/normal-bias controls, soft PCF | Four practical CSMShadowNode cascades with fade; PCF soft shadow map | Partial: no PCSS/contact-hardening parity |
+| Spot shadows | Deferred spot-light shadow sampling in the WebGL lighting path | No equivalent production spot shadow atlas in the WebGPU path | Missing on WebGPU |
+| SSGI | Temporal reprojection, depth/normal rejection, variance clipping, spatial denoising and second diffuse bounce | Three.js TSL SSGI with temporal filtering enabled | Partial: no equivalent explicit denoiser/history rejection stack or second-bounce parity |
+| GI probes | Runtime SH probe volume, visibility/bent-normal leak reduction, capture scheduling and bake asset import/export | L2 SH probe volume, trilinear interpolation, availability/visibility, bent-normal leak reduction, progressive capture | Partial: persistent bake workflow and dynamic invalidation policy need porting |
+| Specular reflections | SSR plus local GGX PMREM probes and box projection | SSR plus local GGX PMREM probes, two-probe blend, spherical weighting and box projection | Near feature parity; temporal specular filtering and rotated boxes remain |
+| Atmosphere | Calibrated Rayleigh/Mie LUT and cloud field | SkyMesh Rayleigh/Mie atmosphere and procedural clouds | Partial: different atmosphere models and calibration |
+| Volumetric fog | Depth-aware screen-space ray march, HG phase, local point/spot contribution, directional shadow sampling, temporal reprojection/depth rejection/neighborhood clipping | Depth-clipped VolumeNodeMaterial ray march, height density, phase-weighted directional scattering, Bayer dithering and downsampled blur | Partial: no temporal volume history, shadow injection or local-light shadow atlas on WebGPU |
+| Foliage | GPU culling, wind deformation, thickness-map transmission/SSS and per-light scattering | TSL wind deformation reused by shadow positions; approximate thickness/absorption lobe | Partial: no wind motion-vector parity, full thickness-map/BSSRDF or per-light scattering parity |
+| GPU vegetation | WebGL instanced/culling path | Native GPU compaction and indirect-draw infrastructure exists; production scene-path integration remains incomplete | Partial |
+| Post-processing | EffectComposer/deferred graph, SSR, GTAO, bloom, output/tone mapping, adaptive resolution | TSL RenderPipeline, SSGI, GTAO, SSR, TAA, bloom, tone mapping and adaptive resolution | Partial: different temporal and pass implementations |
+| Editor/backend lifecycle | Mature WebGL canvas lifecycle and resource cleanup | WebGPU renderer creation, resize, rendering and disposal; device-loss recovery and full resource recreation remain | Partial |
+
+## A–E implementation closure checklist
+
+Physical GPU image capture, adapter-specific performance measurement and real-device validation are deliberately excluded from this implementation checklist.
+
+### A. Directional and local shadows
+- [x] Four-cascade CSM path in WebGPU.
+- [ ] PCSS/contact-hardening filter parity.
+- [ ] Production spot-light shadow atlas and per-light matrices.
+- [ ] Reuse directional/local shadow visibility in volumetric scattering.
+- [ ] Deterministic shader/unit tests for split selection, atlas bounds, bias and filter edge cases.
+
+### B. Screen-space GI and probe GI
+- [x] WebGPU TSL SSGI and temporal filtering switch.
+- [x] Runtime SH probe interpolation/capture and visibility leak reduction.
+- [ ] Port explicit history reprojection rejection and variance/spatial denoising behavior.
+- [ ] Persistent bake import/export and dynamic probe invalidation/re-capture policy.
+- [ ] Keep screen-space multi-bounce claims separate from world-space transport.
+
+### C. Reflections and environment
+- [x] WebGPU local cubemap capture and GGX PMREM prefilter.
+- [x] Two-local-probe blending, global fallback and box projection.
+- [ ] Temporal specular filtering and robust history rejection.
+- [ ] Preserve probe resource lifetime across refresh, scene removal and renderer disposal.
+
+### D. Atmosphere, clouds, fog and foliage
+- [x] WebGPU SkyMesh atmosphere/cloud baseline.
+- [x] Depth-clipped height fog ray march and TSL wind deformation.
+- [ ] Calibrated atmosphere LUT parity and cloud/sun/horizon coupling.
+- [ ] Volumetric temporal history and shadow/local-light injection.
+- [ ] Foliage motion vectors, thickness-map transmission and per-light scattering parity.
+
+### E. Pipeline, editor and GPU integration
+- [x] WebGPU renderer path and editor backend selection.
+- [x] Scene MRT, TAA, bloom and adaptive render scale.
+- [ ] Connect GPU compaction/indirect drawing to the actual Three.js scene render path.
+- [ ] Device-loss recovery, GPU resource recreation and idempotent teardown across both paths.
+- [ ] Explicit unsupported-material fallback that preserves the WebGL path without silently dropping custom shader behavior.
+
+## Completion rules
+
+- A checked implementation item means source code and automated tests exist; it does not mean visual/performance equivalence has been measured.
+- Do not mark a capability complete based only on a flag, type declaration, isolated helper or demo path. It must be connected to the renderer's production frame path.
+- Do not remove the WebGL2 fallback until the relevant WebGPU feature has equivalent behavior and unsupported content is safely handled.
+- Real-device image/performance validation is a separate follow-up and is not a blocker for the implementation checklist above.
