@@ -65,6 +65,10 @@ export class InstancedMeshComponent {
     return this.mesh;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Creates a native WebGPU draw path from this exact instance batch. */
   createWebGPUVegetationPath(
     device: GPUDeviceWithEncoder,
