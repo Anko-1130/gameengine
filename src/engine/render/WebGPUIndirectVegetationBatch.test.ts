@@ -49,6 +49,11 @@ describe('WebGPUIndirectVegetationBatch', () => {
     expect(computeNodes).toHaveLength(2);
     expect(source.geometry.indirect).toBeNull();
 
+    let previousHistoryDisposed = false;
+    batch.mesh.instanceMatrix.clone().addEventListener('dispose', () => { previousHistoryDisposed = true; });
+    batch.dispose();
+    expect(previousHistoryDisposed).toBe(true);
+    expect(() => batch.update(camera, renderer)).toThrow(/disposed/);
     batch.dispose();
     displaySource.geometry.dispose();
     source.geometry.dispose();
