@@ -70,6 +70,8 @@ export class WebGPUVegetationRenderSystem {
         const current = this.batches.get(entity.id);
         if (current?.component === component) {
           component.commit();
+        } else if (!current && this.unsupportedReasons.has(String(entity.id))) {
+          continue;
         } else {
           if (current?.component) current.component.releaseWebGPUVegetationPath(current.path);
           try {
@@ -103,6 +105,7 @@ export class WebGPUVegetationRenderSystem {
         liveLodIds.add(key);
         const current = this.lodBatches.get(key);
         if (!current) {
+          if (this.unsupportedReasons.has(key)) return;
           try {
             const path = new WebGPUVegetationRenderPath(
               this.device,
@@ -153,6 +156,12 @@ export class WebGPUVegetationRenderSystem {
       batch.path.dispose();
       this.lodBatches.delete(key);
     }
+  }
+
+  /** Retry batches that were rejected after their material or geometry is changed. */
+  retryUnsupportedBatches(): void {
+    this.assertLive();
+    this.unsupportedReasons.clear();
   }
 
   /**
