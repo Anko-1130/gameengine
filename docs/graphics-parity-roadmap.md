@@ -33,7 +33,7 @@ Implemented in this path:
 
 | Area | WebGPU status | Remaining work |
 | --- | --- | --- |
-| GI | SSGI with depth/normal/luma-guided denoising and final TRAA accumulation, runtime SH probe-volume interpolation/capture, shared bake import/export and scheduled dynamic recapture | Explicit GI history rejection, variance clipping and world-space higher-order transport |
+| GI | SSGI with depth/normal/luma-guided denoising, diffuse temporal reprojection with depth/normal rejection and YCoCg variance clipping, final TRAA, runtime SH probe volume, shared bake import/export and scheduled dynamic recapture | Second diffuse bounce and world-space higher-order transport |
 | Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, per-ray CSM PCSS visibility and native local-light shadow injection, dithering and downsampled blur | Dedicated temporal depth history/reprojection and volumetric cloud/lighting coupling |
 | Reflections | SSR/global HDR and local probes with GGX PMREM blending, box projection and final TRAA accumulation are integrated | Reflection-specific history rejection and rotated oriented boxes are not supported by the current world-axis-aligned projection |
 | Atmosphere | SkyMesh Rayleigh/Mie sky and procedural clouds are integrated | Port the calibrated WebGL atmosphere LUT and matching cloud/shadow coupling and horizon/sun transitions |
