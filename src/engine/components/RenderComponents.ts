@@ -151,7 +151,7 @@ export class InstancedMeshComponent {
       this.mesh.instanceColor.needsUpdate = true;
     }
     if (this.webgpuVegetationPaths.size > 0) {
-      if (hasInstanceChanges) {
+      if (hasInstanceChanges || (activeCountChanged && this.mesh.count > this.lastGpuSyncedActiveCount)) {
         const packed = packVegetationInstancedMesh(this.mesh);
         for (const path of this.webgpuVegetationPaths) {
           path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
