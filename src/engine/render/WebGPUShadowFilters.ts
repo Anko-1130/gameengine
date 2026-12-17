@@ -22,9 +22,9 @@ export const PCSSShadowFilter = Fn(({
   const searchRadius = texelSize.mul(max(radius, float(4))).mul(2);
 
   const rawDepth = (uv: any): any => {
-    let sampled = texture(depthTexture).sample(uv);
+    let sampled = texture(depthTexture, uv);
     if (depthTexture.isArrayTexture) sampled = sampled.depth(depthLayer);
-    return sampled.r;
+    return sampled;
   };
   const compareDepth = (uv: any): any => {
     let sampled = texture(depthTexture, uv);
