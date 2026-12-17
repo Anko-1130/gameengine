@@ -67,6 +67,7 @@ import { GIProbeVolume } from './GIProbeVolume';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -1209,8 +1210,47 @@ export class WebGPUEngineRenderer {
     this.rebuildOutput();
   }
 
-  notifyDynamicObjectsMoved(): void {
+  /**
+   * Invalidates irradiance probes affected by a dynamic scene change.
+   * Without bounds, all probes are conservatively invalidated.
+   */
+  notifyDynamicObjectsMoved(bounds?: THREE.Box3): number {
     this.assertLive();
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) return 0;
+    const affectedBounds = bounds?.clone() ?? volume.bounds.clone();
+    if (affectedBounds.isEmpty()) return 0;
+    const invalidated = bounds
+      ? volume.clearProbes(affectedBounds)
+      : this.clearAllGIProbes(volume);
+    if (invalidated > 0) this.setGIProbeVolume(volume, true);
+    return invalidated;
+  }
+
+  private clearAllGIProbes(volume: GIProbeVolume): number {
+    let count = 0;
+    for (let index = 0; index < volume.probeCount; index++) {
+      if (volume.clearProbe(index)) count++;
+    }
+    return count;
+  }
+
+  /** Exports a fully captured WebGPU probe volume using the shared portable GI bake format. */
+  exportGIBake(): GIBakeAsset {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    return createGIBakeAsset(this.giProbeVolume);
+  }
+
+  /** Restores validated baked SH/visibility data and refreshes the active TSL bindings. */
+  restoreGIBake(asset: GIBakeAsset): void {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    applyGIBakeAsset(this.giProbeVolume, asset);
+    this.probeVolumeLightingNode = this.buildGIProbeIrradianceNode(this.giProbeVolume);
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) this.attachProbeVolumeLighting(material);
+    }
   }
 
   async captureDynamicGI(): Promise<boolean> {
