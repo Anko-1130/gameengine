@@ -58,6 +58,9 @@ describe('WebGPUIndirectVegetationBatch', () => {
     const geometry = new THREE.BoxGeometry(1, 1, 1);
     const material = new THREE.MeshStandardMaterial();
     const source = new THREE.InstancedMesh(geometry, [material, material], 1);
-    expect(() => new WebGPUIndirectVegetationBatch(source, material)).not.toThrow();
+    expect(() => new WebGPUIndirectVegetationBatch(source, [material, material] as unknown as THREE.Material))
+      .toThrow(/one converted material/);
+    source.geometry.dispose();
+    material.dispose();
   });
 });
