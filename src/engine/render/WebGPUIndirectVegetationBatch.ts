@@ -51,11 +51,15 @@ export class WebGPUIndirectVegetationBatch {
     source: THREE.InstancedMesh,
     material: THREE.Material,
     displaySource: THREE.InstancedMesh = source,
+    shadowCasterMargin = 180,
   ) {
     if (!source.isInstancedMesh || source.instanceMatrix.count < 1) {
       throw new RangeError('GPU indirect vegetation requires a non-empty InstancedMesh capacity.');
     }
     if (Array.isArray(material)) throw new TypeError('GPU indirect vegetation requires one converted material.');
+    if (!Number.isFinite(shadowCasterMargin) || shadowCasterMargin < 0 || shadowCasterMargin > 1000) {
+      throw new RangeError('GPU indirect vegetation shadow-caster margin must be finite and within 0..1000.');
+    }
     this.source = source;
     this.capacity = source.instanceMatrix.count;
 
@@ -195,7 +199,10 @@ export class WebGPUIndirectVegetationBatch {
       this.planeValues[offset] = plane.normal.x;
       this.planeValues[offset + 1] = plane.normal.y;
       this.planeValues[offset + 2] = plane.normal.z;
-      this.planeValues[offset + 3] = plane.constant;
+      // Include off-camera casters that can project into the camera frustum.
+      // The cascade maxFar is 180, so this conservative margin keeps their
+      // instances available to the same indirect list during shadow passes.
+      this.planeValues[offset + 3] = plane.constant + shadowCasterMargin;
     }
     this.frustumPlanes.array.set(this.planeValues);
     this.frustumPlanes.needsUpdate = true;
