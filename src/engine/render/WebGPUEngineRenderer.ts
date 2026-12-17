@@ -948,12 +948,24 @@ export class WebGPUEngineRenderer {
       light: THREE.PointLight | THREE.SpotLight;
       intensity: number;
       distance: number;
+      isSpot: boolean;
     }> = [];
     this.world.traverse(object => {
-      const light = object as THREE.PointLight | THREE.SpotLight;
-      if (!light.visible || !light.castShadow && !light.isPointLight && !light.isSpotLight) return;
-      if (light.isSpotLight || light.isPointLight) {
-        if (light.intensity > 0) candidates.push({ light, intensity: light.intensity, distance: light.distance });
+      const candidate = object as THREE.Object3D & {
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        intensity?: number;
+        distance?: number;
+      };
+      if (!candidate.visible || (!candidate.isPointLight && !candidate.isSpotLight)) return;
+      const light = candidate as THREE.PointLight | THREE.SpotLight;
+      if ((candidate.intensity ?? 0) > 0) {
+        candidates.push({
+          light,
+          intensity: candidate.intensity ?? 0,
+          distance: candidate.distance ?? 0,
+          isSpot: candidate.isSpotLight === true,
+        });
       }
     });
     candidates.sort((a, b) => b.intensity - a.intensity);
@@ -969,8 +981,8 @@ export class WebGPUEngineRenderer {
       const light = entry.light;
       light.getWorldPosition(slot.position.value);
       slot.color.value.copy(light.color);
-      const spot = light.isSpotLight ? light as THREE.SpotLight : null;
-      if (spot) {
+      if (entry.isSpot) {
+        const spot = light as THREE.SpotLight;
         const targetPosition = spot.target.getWorldPosition(new THREE.Vector3());
         slot.direction.value.copy(targetPosition.sub(slot.position.value)).normalize();
         const outer = Math.cos(spot.angle);
@@ -984,6 +996,7 @@ export class WebGPUEngineRenderer {
       }
     }
   }
+
 
   private updatePreviousFoliagePositions(timeSeconds: number): void {
     for (const record of this.records.values()) {
