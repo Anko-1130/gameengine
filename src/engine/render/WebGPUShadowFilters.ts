@@ -74,13 +74,15 @@ export function configureWebGPUSpotLightShadow(light: THREE.SpotLight): boolean 
   if (!light.castShadow) return false;
   const shadow = light.shadow as THREE.SpotLight['shadow'] & { filterNode?: unknown };
   const near = 0.05;
-  shadow.mapSize.set(1024, 1024);
-  shadow.bias = -0.00008;
-  shadow.normalBias = 0.015;
-  shadow.radius = 3;
-  shadow.camera.near = near;
-  shadow.camera.far = light.distance > near ? light.distance : 100;
-  shadow.camera.updateProjectionMatrix();
-  shadow.filterNode = PCSSShadowFilter;
+  const far = light.distance > near ? light.distance : 100;
+  let projectionChanged = false;
+  if (shadow.mapSize.x !== 1024 || shadow.mapSize.y !== 1024) shadow.mapSize.set(1024, 1024);
+  if (shadow.bias !== -0.00008) shadow.bias = -0.00008;
+  if (shadow.normalBias !== 0.015) shadow.normalBias = 0.015;
+  if (shadow.radius !== 3) shadow.radius = 3;
+  if (shadow.camera.near !== near) { shadow.camera.near = near; projectionChanged = true; }
+  if (shadow.camera.far !== far) { shadow.camera.far = far; projectionChanged = true; }
+  if (projectionChanged) shadow.camera.updateProjectionMatrix();
+  if (shadow.filterNode !== PCSSShadowFilter) shadow.filterNode = PCSSShadowFilter;
   return true;
 }
