@@ -41,6 +41,7 @@ import {
   uv,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -583,7 +584,11 @@ export class WebGPUEngineRenderer {
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const giAo = this.giPass.getAONode();
-    const giColor = this.giPass.getGINode();
+    const rawGIColor = this.giPass.getGINode();
+    // Edge-aware spatial denoising uses scene depth and normals. The final TRAA
+    // below then accumulates the denoised GI with velocity reprojection,
+    // disocclusion rejection and neighborhood variance clipping.
+    const giColor = denoise(rawGIColor, sceneDepth, sceneNormal, this.camera);
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
