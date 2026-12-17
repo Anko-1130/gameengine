@@ -56,9 +56,6 @@ export class WebGPUIndirectVegetationBatch {
       throw new RangeError('GPU indirect vegetation requires a non-empty InstancedMesh capacity.');
     }
     if (Array.isArray(material)) throw new TypeError('GPU indirect vegetation requires one converted material.');
-    if (source.geometry.groups.length > 0) {
-      throw new Error('GPU indirect vegetation requires a single draw range without geometry groups.');
-    }
     this.source = source;
     this.capacity = source.instanceMatrix.count;
 
@@ -79,6 +76,11 @@ export class WebGPUIndirectVegetationBatch {
       for (let index = 0; index < vertexCount; index++) indices[index] = index;
       sourceGeometry.setIndex(new THREE.BufferAttribute(indices, 1));
     }
+    // One material is rendered as one indirect draw. Merge the geometry's
+    // existing groups into a single full-index draw instead of issuing the
+    // same compacted indirect arguments once per legacy material group.
+    sourceGeometry.clearGroups();
+    sourceGeometry.setDrawRange(0, sourceGeometry.index?.count ?? 0);
     const indexCount = sourceGeometry.index?.count ?? 0;
     if (!Number.isSafeInteger(indexCount) || indexCount < 1) {
       throw new Error('GPU indirect vegetation requires a valid indexed draw range.');
