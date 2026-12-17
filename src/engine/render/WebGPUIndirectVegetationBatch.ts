@@ -63,13 +63,11 @@ export class WebGPUIndirectVegetationBatch {
     if (!sourceGeometry.boundingSphere) sourceGeometry.computeBoundingSphere();
     const sphere = sourceGeometry.boundingSphere;
     if (!sphere || !Number.isFinite(sphere.radius) || sphere.radius < 0) {
-      sourceGeometry.dispose();
       throw new Error('GPU indirect vegetation geometry must have a finite bounding sphere.');
     }
     if (!sourceGeometry.index) {
       const vertexCount = sourceGeometry.getAttribute('position')?.count ?? 0;
       if (vertexCount < 3) {
-        sourceGeometry.dispose();
         throw new Error('GPU indirect vegetation geometry must contain at least one triangle.');
       }
       const indices = vertexCount > 65535
@@ -84,7 +82,7 @@ export class WebGPUIndirectVegetationBatch {
     }
 
     this.sourceMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
-    this.compactedMatrices = new THREE.StorageInstancedBufferAttribute(this.capacity, 16);
+    this.compactedMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
     this.sourceMatrices.array.set(source.instanceMatrix.array);
     this.sourceMatrices.needsUpdate = true;
 
@@ -92,7 +90,7 @@ export class WebGPUIndirectVegetationBatch {
       ? new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 3), 3)
       : null;
     this.compactedColors = source.instanceColor
-      ? new THREE.StorageInstancedBufferAttribute(this.capacity, 3)
+      ? new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 3), 3)
       : null;
     if (this.sourceColors && source.instanceColor) {
       this.sourceColors.array.set(source.instanceColor.array);
@@ -158,7 +156,6 @@ export class WebGPUIndirectVegetationBatch {
     }
 
     this.updateSourceData();
-    this.source.updateWorldMatrix(true, false);
     this.mesh.updateWorldMatrix(true, false);
     this.worldMatrix.value.copy(this.mesh.matrixWorld);
     const matrixElements = this.mesh.matrixWorld.elements;
