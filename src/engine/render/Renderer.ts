@@ -32,6 +32,7 @@ import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 import { RadianceBudgetGovernor, type RadianceBudgetPlan } from './RadianceBudgetGovernor';
+import { DynamicSceneChangeTracker } from './DynamicSceneChangeTracker';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -90,6 +91,7 @@ export class EngineRenderer {
   private lastAtmosphereCaptureTime = 0;
   private atmosphereCapturePending = false;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly dynamicSceneChanges = new DynamicSceneChangeTracker();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
   private selectedId: number | null = null;
@@ -1034,6 +1036,7 @@ export class EngineRenderer {
     this.pmrem.dispose();
     this.renderer.dispose();
     this.objects.clear();
+    this.dynamicSceneChanges.clear();
     this.visualRoots.clear();
     this.visualSources.clear();
     this.renderGraph.clear();
