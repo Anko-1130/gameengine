@@ -26,6 +26,7 @@ type ActiveRenderer = EngineRenderer | WebGPUEngineRenderer;
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<ActiveRenderer | null>(null);
+  const environmentFileRef = useRef<File | null>(null);
   const engineRef = useRef<Engine | null>(null);
   const physicsRef = useRef<PhysicsWorld | null>(null);
   const inputRef = useRef<EngineInput | null>(null);
@@ -247,7 +248,7 @@ export default function App() {
               try {
                 await active.disposeAsync();
                 if (cancelled) return;
-                const recovered = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
+                const recovered = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES[quality] ?? RENDER_PROFILES.high);
                 if (cancelled) {
                   await recovered.disposeAsync();
                   return;
@@ -263,6 +264,11 @@ export default function App() {
                 recovered.setEnvironmentGIEnabled(environmentGI);
                 recovered.setDeferredGBufferEnabled(deferredGBuffer);
                 recovered.setAdaptiveResolution(adaptiveResolution, 60);
+                if (environmentFileRef.current) {
+                  const environmentUrl = URL.createObjectURL(environmentFileRef.current);
+                  try { await recovered.loadEnvironment(environmentUrl, true); }
+                  finally { URL.revokeObjectURL(environmentUrl); }
+                }
                 if (giVolume) recovered.setGIProbeVolume(giVolume, true);
                 renderer = recovered;
                 rendererForCleanup = recovered;
@@ -448,7 +454,11 @@ export default function App() {
   const importEnvironment = async (file?: File) => {
     if (!file) return;
     const url = URL.createObjectURL(file);
-    try { await rendererRef.current?.loadEnvironment(url, true); notify('HDR environment applied'); }
+    try {
+      await rendererRef.current?.loadEnvironment(url, true);
+      environmentFileRef.current = file;
+      notify('HDR environment applied');
+    }
     catch { notify('HDR environment import failed'); }
     finally { URL.revokeObjectURL(url); }
   };
