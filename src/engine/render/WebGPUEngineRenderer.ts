@@ -664,6 +664,8 @@ export class WebGPUEngineRenderer {
     for (const [id, object] of this.objects) {
       if (!live.has(id)) {
         this.world.remove(object);
+        const record = this.records.get(id);
+        if (record) this.releaseRenderableRecord(record);
         object.clear();
         this.objects.delete(id);
         this.records.delete(id);
