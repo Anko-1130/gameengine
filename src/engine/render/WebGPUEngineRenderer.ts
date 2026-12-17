@@ -75,6 +75,7 @@ import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
 import { VolumetricCloudField } from './VolumetricCloudField';
 import { configureWebGPUSpotLightShadow, installPCSSOnCascadeShadows, PCSSShadowFilter } from './WebGPUShadowFilters';
 import { WebGPUIndirectVegetationBatch } from './WebGPUIndirectVegetationBatch';
+import { DynamicSceneChangeTracker } from './DynamicSceneChangeTracker';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -224,6 +225,7 @@ export class WebGPUEngineRenderer {
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly dynamicSceneChanges = new DynamicSceneChangeTracker();
   private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
   private readonly reflectionProbePMREMs = new Map<number, THREE.CubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
@@ -1703,6 +1705,7 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) this.releaseRenderableRecord(record);
     this.records.clear();
     this.objects.clear();
+    this.dynamicSceneChanges.clear();
     for (const texture of this.environmentTextures) texture.dispose();
     this.environmentTextures.clear();
     this.rendererDisposePromise = Promise.resolve(this.renderer.dispose()).then(() => undefined);
