@@ -118,6 +118,7 @@ export class WebGPUVegetationRenderSystem {
             component.releaseWebGPUVegetationPath(current.path);
             this.batches.delete(entity.id);
             this.unsupportedReasons.set(String(entity.id), error instanceof Error ? error.message : String(error));
+            this.unsupportedDirectSources.set(entity.id, component);
           }
         } else if (!current && this.unsupportedDirectSources.get(entity.id) === component) {
           // Keep the incompatible batch on the WebGL compatibility path until the source changes or is retried.
@@ -201,6 +202,7 @@ export class WebGPUVegetationRenderSystem {
           current.path.dispose();
           this.lodBatches.delete(key);
           this.unsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
+          this.unsupportedLodSources.set(key, mesh);
         }
       });
     }
