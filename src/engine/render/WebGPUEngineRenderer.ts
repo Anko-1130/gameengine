@@ -40,6 +40,7 @@ import {
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { temporalReproject } from 'three/addons/tsl/display/TemporalReprojectNode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -246,6 +247,9 @@ export class WebGPUEngineRenderer {
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
   private readonly giDenoise: ReturnType<typeof denoise>;
+  private readonly giTemporal: ReturnType<typeof temporalReproject>;
+  private readonly ssrTemporal: ReturnType<typeof temporalReproject>;
+  private readonly temporalSize = new THREE.Vector2();
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
@@ -430,6 +434,7 @@ export class WebGPUEngineRenderer {
     const sceneColor = this.sceneColorNode;
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
+    const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
 
     this.giPass = ssgi(sceneColor, sceneDepth, sceneNormal, this.camera);
@@ -464,6 +469,21 @@ export class WebGPUEngineRenderer {
     this.ssrPass.intensity.value = 0.78;
     this.ssrPass.thickness.value = 0.045;
     this.ssrPass.binaryRefine = true;
+
+    // Diffuse GI uses velocity reprojection, depth/normal confidence and YCoCg
+    // variance clipping. Specular SSR additionally reprojects the reflected hit point.
+    this.giTemporal = temporalReproject(
+      this.giDenoise, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
+      { mode: 'diffuse', accumulate: true },
+    );
+    this.giTemporal.maxFrames.value = 32;
+    this.giTemporal.flickerSuppression.value = 1.0;
+    this.ssrTemporal = temporalReproject(
+      this.ssrPass, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
+      { mode: 'specular', hitPointReprojection: true, accumulate: true },
+    );
+    this.ssrTemporal.maxFrames.value = 24;
+    this.ssrTemporal.flickerSuppression.value = 1.0;
 
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     this.pipeline.outputNode = this.buildOutputNode(profile.bloomStrength);
@@ -597,6 +617,9 @@ export class WebGPUEngineRenderer {
     const cssHeight = height ?? this.canvas.clientHeight ?? this.canvas.height;
     if (!cssWidth || !cssHeight) return;
     this.renderer.setSize(cssWidth, cssHeight, false);
+    const temporalSize = this.renderer.getDrawingBufferSize(this.temporalSize);
+    this.giTemporal.setSize(temporalSize.x, temporalSize.y);
+    this.ssrTemporal.setSize(temporalSize.x, temporalSize.y);
     this.camera.aspect = cssWidth / cssHeight;
     this.camera.updateProjectionMatrix();
     if (this.csm.camera) this.csm.updateFrustums();
@@ -642,7 +665,7 @@ export class WebGPUEngineRenderer {
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const giAo = this.giPass.getAONode();
-    const giColor = this.giDenoise;
+    const giColor = this.giTemporal.getTextureNode().sample(screenUV).rgb;
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
@@ -656,7 +679,7 @@ export class WebGPUEngineRenderer {
         ? vec4(sceneColor.rgb.mul(gtao), sceneColor.a)
         : sceneColor;
     const reflected = this.ssrEnabled
-      ? vec4(base.rgb.add(this.ssrPass.rgb), base.a)
+      ? vec4(base.rgb.add(this.ssrTemporal.getTextureNode().sample(screenUV).rgb), base.a)
       : base;
     const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
     return this.bloomEnabled ? bloom(temporal, bloomStrength, 0.45, 0.88) : temporal;
@@ -1475,6 +1498,8 @@ export class WebGPUEngineRenderer {
     this.sky.material.dispose();
     this.giPass.dispose();
     this.giDenoise.dispose();
+    this.giTemporal.dispose();
+    this.ssrTemporal.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
