@@ -76,6 +76,24 @@ describe('WebGPUFrameGraph', () => {
     ]);
   });
 
+  it('rolls back already resized passes when a later resize fails', () => {
+    const { device } = makeDevice();
+    const graph = new WebGPUFrameGraph(device);
+    const sizes: string[] = [];
+    graph.addPass({
+      id: 'first', writes: ['a'], encode: () => undefined,
+      resize: (w, h) => sizes.push(w + 'x' + h),
+    });
+    graph.addPass({
+      id: 'second', reads: ['a'], writes: ['b'], encode: () => undefined,
+      resize: (w, h) => { if (w === 800) throw new Error('allocation failed'); },
+    });
+    expect(() => graph.resize(800, 600)).toThrow('allocation failed');
+    expect(graph.currentSize).toEqual({ width: 1, height: 1 });
+    expect(sizes).toEqual(['800x600', '1x1']);
+    graph.dispose();
+  });
+
   it('rejects graph mutation during encoding and invalid frame inputs', () => {
     const { device } = makeDevice();
     const graph = new WebGPUFrameGraph(device);
