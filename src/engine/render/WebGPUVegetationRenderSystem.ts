@@ -46,6 +46,8 @@ export class WebGPUVegetationRenderSystem {
   private readonly batches = new Map<number, ManagedVegetationBatch>();
   private readonly lodBatches = new Map<string, ManagedVegetationBatch>();
   readonly unsupportedReasons = new Map<string, string>();
+  private readonly unsupportedDirectSources = new Map<number, InstancedMeshComponent>();
+  private readonly unsupportedLodSources = new Map<string, THREE.InstancedMesh>();
   private disposed = false;
   private readonly viewProjection = new THREE.Matrix4();
   private readonly projectionView = new THREE.Matrix4();
@@ -106,7 +108,7 @@ export class WebGPUVegetationRenderSystem {
 
     for (const entity of scene.entities.values()) {
       const component = entity.get(InstancedMeshComponent);
-      if (component?.mesh.userData.aetherVegetationBudget) {
+      if (component && !component.isDisposed && component.mesh.userData.aetherVegetationBudget) {
         liveDirectIds.add(entity.id);
         const current = this.batches.get(entity.id);
         if (current?.component === component) {
@@ -117,8 +119,8 @@ export class WebGPUVegetationRenderSystem {
             this.batches.delete(entity.id);
             this.unsupportedReasons.set(String(entity.id), error instanceof Error ? error.message : String(error));
           }
-        } else if (!current && this.unsupportedReasons.has(String(entity.id))) {
-          continue;
+        } else if (!current && this.unsupportedDirectSources.get(entity.id) === component) {
+          // Keep the incompatible batch on the WebGL compatibility path until the source changes or is retried.
         } else {
           if (current?.component) current.component.releaseWebGPUVegetationPath(current.path);
           try {
@@ -132,8 +134,10 @@ export class WebGPUVegetationRenderSystem {
               lastActiveCount: component.mesh.count,
             });
             this.unsupportedReasons.delete(String(entity.id));
+            this.unsupportedDirectSources.delete(entity.id);
           } catch (error) {
             this.unsupportedReasons.set(String(entity.id), error instanceof Error ? error.message : String(error));
+            this.unsupportedDirectSources.set(entity.id, component);
             this.batches.delete(entity.id);
           }
         }
@@ -152,7 +156,7 @@ export class WebGPUVegetationRenderSystem {
         liveLodIds.add(key);
         const current = this.lodBatches.get(key);
         if (!current) {
-          if (this.unsupportedReasons.has(key)) return;
+          if (this.unsupportedLodSources.get(key) === mesh) return;
           try {
             const path = new WebGPUVegetationRenderPath(
               this.device,
@@ -168,8 +172,10 @@ export class WebGPUVegetationRenderSystem {
               lastActiveCount: mesh.count,
             });
             this.unsupportedReasons.delete(key);
+            this.unsupportedLodSources.delete(key);
           } catch (error) {
             this.unsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
+            this.unsupportedLodSources.set(key, mesh);
           }
           return;
         }
@@ -213,6 +219,8 @@ export class WebGPUVegetationRenderSystem {
       const entityId = Number(key);
       if (Number.isSafeInteger(entityId) ? !liveDirectIds.has(entityId) : !liveLodIds.has(key)) {
         this.unsupportedReasons.delete(key);
+        this.unsupportedDirectSources.delete(entityId);
+        this.unsupportedLodSources.delete(key);
       }
     }
   }
@@ -221,6 +229,8 @@ export class WebGPUVegetationRenderSystem {
   retryUnsupportedBatches(): void {
     this.assertLive();
     this.unsupportedReasons.clear();
+    this.unsupportedDirectSources.clear();
+    this.unsupportedLodSources.clear();
   }
 
   /**
@@ -337,6 +347,8 @@ export class WebGPUVegetationRenderSystem {
     for (const { path } of this.lodBatches.values()) path.dispose();
     this.lodBatches.clear();
     this.unsupportedReasons.clear();
+    this.unsupportedDirectSources.clear();
+    this.unsupportedLodSources.clear();
     this.entityWorldMatrices.clear();
     this.entityWorldActive.clear();
   }
