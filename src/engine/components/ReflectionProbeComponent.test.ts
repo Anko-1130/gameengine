@@ -70,6 +70,19 @@ describe('ReflectionProbeComponent', () => {
     probe.dispose();
   });
 
+  it('recreates backend targets after a device loss', () => {
+    const probe = new ReflectionProbeComponent({ backend: 'webgpu', resolution: 32 });
+    const previousTarget = probe.renderTarget;
+    probe.markCaptured();
+
+    probe.recreateBackendResources('webgpu');
+
+    expect(probe.renderTarget).not.toBe(previousTarget);
+    expect(probe.backend).toBe('webgpu');
+    expect(probe.needsUpdate).toBe(true);
+    probe.dispose();
+  });
+
   it('does not attempt to capture after disposal', () => {
     const probe = new ReflectionProbeComponent();
     probe.dispose();
