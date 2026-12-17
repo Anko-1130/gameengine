@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Scene } from '../core/Scene';
 import type { GPUDeviceWithEncoder } from './WebGPUVegetationRenderPath';
+import { WebGPUFrameGraph, type WebGPUFrameContext } from './WebGPUFrameGraph';
 import { WebGPUVegetationRenderSystem } from './WebGPUVegetationRenderSystem';
 
 interface GPUTextureLike {
@@ -60,6 +61,15 @@ export class WebGPUVegetationCanvasRenderer {
   readonly colorFormat: string;
   readonly depthFormat: string;
   private readonly context: WebGPUCanvasContextLike;
+  private readonly frameGraph: WebGPUFrameGraph;
+  private frameState: {
+    scene: Scene;
+    camera: THREE.Camera;
+    colorView: unknown;
+    depthView: unknown;
+    timeSeconds: number;
+    drawCount: number;
+  } | null = null;
   private depthTexture: GPUTextureLike | null = null;
   private width = 0;
   private height = 0;
@@ -78,6 +88,19 @@ export class WebGPUVegetationCanvasRenderer {
     this.colorFormat = colorFormat;
     this.depthFormat = depthFormat;
     this.system = new WebGPUVegetationRenderSystem(device, colorFormat, depthFormat);
+    this.frameGraph = new WebGPUFrameGraph(device);
+    this.frameGraph.addPass({
+      id: 'opaque-vegetation',
+      writes: ['canvas-color', 'canvas-depth'],
+      encode: (frame: WebGPUFrameContext) => {
+        const state = this.frameState;
+        if (!state) throw new Error('WebGPU vegetation frame state was not prepared.');
+        state.drawCount = this.system.encode(
+          state.scene, state.camera, frame.encoder as never,
+          state.colorView, state.depthView, 'clear', state.timeSeconds,
+        );
+      },
+    });
     device.lost?.then(info => {
       if (!this.disposed) this.deviceLossMessage = info.message || info.reason || 'Unknown device loss';
     });
@@ -143,6 +166,15 @@ export class WebGPUVegetationCanvasRenderer {
     this.depthTexture = nextDepth;
     this.width = width;
     this.height = height;
+    try {
+      this.frameGraph.resize(width, height);
+    } catch (error) {
+      this.depthTexture = previousDepth;
+      this.width = previousDepth ? this.width : 0;
+      this.height = previousDepth ? this.height : 0;
+      nextDepth.destroy();
+      throw error;
+    }
     if (previousDepth) previousDepth.destroy();
   }
 
@@ -161,12 +193,26 @@ export class WebGPUVegetationCanvasRenderer {
     }
     if (!this.depthTexture) return 0;
     const colorView = this.context.getCurrentTexture().createView();
-    return this.system.render(scene, camera, colorView, this.depthTexture.createView(), 'clear', timeSeconds);
+    this.frameState = {
+      scene,
+      camera,
+      colorView,
+      depthView: this.depthTexture.createView(),
+      timeSeconds,
+      drawCount: 0,
+    };
+    try {
+      this.frameGraph.execute(0);
+      return this.frameState.drawCount;
+    } finally {
+      this.frameState = null;
+    }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.frameGraph.dispose();
     this.system.dispose();
     this.depthTexture?.destroy();
     this.depthTexture = null;
