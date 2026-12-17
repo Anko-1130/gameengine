@@ -90,11 +90,11 @@ describe('WebGPUFrameGraph', () => {
     });
     graph.addPass({
       id: 'second', reads: ['a'], writes: ['b'], encode: () => undefined,
-      resize: (w, h) => { if (w === 800) throw new Error('allocation failed'); },
+      resize: (w, h) => { sizes.push('second:' + w + 'x' + h); if (w === 800) throw new Error('allocation failed'); },
     });
     expect(() => graph.resize(800, 600)).toThrow('allocation failed');
     expect(graph.currentSize).toEqual({ width: 1, height: 1 });
-    expect(sizes).toEqual(['800x600', '1x1']);
+    expect(sizes).toEqual(['800x600', 'second:800x600', 'second:1x1', '1x1']);
     graph.dispose();
   });
 
