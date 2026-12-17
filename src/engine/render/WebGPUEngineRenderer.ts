@@ -22,6 +22,12 @@ import {
   uniform,
   texture,
   mix,
+  clamp,
+  dot,
+  normalize,
+  pow,
+  sqrt,
+  fract,
   step,
   floor,
   min,
@@ -73,6 +79,8 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { pcssShadowFilter } from './WebGPUShadowFilter';
+import { AtmosphereLut } from './AtmosphereLut';
+import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 
 export interface WebGPURenderCapabilities {
@@ -164,6 +172,8 @@ export class WebGPUEngineRenderer {
   };
 
   private readonly sky: SkyMesh;
+  private readonly atmosphereLut = new AtmosphereLut({ width: 64, height: 16, integrationSteps: 12 });
+  private readonly atmosphereScatteringLut = new AtmosphereScatteringLut({ width: 48, height: 16, sunSlices: 8, viewSteps: 8, sunSteps: 8 });
   private readonly sun: THREE.DirectionalLight;
   private readonly csm: CSMShadowNode;
   private readonly pipeline: THREE.RenderPipeline;
@@ -337,6 +347,7 @@ export class WebGPUEngineRenderer {
     this.sky.cloudCoverage.value = 0.36;
     this.sky.cloudDensity.value = 0.42;
     this.sky.cloudElevation.value = 0.48;
+    this.installAtmosphereLutCorrection();
     this.world.add(this.sky);
     this.updateSkySun(35, 25);
 
@@ -640,6 +651,86 @@ export class WebGPUEngineRenderer {
     void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
     this.frameIndex++;
+  }
+
+  /**
+   * Blends the calibrated spherical-atmosphere LUT into SkyMesh radiance while
+   * retaining its procedural cloud and sun-disc layers. The blend is deliberately
+   * conservative until the full cloud-shadow/horizon model is ported.
+   */
+  private installAtmosphereLutCorrection(): void {
+    const scatteringTexture = texture(this.atmosphereScatteringLut.texture);
+    const transmittanceTexture = texture(this.atmosphereLut.texture);
+    const originalColorNode = (this.sky.material as any).colorNode;
+    const width = this.atmosphereScatteringLut.width;
+    const height = this.atmosphereScatteringLut.height;
+    const sunSlices = this.atmosphereScatteringLut.sunSlices;
+
+    (this.sky.material as any).colorNode = Fn(() => {
+      const original = originalColorNode as any;
+      const direction = normalize(positionWorld.sub(cameraPosition));
+      const sun = normalize(this.sky.sunPosition);
+      const viewCosine = direction.y.clamp(-1, 1);
+      const sunCosine = sun.y.clamp(-1, 1);
+      const altitude = float(0.025);
+
+      const slicePosition = clamp(sunCosine.mul(0.5).add(0.5), 0, 1).mul(sunSlices - 1);
+      const lowerSlice = floor(slicePosition);
+      const upperSlice = min(lowerSlice.add(1), sunSlices - 1);
+      const sampleSlice = (slice: any) => {
+        const pixel = vec2(
+          clamp(viewCosine.mul(0.5).add(0.5), 0, 1).mul(width - 1),
+          altitude.mul(height - 1),
+        );
+        const base = floor(pixel);
+        const fraction = fract(pixel);
+        const rowBase = slice.mul(height);
+        const atlasSize = vec2(width, height * sunSlices);
+        const uv00 = vec2(base.x.add(0.5), rowBase.add(base.y).add(0.5)).div(atlasSize);
+        const uv10 = uv00.add(vec2(1 / width, 0));
+        const uv01 = uv00.add(vec2(0, 1 / (height * sunSlices)));
+        const uv11 = uv01.add(vec2(1 / width, 0));
+        const a = mix(mix(scatteringTexture.sample(uv00), scatteringTexture.sample(uv10), fraction.x),
+          mix(scatteringTexture.sample(uv01), scatteringTexture.sample(uv11), fraction.x), fraction.y);
+        return a;
+      };
+
+      const precomputed = mix(sampleSlice(lowerSlice), sampleSlice(upperSlice), fract(slicePosition));
+      const actualNu = clamp(dot(direction, sun), -1, 1);
+      const approximateNu = clamp(
+        viewCosine.mul(sunCosine).add(
+          sqrt(max(float(1).sub(viewCosine.mul(viewCosine)), 0))
+            .mul(sqrt(max(float(1).sub(sunCosine.mul(sunCosine)), 0)))
+            .mul(0.5),
+        ),
+        -1,
+        1,
+      );
+      const betaRayleigh = vec3(5.8e-3, 13.5e-3, 33.1e-3);
+      const miePhase = (nu: any) => float(1 - 0.76 * 0.76)
+        .div(float(4 * Math.PI).mul(pow(max(float(1 + 0.76 * 0.76).sub(nu.mul(1.52)), 0.001), 1.5)));
+      const rayleighPhase = (nu: any) => float(3)
+        .mul(float(1).add(nu.mul(nu)))
+        .div(16 * Math.PI);
+      const actualPhase = betaRayleigh.mul(rayleighPhase(actualNu))
+        .add(vec3(miePhase(actualNu).mul(21e-3)));
+      const lutPhase = betaRayleigh.mul(rayleighPhase(approximateNu))
+        .add(vec3(miePhase(approximateNu).mul(21e-3)));
+      const phaseCorrection = actualPhase.div(max(lutPhase, vec3(1e-7)));
+      const lutInScattering = precomputed.rgb.mul(phaseCorrection)
+        .add(vec3(precomputed.a.mul(0.12)))
+        .mul(18);
+
+      const viewTransmittance = transmittanceTexture.sample(vec2(
+        clamp(viewCosine.mul(0.5).add(0.5), 0, 1), altitude,
+      )).rgb;
+      const sunTransmittance = transmittanceTexture.sample(vec2(
+        clamp(sunCosine.mul(0.5).add(0.5), 0, 1), altitude,
+      )).rgb;
+      const attenuation = mix(vec3(1), viewTransmittance.mul(sunTransmittance), 0.08);
+      const calibrated = original.rgb.mul(attenuation).add(lutInScattering.mul(0.01));
+      return vec4(mix(original.rgb, calibrated, 0.22), original.a);
+    })();
   }
 
   private rebuildOutput(): void {
@@ -1529,6 +1620,8 @@ export class WebGPUEngineRenderer {
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
+    this.atmosphereLut.dispose();
+    this.atmosphereScatteringLut.dispose();
     this.giPass.dispose();
     this.giSecondBounce.dispose();
     this.giDenoise.dispose();
