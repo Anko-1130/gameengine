@@ -227,6 +227,9 @@ export class WebGPUEngineRenderer {
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
+  private deviceLossMessage: string | null = null;
+  private deviceLossHandler: ((message: string) => void) | null = null;
+  private rendererDisposePromise: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -234,6 +237,12 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    const defaultDeviceLostHandler = renderer.onDeviceLost;
+    renderer.onDeviceLost = info => {
+      this.deviceLossMessage = info.message || info.reason || 'Unknown WebGPU device loss';
+      defaultDeviceLostHandler.call(renderer, info);
+      this.deviceLossHandler?.(this.deviceLossMessage);
+    };
     this.pmrem = new THREE.PMREMGenerator(renderer);
     // EnvironmentIrradiance uses the renderer's common readback API. The
     // legacy WebGL type is only retained at the TS boundary; the runtime
@@ -415,6 +424,15 @@ export class WebGPUEngineRenderer {
 
   get currentRenderScale(): number {
     return this.renderScale;
+  }
+
+  get deviceLossReason(): string | null {
+    return this.deviceLossMessage;
+  }
+
+  setDeviceLostHandler(handler: ((message: string) => void) | null): void {
+    this.assertLive();
+    this.deviceLossHandler = handler;
   }
 
   get unsupportedReasons(): ReadonlyMap<string, string> {
@@ -1423,11 +1441,17 @@ export class WebGPUEngineRenderer {
     this.objects.clear();
     for (const texture of this.environmentTextures) texture.dispose();
     this.environmentTextures.clear();
-    this.renderer.dispose();
+    this.rendererDisposePromise = Promise.resolve(this.renderer.dispose()).then(() => undefined);
     this.world.clear();
+  }
+
+  async disposeAsync(): Promise<void> {
+    this.dispose();
+    await this.rendererDisposePromise;
   }
 
   private assertLive(): void {
     if (this.disposed) throw new Error('WebGPUEngineRenderer has been disposed.');
+    if (this.deviceLossMessage) throw new Error('WebGPU device was lost: ' + this.deviceLossMessage);
   }
 }
