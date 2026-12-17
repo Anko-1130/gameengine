@@ -249,6 +249,7 @@ export class WebGPUEngineRenderer {
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
   private readonly giDenoise: ReturnType<typeof denoise>;
+  private readonly volumetricTemporal: ReturnType<typeof temporalReproject>;
   private readonly giTemporal: ReturnType<typeof temporalReproject>;
   private readonly ssrTemporal: ReturnType<typeof temporalReproject>;
   private readonly temporalSize = new THREE.Vector2();
@@ -433,12 +434,25 @@ export class WebGPUEngineRenderer {
     this.volumetricPass.setLayers(volumeLayers);
     this.volumetricPass.setResolutionScale(0.35);
     this.volumetricFogNode = gaussianBlur(this.volumetricPass, this.volumeBlurStrength);
-    this.sceneColorNode = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
-    const sceneColor = this.sceneColorNode;
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
+
+    // Keep a separate temporal history for the low-resolution volume layer.
+    // Surface depth/normal/motion guides reject disocclusions and moving geometry,
+    // while the lower-resolution beauty input is upsampled by the reprojection node.
+    this.volumetricTemporal = temporalReproject(
+      this.volumetricFogNode, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
+      { mode: 'diffuse', accumulate: true },
+    );
+    this.volumetricTemporal.maxFrames.value = 16;
+    this.volumetricTemporal.flickerSuppression.value = 1.15;
+    this.volumetricTemporal.clampIntensity.value = 0.85;
+    this.sceneColorNode = this.scenePass.add(
+      (this.volumetricTemporal as any).getTextureNode().sample(screenUV).mul(this.volumeIntensity),
+    );
+    const sceneColor = this.sceneColorNode;
 
     this.giPass = ssgi(sceneColor, sceneDepth, sceneNormal, this.camera);
     this.giPass.sliceCount.value = 2;
@@ -621,6 +635,7 @@ export class WebGPUEngineRenderer {
     if (!cssWidth || !cssHeight) return;
     this.renderer.setSize(cssWidth, cssHeight, false);
     const temporalSize = this.renderer.getDrawingBufferSize(this.temporalSize);
+    (this.volumetricTemporal as any).setSize(temporalSize.x, temporalSize.y);
     (this.giTemporal as any).setSize(temporalSize.x, temporalSize.y);
     (this.ssrTemporal as any).setSize(temporalSize.x, temporalSize.y);
     this.camera.aspect = cssWidth / cssHeight;
@@ -1535,6 +1550,7 @@ export class WebGPUEngineRenderer {
     this.sky.material.dispose();
     this.giPass.dispose();
     this.giDenoise.dispose();
+    this.volumetricTemporal.dispose();
     this.giTemporal.dispose();
     this.ssrTemporal.dispose();
     this.gtaoPass.dispose();
