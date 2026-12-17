@@ -296,8 +296,6 @@ export class WebGPUVegetationRenderSystem {
         drawList.push({ batch, world: entityWorld.multiply(relative) });
       });
     }
-    if (drawList.length === 0) return 0;
-
     const encoder = this.device.createCommandEncoder();
     for (const { batch, world } of drawList) {
       batch.path.encodeCompaction(
