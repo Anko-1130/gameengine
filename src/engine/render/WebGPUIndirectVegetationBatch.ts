@@ -51,7 +51,7 @@ export class WebGPUIndirectVegetationBatch {
     source: THREE.InstancedMesh,
     material: THREE.Material,
     displaySource: THREE.InstancedMesh = source,
-    shadowCasterMargin = 180,
+    private readonly shadowCasterMargin = 180,
   ) {
     if (!source.isInstancedMesh || source.instanceMatrix.count < 1) {
       throw new RangeError('GPU indirect vegetation requires a non-empty InstancedMesh capacity.');
