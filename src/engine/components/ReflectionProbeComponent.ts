@@ -108,6 +108,17 @@ export class ReflectionProbeComponent {
     this.dirty = true;
   }
 
+  /** Recreates backend-owned GPU resources after a device/context loss. */
+  recreateBackendResources(backend: ReflectionProbeBackend = this.backend): void {
+    if (this.disposed) return;
+    this.renderTarget.dispose();
+    this.backend = backend;
+    this.renderTarget = this.createRenderTarget(backend);
+    this.camera = new THREE.CubeCamera(this.near, this.far, this.renderTarget);
+    this.elapsed = 0;
+    this.dirty = true;
+  }
+
   /** True when the update policy requests a capture this frame. */
   shouldCapture(deltaSeconds = 0): boolean {
     if (this.disposed) return false;
