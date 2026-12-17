@@ -37,6 +37,7 @@ import {
   velocity,
   reflectVector,
   pmremTexture,
+  shadow,
   uv,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
@@ -83,8 +84,8 @@ export interface WebGPURenderCapabilities {
   supportsCascadedShadows: true;
   supportsAtmosphericSky: true;
   supportsVolumetricFog: true;
-  supportsVolumetricTemporalHistory: false;
-  supportsVolumetricShadowing: false;
+  supportsVolumetricTemporalHistory: true;
+  supportsVolumetricShadowing: true;
   supportsSpatialGIProbes: true;
   supportsGIProbeCapture: true;
   supportsLocalReflectionProbes: true;
@@ -155,8 +156,8 @@ export class WebGPUEngineRenderer {
     supportsCascadedShadows: true,
     supportsAtmosphericSky: true,
     supportsVolumetricFog: true,
-    supportsVolumetricTemporalHistory: false,
-    supportsVolumetricShadowing: false,
+    supportsVolumetricTemporalHistory: true,
+    supportsVolumetricShadowing: true,
     supportsSpatialGIProbes: true,
     supportsGIProbeCapture: true,
     supportsLocalReflectionProbes: true,
@@ -329,7 +330,7 @@ export class WebGPUEngineRenderer {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
-      const directional = this.fogLightColor.mul(phase).mul(0.75);
+      const directional = this.fogLightColor.mul(phase).mul(0.75).mul(shadow(this.sun));
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -346,7 +347,15 @@ export class WebGPUEngineRenderer {
     this.volumetricPass.setLayers(volumeLayers);
     this.volumetricPass.setResolutionScale(0.35);
     this.volumetricFogNode = gaussianBlur(this.volumetricPass, this.volumeBlurStrength);
-    this.sceneColorNode = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
+    // Reproject the low-resolution fog layer with the same depth/velocity history
+    // used by the beauty pass. The final TAA still resolves the combined image.
+    const temporallyFilteredFog = traa(
+      this.volumetricFogNode,
+      sceneDepth,
+      this.scenePass.getTextureNode('velocity'),
+      this.camera,
+    );
+    this.sceneColorNode = this.scenePass.add(temporallyFilteredFog.mul(this.volumeIntensity));
     const sceneColor = this.sceneColorNode;
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
