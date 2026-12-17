@@ -669,6 +669,7 @@ export class WebGPUEngineRenderer {
       const previous = this.reflectionProbes.get(entity.id);
       if (previous && previous.probe !== probe) {
         previous.probe.dispose();
+        delete previous.owner.userData.aetherReflectionProbe;
         this.reflectionProbePMREMs.get(entity.id)?.dispose();
         this.reflectionProbePMREMs.delete(entity.id);
         this.dirtyReflectionProbeIds.delete(entity.id);
@@ -793,8 +794,10 @@ export class WebGPUEngineRenderer {
 
   private attachLocalReflectionEnvironment(material: THREE.Material): void {
     if (!(material instanceof MeshStandardNodeMaterial)) return;
-    material.envNode = this.localReflectionEnvironmentNode;
-    material.needsUpdate = true;
+    if (material.envNode !== this.localReflectionEnvironmentNode) {
+      material.envNode = this.localReflectionEnvironmentNode;
+      material.needsUpdate = true;
+    }
   }
 
   private getBackendVegetationMaterial(
@@ -897,21 +900,34 @@ export class WebGPUEngineRenderer {
 
   private attachProbeVolumeLighting(material: THREE.Material): void {
     if (!(material instanceof MeshStandardNodeMaterial)) return;
-    const baseEmission = material.userData.aetherBaseEmissionNode as any;
-    const volume = this.giProbeVolume;
-    if (!volume || volume.isDisposed) {
-      material.emissiveNode = baseEmission ?? null;
-      material.needsUpdate = true;
-      return;
+    const userData = material.userData;
+    const baseEmission = userData.aetherBaseEmissionNode as any;
+    const sharedProbeNode = this.giProbeVolume && !this.giProbeVolume.isDisposed
+      ? this.probeVolumeLightingNode
+      : null;
+
+    let nextEmission = baseEmission ?? null;
+    if (sharedProbeNode) {
+      if (userData.aetherProbeGraphSource !== sharedProbeNode) {
+        const diffuseFill = sharedProbeNode
+          .mul(diffuseColor.rgb)
+          .mul(float(1).sub(metalness))
+          .mul(0.31830988618 * 0.35);
+        userData.aetherProbeGraphSource = sharedProbeNode;
+        userData.aetherProbeCompositeEmission = baseEmission
+          ? add(baseEmission, diffuseFill)
+          : diffuseFill;
+      }
+      nextEmission = userData.aetherProbeCompositeEmission;
+    } else {
+      userData.aetherProbeGraphSource = null;
+      userData.aetherProbeCompositeEmission = null;
     }
-    const probeIrradiance = this.probeVolumeLightingNode ?? this.buildGIProbeIrradianceNode(volume);
-    this.probeVolumeLightingNode = probeIrradiance;
-    const diffuseFill = probeIrradiance
-      .mul(diffuseColor.rgb)
-      .mul(float(1).sub(metalness))
-      .mul(0.31830988618 * 0.35);
-    material.emissiveNode = baseEmission ? add(baseEmission, diffuseFill) : diffuseFill;
-    material.needsUpdate = true;
+
+    if (material.emissiveNode !== nextEmission) {
+      material.emissiveNode = nextEmission;
+      material.needsUpdate = true;
+    }
   }
 
   /**
