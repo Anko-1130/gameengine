@@ -71,6 +71,7 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
+    let recovering = false;
     let unregisterPhysics: (() => void) | undefined;
     let physics: PhysicsWorld | null = null;
     let giVolume: GIProbeVolume | null = null;
@@ -204,20 +205,95 @@ export default function App() {
       resizeHandler = resize;
       window.addEventListener('resize', resize);
 
-      renderer.setQuality(quality);
-      renderer.setTransformMode(toolMode);
-      renderer.setBloomEnabled(bloom);
-      renderer.setSSREnabled(ssr);
-      renderer.setGTAOEnabled(gtao);
-      renderer.setVolumetricFogEnabled(volumetricFog);
-      renderer.setEnvironmentGIEnabled(environmentGI);
-      renderer.setDeferredGBufferEnabled(deferredGBuffer);
-      renderer.setAdaptiveResolution(adaptiveResolution, 60);
-      if (renderer instanceof WebGPUEngineRenderer) await renderer.prepareGpuDrivenScene();
+      const configureRenderer = (target: ActiveRenderer) => {
+        target.setQuality(quality);
+        target.setTransformMode(toolMode);
+        target.setBloomEnabled(bloom);
+        target.setSSREnabled(ssr);
+        target.setGTAOEnabled(gtao);
+        target.setVolumetricFogEnabled(volumetricFog);
+        target.setEnvironmentGIEnabled(environmentGI);
+        target.setDeferredGBufferEnabled(deferredGBuffer);
+        target.setAdaptiveResolution(adaptiveResolution, 60);
+      };
+      configureRenderer(renderer);
+
+      const installDeviceLossRecovery = (active: WebGPUEngineRenderer) => {
+        active.setDeviceLostHandler(info => {
+          if (cancelled || recovering || rendererRef.current !== active) return;
+          recovering = true;
+          notify('WebGPU device lost; rebuilding renderer resources');
+          void (async () => {
+            active.dispose(true);
+            let recovered: WebGPUEngineRenderer | null = null;
+            try {
+              const recoveryCanvas = canvasRef.current;
+              if (!recoveryCanvas) throw new Error('The renderer canvas is unavailable.');
+              for (const entity of engine.scene.entities.values()) {
+                entity.get(ReflectionProbeComponent)?.recreateBackendResources('webgpu');
+              }
+              recovered = await WebGPUEngineRenderer.create(recoveryCanvas, RENDER_PROFILES.high);
+              if (cancelled) {
+                recovered.dispose(true);
+                return;
+              }
+              renderer = recovered;
+              rendererRef.current = recovered;
+              rendererForCleanup = recovered;
+              recovered.world.add(grid);
+              recovered.sync(engine.scene);
+              if (giVolume && !giVolume.isDisposed) recovered.setGIProbeVolume(giVolume, false);
+              configureRenderer(recovered);
+              installDeviceLossRecovery(recovered);
+              recovered.selectEntity(engine.scene.entities.get(hero.id));
+              await recovered.prepareGpuDrivenScene();
+              if (cancelled) {
+                recovered.dispose(true);
+                return;
+              }
+              resizeHandler?.();
+              notify('WebGPU device and scene resources restored');
+            } catch (recoveryError) {
+              recovered?.dispose(true);
+              if (cancelled) return;
+
+              // A canvas that has acquired a WebGPU context cannot be reused for WebGL2.
+              // Remount it through React before creating the compatibility renderer.
+              setCanvasGeneration(generation => generation + 1);
+              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+              if (cancelled) return;
+              const fallbackCanvas = canvasRef.current;
+              if (!fallbackCanvas) throw new Error('The replacement canvas is unavailable.');
+              for (const entity of engine.scene.entities.values()) {
+                entity.get(ReflectionProbeComponent)?.recreateBackendResources('webgl');
+              }
+              const fallback = new EngineRenderer(fallbackCanvas, RENDER_PROFILES.high);
+              renderer = fallback;
+              rendererRef.current = fallback;
+              rendererForCleanup = fallback;
+              fallback.world.add(grid);
+              fallback.sync(engine.scene);
+              if (giVolume && !giVolume.isDisposed) fallback.setGIProbeVolume(giVolume, false);
+              configureRenderer(fallback);
+              fallback.selectEntity(engine.scene.entities.get(hero.id));
+              resizeHandler?.();
+              notify('WebGPU recovery failed; WebGL2 compatibility renderer restored');
+            } finally {
+              recovering = false;
+            }
+          })();
+        });
+      };
+
+      if (renderer instanceof WebGPUEngineRenderer) {
+        installDeviceLossRecovery(renderer);
+        await renderer.prepareGpuDrivenScene();
+      }
 
       let lastUiUpdate = 0;
       let smoothedFrameMs = 1000 / 60;
       const frame = (delta: number) => {
+        if (recovering) return;
         if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
         renderer.updateAdaptiveResolution(delta);
         renderer.sync(engine.scene);
