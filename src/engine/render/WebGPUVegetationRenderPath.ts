@@ -1,12 +1,31 @@
 import * as THREE from 'three';
 
 interface GPUBufferLike { destroy(): void; }
-interface GPUQueueLike { writeBuffer(buffer: GPUBufferLike, offset: number, data: ArrayBufferView): void; }
+interface GPUTextureLike {
+  createView(): unknown;
+  destroy(): void;
+}
+interface GPUQueueLike {
+  writeBuffer(buffer: GPUBufferLike, offset: number, data: ArrayBufferView): void;
+  writeTexture?(
+    destination: { texture: GPUTextureLike },
+    data: ArrayBufferView,
+    layout: { offset?: number; bytesPerRow: number; rowsPerImage: number },
+    size: { width: number; height: number; depthOrArrayLayers: number },
+  ): void;
+  copyExternalImageToTexture?(
+    source: { source: unknown },
+    destination: { texture: GPUTextureLike; flipY?: boolean; premultipliedAlpha?: boolean; colorSpace?: 'srgb' | 'display-p3' },
+    size: { width: number; height: number; depthOrArrayLayers: number },
+  ): void;
+}
 interface GPUDeviceLike {
   queue: GPUQueueLike;
   limits?: { maxBufferSize?: number; maxStorageBufferBindingSize?: number; maxTextureDimension2D?: number };
   lost?: Promise<{ reason?: string; message: string }>; 
   createBuffer(descriptor: { label?: string; size: number; usage: number }): GPUBufferLike;
+  createTexture?(descriptor: { label?: string; size: { width: number; height: number; depthOrArrayLayers?: number }; format: string; usage: number; mipLevelCount?: number }): GPUTextureLike;
+  createSampler?(descriptor: any): unknown;
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
   createRenderPipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
@@ -43,6 +62,11 @@ const INSTANCE_FLOATS = 32;
 
 export interface WebGPUVegetationMaterialData {
   baseColor: Float32Array;
+  map: THREE.Texture | null;
+  alphaMap: THREE.Texture | null;
+  alphaTest: number;
+  mapUvTransform: Float32Array;
+  alphaUvTransform: Float32Array;
   roughness: number;
   metalness: number;
   unlit: boolean;
@@ -87,7 +111,7 @@ export interface WebGPUVegetationBatchData {
 }
 
 const UNSUPPORTED_TEXTURE_SLOTS = [
-  'map', 'alphaMap', 'aoMap', 'bumpMap', 'normalMap', 'roughnessMap',
+  'aoMap', 'bumpMap', 'normalMap', 'roughnessMap',
   'metalnessMap', 'emissiveMap', 'displacementMap', 'lightMap', 'envMap',
 ] as const;
 
@@ -105,8 +129,8 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
   if (nativeMetadata?.supported === false || nativeMetadata?.foliage?.thicknessMapUnsupported) {
     throw new Error('This vegetation batch uses custom material features that are not yet represented in WGSL.');
   }
-  if (material.transparent || material.opacity !== 1 || material.alphaTest > 0) {
-    throw new Error('Transparent and alpha-tested vegetation materials are not supported by this native pipeline yet.');
+  if (material.transparent || material.opacity !== 1) {
+    throw new Error('Blended transparent vegetation is not supported by the native opaque/cutout pipeline.');
   }
   if (material.vertexColors) {
     throw new Error('Geometry vertex colors are not supported by this native vegetation pipeline; use instance colors instead.');
@@ -142,6 +166,30 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
       throw new Error(`Material texture ${slot} must be explicitly ported before using native WebGPU vegetation.`);
     }
   }
+  const map = 'map' in material ? (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).map : null;
+  const alphaMap = 'alphaMap' in material ? (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).alphaMap : null;
+  for (const texture of [map, alphaMap]) {
+    if (!texture) continue;
+    if (!texture.isTexture || texture.channel !== 0 || texture.mapping !== THREE.UVMapping) {
+      throw new Error('Native vegetation maps must use standard UV channel 0 mapping.');
+    }
+    const image = texture.image as { width?: number; height?: number; data?: unknown } | undefined;
+    if (!image || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) ||
+        (image.width ?? 0) < 1 || (image.height ?? 0) < 1) {
+      throw new Error('Vegetation textures must be fully loaded before native WebGPU registration.');
+    }
+    if ((texture as THREE.CompressedTexture).isCompressedTexture) {
+      throw new Error('Compressed vegetation textures must be decompressed or kept on the WebGL compatibility path.');
+    }
+    if (texture.colorSpace && texture.colorSpace !== THREE.NoColorSpace &&
+        texture.colorSpace !== THREE.SRGBColorSpace) {
+      throw new Error('Only linear and sRGB vegetation texture color spaces are supported.');
+    }
+  }
+  if (map || alphaMap) {
+    const uv = mesh.geometry.getAttribute('uv');
+    if (!uv || uv.itemSize < 2) throw new Error('Textured vegetation requires a vec2 UV attribute.');
+  }
   const color = 'color' in material && (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).color
     ? (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).color
     : new THREE.Color(1, 1, 1);
@@ -151,8 +199,19 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
   if (!isBasic && !isStandard) {
     throw new Error('Native WebGPU vegetation supports MeshBasicMaterial, MeshStandardMaterial and MeshPhysicalMaterial only.');
   }
+  const uvTransform = (texture: THREE.Texture | null): Float32Array => {
+    if (!texture) return new Float32Array(8);
+    if (texture.matrixAutoUpdate) texture.updateMatrix();
+    const e = texture.matrix.elements;
+    return new Float32Array([e[0], e[3], e[6], 0, e[1], e[4], e[7], 0]);
+  };
   return {
     baseColor: new Float32Array([color.r, color.g, color.b, 1]),
+    map,
+    alphaMap,
+    alphaTest: material.alphaTest,
+    mapUvTransform: uvTransform(map),
+    alphaUvTransform: uvTransform(alphaMap),
     roughness: isBasic ? 1 : THREE.MathUtils.clamp(standard.roughness ?? 1, 0.04, 1),
     metalness: isBasic ? 0 : THREE.MathUtils.clamp(standard.metalness ?? 0, 0, 1),
     unlit: isBasic,
@@ -207,15 +266,18 @@ export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVe
     const normal = geometry.getAttribute('normal');
     if (!normal || normal.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 normal attribute.');
 
-    const vertices = new Float32Array(position.count * 6);
+    const uv = geometry.getAttribute('uv');
+    const vertices = new Float32Array(position.count * 8);
     for (let i = 0; i < position.count; i++) {
-      const offset = i * 6;
+      const offset = i * 8;
       vertices[offset] = position.getX(i);
       vertices[offset + 1] = position.getY(i);
       vertices[offset + 2] = position.getZ(i);
       vertices[offset + 3] = normal.getX(i);
       vertices[offset + 4] = normal.getY(i);
       vertices[offset + 5] = normal.getZ(i);
+      vertices[offset + 6] = uv?.itemSize >= 2 ? uv.getX(i) : 0;
+      vertices[offset + 7] = uv?.itemSize >= 2 ? uv.getY(i) : 0;
     }
 
     if (geometry.groups.length > 0) {
@@ -622,7 +684,7 @@ export class WebGPUVegetationRenderPath {
         data.instances.length !== this.capacity * INSTANCE_FLOATS) {
       throw new RangeError('Vegetation instance and bounds buffers do not match allocated capacity.');
     }
-    if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 6 !== 0 ||
+    if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 8 !== 0 ||
         data.deformation.length !== 20 || data.material.baseColor.length !== 4) {
       throw new RangeError('Vegetation mesh, material, or deformation data is empty or malformed.');
     }
@@ -633,7 +695,7 @@ export class WebGPUVegetationRenderPath {
     for (const value of data.instances) if (!Number.isFinite(value)) throw new RangeError('Vegetation instance data must be finite.');
     for (const value of data.bounds) if (!Number.isFinite(value)) throw new RangeError('Vegetation bounds must be finite.');
     for (let i = 0; i < data.indices.length; i++) {
-      if (data.indices[i] >= data.vertices.length / 6) throw new RangeError('Vegetation indices must reference an existing vertex.');
+      if (data.indices[i] >= data.vertices.length / 8) throw new RangeError('Vegetation indices must reference an existing vertex.');
     }
     for (const value of data.material.baseColor) if (!Number.isFinite(value)) throw new RangeError('Vegetation material color must be finite.');
     for (const value of data.deformation) if (!Number.isFinite(value)) throw new RangeError('Vegetation deformation data must be finite.');
