@@ -6,6 +6,8 @@ function makeFakeDevice() {
   const writes: Array<{ buffer: unknown; offset: number; length: number; firstValue: number }> = [];
   const bindGroups: Array<{ entries: Array<{ binding: number }> }> = [];
   const shaderCodes: string[] = [];
+  const textureUploads: string[] = [];
+  const destroyedTextures: number[] = [];
   const calls: string[] = [];
   const buffer = () => ({ destroy: vi.fn() });
   const device = {
@@ -14,8 +16,16 @@ function makeFakeDevice() {
         writes.push({ buffer: target, offset, length: data.byteLength, firstValue: Number((data as unknown as { [index: number]: number })[0] ?? 0) });
       },
       submit: vi.fn(() => calls.push('submit')),
+      writeTexture: () => textureUploads.push('data-texture'),
+      copyExternalImageToTexture: () => textureUploads.push('external-image'),
     },
     createBuffer: vi.fn(() => buffer()),
+    createTexture: vi.fn(({ label }: { label: string }) => ({
+      label,
+      createView: () => ({ label: label + '-view' }),
+      destroy: () => destroyedTextures.push(1),
+    })),
+    createSampler: vi.fn(() => ({})),
     createShaderModule: vi.fn(({ code }: { code: string }) => {
       expect(code).toContain(code.includes('@vertex') ? '@vertex' : '@compute');
       shaderCodes.push(code);
@@ -45,7 +55,7 @@ function makeFakeDevice() {
       finish: () => ({ commandBuffer: true }),
     }),
   };
-  return { device, calls, writes, bindGroups, shaderCodes };
+  return { device, calls, writes, bindGroups, shaderCodes, textureUploads, destroyedTextures };
 }
 
 function makeMesh(): THREE.InstancedMesh {
@@ -116,6 +126,36 @@ describe('WebGPUVegetationRenderPath', () => {
     path.dispose();
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
+  });
+
+  it('uploads sRGB base-color and green-channel alpha textures with alpha-cutout WGSL bindings', () => {
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const map = new THREE.Texture();
+    map.image = { width: 2, height: 2 } as unknown as HTMLImageElement;
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.repeat.set(2, 2);
+    const alphaMap = new THREE.DataTexture(new Uint8Array(2 * 2 * 4).fill(255), 2, 2);
+    const material = new THREE.MeshBasicMaterial({ map, alphaMap, alphaTest: 0.5 });
+    const mesh = new THREE.InstancedMesh(geometry, material, 2);
+    mesh.count = 1;
+    mesh.setMatrixAt(0, new THREE.Matrix4());
+    const packed = packVegetationInstancedMesh(mesh);
+    expect(packed.vertices.length).toBe(geometry.getAttribute('position').count * 8);
+    expect(packed.material.alphaTest).toBe(0.5);
+
+    const fake = makeFakeDevice();
+    const path = new WebGPUVegetationRenderPath(fake.device as never, packed, 'bgra8unorm');
+    expect(fake.textureUploads).toEqual(['external-image', 'data-texture']);
+    expect(fake.bindGroups.at(-1)?.entries.map(entry => entry.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(fake.shaderCodes.some(code => code.includes('textureSample(baseColorMap') &&
+      code.includes('textureSample(alphaMaskMap') && code.includes('discard;'))).toBe(true);
+    path.dispose();
+    expect(fake.destroyedTextures).toHaveLength(2);
+    map.dispose();
+    alphaMap.dispose();
+    geometry.dispose();
+    material.dispose();
   });
 
   it('rejects grouped material geometry instead of silently drawing it with one material', () => {
