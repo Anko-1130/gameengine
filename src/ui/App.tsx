@@ -13,6 +13,7 @@ import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
 import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import { ReflectionProbeComponent } from '../engine/components/ReflectionProbeComponent';
 import type { GIBakeAsset } from '../engine/render/GIBakeAsset';
 import { VegetationScatter } from '../engine/components/VegetationScatter';
 
@@ -31,6 +32,7 @@ export default function App() {
   const physicsRef = useRef<PhysicsWorld | null>(null);
   const inputRef = useRef<EngineInput | null>(null);
   const heroBodyRef = useRef<PhysicsBodyBinding | null>(null);
+  const [canvasGeneration, setCanvasGeneration] = useState(0);
   const [tab, setTab] = useState<Tab>('scene');
   const [quality, setQuality] = useState<RenderQuality>('high');
   const [toolMode, setToolMode] = useState<TransformMode>('translate');
@@ -572,7 +574,7 @@ export default function App() {
             </div>
           </div>
           <div className="canvas-wrap">
-            <canvas ref={canvasRef} onPointerDown={event => {
+            <canvas key={canvasGeneration} ref={canvasRef} onPointerDown={event => {
               if (event.button !== 0) return;
               const picked = rendererRef.current?.pick(event.clientX, event.clientY);
               if (picked !== undefined && picked !== null) {
