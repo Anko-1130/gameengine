@@ -83,7 +83,7 @@ export interface WebGPURenderCapabilities {
   supportsVolumetricShadowing: false;
   supportsSpatialGIProbes: true;
   supportsGIProbeCapture: true;
-  supportsLocalReflectionProbes: false;
+  supportsLocalReflectionProbes: true;
   supportsFoliageSubsurface: false;
   supportsCustomGLSLMaterials: false;
 }
@@ -722,8 +722,9 @@ export class WebGPUEngineRenderer {
     if (probes.length === 0) return null;
 
     const direction = reflectVector.normalize();
-    const global = this.world.environment
-      ? pmremTexture(this.world.environment, direction, roughness)
+    const hasGlobalEnvironment = this.world.environment !== null && this.world.environmentIntensity > 0;
+    const global = hasGlobalEnvironment
+      ? pmremTexture(this.world.environment!, direction, roughness)
       : vec3(0);
     const localWeights: any[] = [];
     const localSamples: any[] = [];
@@ -759,7 +760,9 @@ export class WebGPUEngineRenderer {
     }
 
     const totalLocal = localWeights.reduce((sum, weight) => sum.add(weight), float(0));
-    const globalWeight = float(1).sub(min(totalLocal, float(1)));
+    const globalWeight = hasGlobalEnvironment
+      ? float(1).sub(min(totalLocal, float(1)))
+      : float(0);
     const totalWeight = max(totalLocal.add(globalWeight), float(0.0001));
     let radiance: any = global.mul(globalWeight);
     for (let i = 0; i < localSamples.length; i++) {
