@@ -558,9 +558,6 @@ export class WebGPUEngineRenderer {
     }
     this.updatePreviousFoliagePositions(previousWindTime);
     this.world.updateMatrixWorld(true);
-    for (const record of this.records.values()) {
-      for (const batch of record.indirectVegetation) batch.update(this.camera, this.renderer);
-    }
     this.sunDirection.value.copy(this.sun.position).normalize();
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
     this.controls.update();
@@ -569,11 +566,19 @@ export class WebGPUEngineRenderer {
       this.volumeMesh.updateMatrixWorld(true);
     }
     this.camera.updateMatrixWorld(true);
+    for (const record of this.records.values()) {
+      for (const batch of record.indirectVegetation) batch.update(this.camera, this.renderer);
+    }
     this.atmosphereAltitude.value = THREE.MathUtils.clamp(this.camera.position.y / 80000, 0, 1);
     if (this.csm.camera) this.csm.updateFrustums();
     this.updateReflectionProbes(deltaSeconds);
     void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
+    // Advance source instance transform history only after the visible frame has
+    // consumed the compacted current/previous matrices for velocity reprojection.
+    for (const record of this.records.values()) {
+      for (const batch of record.indirectVegetation) batch.finishFrame(this.renderer);
+    }
     this.frameIndex++;
   }
 
