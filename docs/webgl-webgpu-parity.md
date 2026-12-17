@@ -58,7 +58,8 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] WebGPU device-loss recovery: recreate the WebGPU renderer on the existing canvas, fall back to a React-remounted WebGL2 canvas if reinitialization fails, and rebuild reflection-probe/HDR resources.
 - [x] WebGL context-loss/restoration handling with renderer reset, resize and scene resynchronization.
 - [ ] Full idempotent resource-teardown parity across both backends.
-- [ ] Explicit unsupported-material fallback that preserves the WebGL path without silently dropping custom shader behavior.
+- [x] Scene-level WebGL2 fallback when native TSL vegetation reports unsupported thickness-map features; unsupported foliage is not silently dropped.
+- [ ] General per-material custom-GLSL-to-TSL migration and fallback coverage beyond the current scene-level guard.
 
 ## Completion rules
 
