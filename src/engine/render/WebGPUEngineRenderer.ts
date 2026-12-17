@@ -744,12 +744,12 @@ export class WebGPUEngineRenderer {
     const localSamples: any[] = [];
 
     for (const entry of probes) {
-      const center = uniform(entry.probe.position.clone());
+      const center = uniform(entry.probe.position);
       let sampleDirection: any = direction;
       let weight: any;
 
       if (entry.probe.boxHalfExtents) {
-        const extents = uniform(entry.probe.boxHalfExtents.clone());
+        const extents = uniform(entry.probe.boxHalfExtents);
         const relative = positionWorld.sub(center);
         const normalizedDistance = relative.abs().div(extents);
         const edgeDistance = max(normalizedDistance.x, max(normalizedDistance.y, normalizedDistance.z));
