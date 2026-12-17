@@ -2,49 +2,46 @@
 
 This roadmap uses Unity HDRP as a comparison target, not as an engine dependency. Aether remains an independent Three.js/WebGL2 renderer.
 
-## Current foundations
+Status: `main` includes the quality and integration changes merged in PR #38. These changes improve the WebGL renderer; they do not establish full HDRP parity or complete WebGPU parity.
+
+## Implemented graphics baseline
 
 - Hybrid deferred G-buffer and deferred PBR lighting.
-- Temporal SSGI with camera reprojection, depth/normal rejection, variance clipping, and spatial denoising.
-- Screen-space reflections and GTAO.
-- Environment irradiance, runtime GI probe volumes, and local reflection probes.
-- Cascaded directional shadows.
-- Instanced vegetation with wind deformation and foliage transmission/SSS profile support.
-- Height-field terrain LOD, adaptive render scale, and GPU timer-query benchmark support where available.
-- Optional depth-aware volumetric fog ray marching with height density and anisotropic phase scattering.
+- Temporal screen-space diffuse GI with reprojection, depth/normal rejection, variance clipping, spatial denoising, and a second diffuse bounce. This remains a two-bounce screen-space approximation, not a world-space multi-bounce solver.
+- Screen-space reflections, GTAO, runtime GI probe volumes, and local reflection probes. Reflection probes use GGX-prefiltered PMREM mip levels selected from perceptual roughness; the deferred path currently selects up to two local probes.
+- Cascaded directional shadows and screen-space volumetric fog with height density, Henyey-Greenstein scattering, local point/spot contribution, available directional shadow sampling, depth-reprojected temporal history, previous-view depth rejection, and neighborhood clipping.
+- Rayleigh/Mie atmosphere LUT and cloud field. The scattering LUT now has a higher default resolution and integrates a representative relative azimuth; the sky shader corrects the phase term using the actual view-to-sun angle. Multiple scattering remains a bounded approximation, not a full spectral multi-scattering solution.
+- Instanced vegetation with GPU frustum culling, wind deformation, thickness-map foliage transmission/SSS, and per-fragment reuse of the thickness/profile calculation across direct-light types.
+- Height-field terrain LOD, adaptive render scale, and GPU timer-query benchmarking where supported.
 
-## PR30: coordinated radiance and vegetation budgeting
+## Remaining gaps
 
-- AETHER Radiance Budget Governor (ARBG) now coordinates SSGI ray/step budgets, temporal history weight, vegetation instance density, volumetric ray-march samples, render scale, GI probe capture scheduling, and reflection-probe PMREM refreshes.
-- A fast/slow frame-time predictor and asymmetric attack/recovery response reduce quality oscillation.
-- Camera movement and dynamic-object notifications influence temporal GI reuse; applications can provide scene-level importance hints and optional GPU timing.
-- This is a policy layer over the existing renderer systems, not a new GI solver or a replacement for the WebGL2/WebGPU backends.
-- Remaining validation: physical-GPU frame pacing, visual regression captures, and controlled comparison against the fixed-quality baseline. Per-pixel importance maps, object motion-vector GI reprojection, neural irradiance inference, and GPU-generated tree geometry remain future work.
-
-## Gaps relative to Unity HDRP
-
-| Area | Aether status | Remaining work |
+| Area | Current status | Remaining work |
 | --- | --- | --- |
-| GI | Runtime probes + SSGI | Baked GI workflow, robust probe streaming/relocation, object motion vectors, higher-order diffuse transport, and leak-resistant visibility |
-| Volumetrics | Screen-space ray march | Froxel/volume integration, temporal reprojection, volumetric shadowing, local lights, and reprojection stability |
-| Reflections | SSR + local cubemap probes | Hardware ray tracing is unavailable in WebGL2; improve probe blending, oriented box projection, and roughness-aware temporal filtering |
-| Shadows | Cascaded shadow maps | Contact-hardening filtering, stable cascade transitions, local-light shadow atlas, and temporal shadow denoising |
-| Vegetation | GPU instancing + wind + foliage transmission | GPU frustum/occlusion culling, density LOD, impostors, clustered placement, and scalable biome authoring |
-| Terrain | Height-field mesh LOD | Chunk streaming, crack-free clipmap/quadtree LOD, virtual texturing, erosion/authoring tools, and vegetation integration |
-| GPU architecture | WebGL2 | WebGPU backend for compute, storage buffers, indirect draws, and larger GPU-driven workloads |
-| Materials | Three.js PBR extension | Full material feature parity, robust texture streaming, layered materials, and production shader validation |
+| GI | Runtime probes, irradiance volumes, denoised two-bounce SSGI | World-space/baked higher-order transport, object motion-vector reprojection, probe relocation/streaming, robust leak-resistant visibility, and stable large-scene coverage |
+| Volumetrics | Screen-space ray march with depth-reprojected temporal accumulation | Froxel/volume integration, per-local-light volumetric shadows, moving-object motion-vector rejection, and broader GPU validation |
+| Reflections | SSR plus roughness-aware local PMREM probes (up to two selected probes) | More robust oriented box projection and spatial blending, temporal specular filtering, larger probe sets, and ray-traced reflections where supported |
+| Atmosphere | Rayleigh/Mie scattering LUT, angular phase correction, procedural cloud field | Higher-order spectral multiple scattering, richer angular LUT parameterization, volumetric cloud/light integration, and validated horizon/sun transitions |
+| Foliage | Wind deformation and thickness-aware transmission/SSS in the deferred lighting path | GPU-driven occlusion/LOD at scale, motion-vector parity across backends, and image-based validation across leaf materials and lighting conditions |
+| Shadows | Cascaded shadow maps and directional volumetric visibility | Stable cascade transitions, contact-hardening quality, local-light shadow atlas, and temporal shadow validation |
+| Terrain | Height-field mesh LOD | Chunk streaming, crack-free clipmap/quadtree LOD, virtual texturing, authoring tools, and tighter vegetation integration |
+| GPU architecture | WebGL2 is the primary integrated renderer; a standalone native WebGPU vegetation path exists | Full WebGPU scene-renderer integration for GI, shadows, reflections, atmosphere, volumetrics, post-processing, resource lifecycle, and editor/backend switching |
+| Materials | Three.js PBR extension and deferred material buffer | Full material feature parity, robust texture streaming, layered materials, and production shader validation |
+
+## WebGPU integration boundary
+
+The main branch does not yet expose a single native WebGPU scene renderer with the five graphics systems above. The open draft PR #37 adds an ECS scene bridge and shared frame graph, but explicitly reports GI, CSM/PCSS, reflection probes, volumetrics, and post-processing as unsupported. It must not be treated as completed backend parity. The WebGL renderer remains the complete path for these effects.
 
 ## Priority order
 
-1. Correctness and temporal stability: moving-object GI rejection/motion vectors, probe visibility/leak handling, and deterministic regression scenes.
-2. Lighting quality: improve GI transport and probe blending; add temporal volumetric history and shadowing.
-3. World rendering scale: GPU culling, terrain chunk streaming, vegetation LOD/impostors.
-4. Backend ceiling: introduce WebGPU as a separate backend behind shared renderer interfaces, retaining WebGL2 fallback.
-5. Production validation: image-difference captures and same-machine CPU/GPU benchmarks against Unity HDRP with matched content and documented settings.
+1. Complete a single WebGPU scene-rendering path and integrate the five graphics systems through its frame graph, preserving the WebGL fallback.
+2. Improve correctness around moving geometry: object motion vectors for GI and volumetric history, plus stable probe visibility and leak rejection.
+3. Extend world-space radiance transport and volumetric shadowing beyond current screen-space approximations.
+4. Validate foliage, atmosphere, reflections, and shadows with deterministic image captures and measured frame-time budgets.
 
 ## Measurement rules
 
 - A feature is not considered HDRP-equivalent merely because an API or shader exists.
 - Separate implemented, integrated, and hardware-validated status.
-- CI tests code behavior; it does not prove GPU image quality or frame-time parity.
-- WebGL2 does not expose general compute shaders, storage buffers, indirect drawing, or hardware ray tracing. These require a different backend or platform-specific APIs.
+- CI build/tests verify code behavior; they do not prove GPU image quality or frame-time parity.
+- WebGL2 does not expose general compute shaders, storage buffers, indirect drawing, or hardware ray tracing. These require another backend or platform-specific APIs.
