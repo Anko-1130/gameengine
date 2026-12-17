@@ -185,6 +185,7 @@ export class WebGPUEngineRenderer {
   private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
   private readonly reflectionProbePMREMs = new Map<number, THREE.CubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
+  private lastReflectionProbeId = -1;
   private readonly pmrem: THREE.PMREMGenerator;
   private localReflectionEnvironmentNode: any | null = null;
   private readonly records = new Map<number, RenderableRecord>();
@@ -658,10 +659,11 @@ export class WebGPUEngineRenderer {
 
   private syncReflectionProbes(scene: Scene): void {
     const live = new Set<number>();
+    let changed = false;
     for (const entity of scene.entities.values()) {
       const probe = entity.get(ReflectionProbeComponent);
       const owner = this.objects.get(entity.id);
-      if (!probe || !owner || entity.isDisposed) continue;
+      if (!probe || !owner || entity.isDisposed || probe.isDisposed) continue;
       live.add(entity.id);
       probe.setBackend('webgpu');
       const previous = this.reflectionProbes.get(entity.id);
@@ -670,13 +672,13 @@ export class WebGPUEngineRenderer {
         this.reflectionProbePMREMs.get(entity.id)?.dispose();
         this.reflectionProbePMREMs.delete(entity.id);
         this.dirtyReflectionProbeIds.delete(entity.id);
+        changed = true;
       }
       this.reflectionProbes.set(entity.id, { probe, owner });
       owner.updateWorldMatrix(true, false);
       probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
     }
 
-    let changed = false;
     for (const [id, entry] of this.reflectionProbes) {
       if (live.has(id)) continue;
       entry.probe.dispose();
@@ -691,27 +693,38 @@ export class WebGPUEngineRenderer {
   }
 
   private updateReflectionProbes(deltaSeconds: number): void {
-    // A cubemap capture and its GGX prefilter are intentionally budgeted to one
-    // probe per frame; previous PMREMs remain bound until replacement completes.
-    for (const [id, { probe, owner }] of this.reflectionProbes) {
-      if (!probe.update(this.renderer, this.world, deltaSeconds, owner)) continue;
-      this.dirtyReflectionProbeIds.add(id);
-      const nextPMREM = this.pmrem.fromCubemap(probe.texture) as THREE.CubeRenderTarget;
-      const previousPMREM = this.reflectionProbePMREMs.get(id);
-      this.reflectionProbePMREMs.set(id, nextPMREM);
-      previousPMREM?.dispose();
-      owner.userData.aetherReflectionProbe = {
-        texture: nextPMREM.texture,
-        position: probe.position,
-        influenceRadius: probe.influenceRadius,
-        boxHalfExtents: probe.boxHalfExtents,
-        maxLod: Math.max(0, nextPMREM.texture.mipmaps.length - 1),
-        isDisposed: probe.isDisposed,
-      };
-      this.dirtyReflectionProbeIds.delete(id);
-      this.rebuildLocalReflectionEnvironmentNode();
-      break;
+    // Advance every timer, then capture one due probe in round-robin order.
+    const due: Array<[number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }]> = [];
+    for (const entry of this.reflectionProbes.entries()) {
+      if (entry[1].probe.shouldCapture(deltaSeconds)) due.push(entry);
     }
+    if (due.length === 0) return;
+    const startIndex = due.findIndex(([id]) => id > this.lastReflectionProbeId);
+    const [id, { probe, owner }] = due[startIndex >= 0 ? startIndex : 0];
+    if (!probe.update(this.renderer, this.world, 0, owner)) return;
+
+    this.dirtyReflectionProbeIds.add(id);
+    const previousPMREM = this.reflectionProbePMREMs.get(id);
+    // Reuse an existing PMREM target so node bindings and material pipelines
+    // remain stable across interval/every-frame updates.
+    const nextPMREM = this.pmrem.fromCubemap(
+      probe.texture,
+      previousPMREM ?? null,
+    ) as THREE.CubeRenderTarget;
+    if (!previousPMREM) {
+      this.reflectionProbePMREMs.set(id, nextPMREM);
+      this.rebuildLocalReflectionEnvironmentNode();
+    }
+    owner.userData.aetherReflectionProbe = {
+      texture: nextPMREM.texture,
+      position: probe.position,
+      influenceRadius: probe.influenceRadius,
+      boxHalfExtents: probe.boxHalfExtents,
+      maxLod: Math.max(0, nextPMREM.texture.mipmaps.length - 1),
+      isDisposed: probe.isDisposed,
+    };
+    this.dirtyReflectionProbeIds.delete(id);
+    this.lastReflectionProbeId = id;
   }
 
   private buildLocalReflectionEnvironmentNode(): any | null {
