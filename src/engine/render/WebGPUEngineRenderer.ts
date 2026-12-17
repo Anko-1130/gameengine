@@ -8,6 +8,7 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
   diffuseColor,
+  float,
   metalness,
   mrt,
   normalView,
@@ -36,6 +37,7 @@ import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
 import {
   screenCoordinate,
+  cameraPosition,
   Fn,
 } from 'three/tsl';
 import type { VolumetricFogSettings } from './VolumetricFogPass';
