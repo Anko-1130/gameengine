@@ -285,6 +285,7 @@ export class WebGPUEngineRenderer {
   private dynamicProbeCaptureGeneration = 0;
   private dynamicProbeRefreshInFlight = false;
   private dynamicProbeRefreshPending = false;
+  private deviceLostHandler: ((info: { api: string; message: string; reason?: string }) => void) | null = null;
   private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly previousWindTime = uniform(0);
@@ -297,6 +298,11 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    const defaultDeviceLostHandler = this.renderer.onDeviceLost.bind(this.renderer);
+    this.renderer.onDeviceLost = info => {
+      defaultDeviceLostHandler(info);
+      this.deviceLostHandler?.(info);
+    };
     this.pmrem = new THREE.PMREMGenerator(renderer);
     // EnvironmentIrradiance uses the renderer's common readback API. The
     // legacy WebGL type is only retained at the TS boundary; the runtime
@@ -643,6 +649,13 @@ export class WebGPUEngineRenderer {
     if (this.csm.camera) this.csm.updateFrustums();
   }
 
+  setDeviceLostHandler(
+    handler: ((info: { api: string; message: string; reason?: string }) => void) | null,
+  ): void {
+    this.assertLive();
+    this.deviceLostHandler = handler;
+  }
+
   /** Prepares meshlets and compiles GPU-driven draw/compute pipelines for the synced scene. */
   async prepareGpuDrivenScene(): Promise<void> {
     this.assertLive();
@@ -837,7 +850,7 @@ export class WebGPUEngineRenderer {
 
     for (const [id, entry] of this.reflectionProbes) {
       if (live.has(id)) continue;
-      entry.probe.dispose();
+      if (!preserveSceneResources) entry.probe.dispose();
       this.reflectionProbePMREMs.get(id)?.dispose();
       this.reflectionProbePMREMs.delete(id);
       this.dirtyReflectionProbeIds.delete(id);
@@ -1529,7 +1542,7 @@ export class WebGPUEngineRenderer {
     this.selectedTransform.scale.copy(object.scale);
   }
 
-  dispose(): void {
+  dispose(preserveSceneResources = false): void {
     if (this.disposed) return;
     this.disposed = true;
     this.transformControls.detach();
