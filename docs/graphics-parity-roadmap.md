@@ -40,7 +40,7 @@ Implemented in this path:
 | Foliage | TSL wind deformation and approximate thickness-based transmission; shadow deformation follows the same bend | Wind motion-vector parity, full thickness-map/BSSRDF response, per-light scattering parity, connect GPU compaction/indirect draw to the production Three.js scene path |
 | Shadows | Four practical CSM cascades with cross-fade and native per-light SpotLight PCF shadow nodes are integrated | PCSS/contact-hardening and volumetric shadow sampling |
 | Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
-| GPU architecture | PR #37's standalone native WebGPU vegetation/frame-graph path is merged; PR #40 uses Three.js WebGPU render pipeline | Unify GPU compaction/indirect drawing with the Three.js scene path; resource lifetime, device-loss recovery, and cross-backend parity |
+| GPU architecture | Standalone native WebGPU path plus Three.js r187 MeshletDrawingPipeline on supported opaque scene/instanced batches (GPU culling, compaction and indirect draws) | Foliage-material compatibility, broader fallback coverage, resource lifetime, device-loss recovery and cross-backend parity |
 | Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |
 
 ## Compatibility and preservation rules
