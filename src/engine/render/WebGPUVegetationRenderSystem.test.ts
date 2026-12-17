@@ -164,7 +164,9 @@ describe('WebGPUVegetationRenderSystem', () => {
     system.sync(scene);
     expect(system.unsupportedReasons.get(String(entity.id))).toMatch(/custom material features.*not yet represented in WGSL/);
     expect(() => system.render(scene, new THREE.PerspectiveCamera(), {}, {}, 'clear', 0)).not.toThrow();
-    expect(fake.calls.submits).toBe(0);
+    expect(fake.calls.renderPasses).toBe(1);
+    expect(fake.calls.submits).toBe(1);
+    expect(fake.calls.indirectDraws).toBe(0);
 
     system.dispose();
     scene.dispose();
