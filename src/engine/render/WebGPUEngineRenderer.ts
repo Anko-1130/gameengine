@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { MeshStandardNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
+import { MeshStandardNodeMaterial, MeshPhysicalNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -8,6 +8,7 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
   diffuseColor,
+  emissive,
   float,
   metalness,
   mrt,
@@ -15,7 +16,11 @@ import {
   normalLocal,
   normalWorld,
   positionLocal,
+  positionWorld,
   uniform,
+  texture,
+  mix,
+  step,
   output,
   packNormalToRGB,
   pass,
@@ -53,6 +58,9 @@ import {
 } from '../components/RenderComponents';
 import { TerrainComponent } from '../components/TerrainComponent';
 import type { RenderProfile, RenderQuality } from './Renderer';
+import { GIProbeVolume } from './GIProbeVolume';
+import { GICaptureScheduler } from './GICaptureScheduler';
+import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -67,7 +75,8 @@ export interface WebGPURenderCapabilities {
   supportsVolumetricFog: true;
   supportsVolumetricTemporalHistory: false;
   supportsVolumetricShadowing: false;
-  supportsSpatialGIProbes: false;
+  supportsSpatialGIProbes: true;
+  supportsGIProbeCapture: true;
   supportsLocalReflectionProbes: false;
   supportsFoliageSubsurface: false;
   supportsCustomGLSLMaterials: false;
@@ -128,7 +137,8 @@ export class WebGPUEngineRenderer {
     supportsVolumetricFog: true,
     supportsVolumetricTemporalHistory: false,
     supportsVolumetricShadowing: false,
-    supportsSpatialGIProbes: false,
+    supportsSpatialGIProbes: true,
+    supportsGIProbeCapture: true,
     supportsLocalReflectionProbes: false,
     supportsFoliageSubsurface: false,
     supportsCustomGLSLMaterials: false,
@@ -183,6 +193,9 @@ export class WebGPUEngineRenderer {
   private frameIndex = 0;
   private disposed = false;
   private readonly environmentTextures = new Set<THREE.Texture>();
+  private readonly giCaptureScheduler = new GICaptureScheduler();
+  private readonly environmentIrradiance: EnvironmentIrradiance;
+  private giProbeVolume: GIProbeVolume | null = null;
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
@@ -193,6 +206,12 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    // EnvironmentIrradiance uses the renderer's common readback API. The
+    // legacy WebGL type is only retained at the TS boundary; the runtime
+    // WebGPURenderer path is selected by LightProbeGenerator.isWebGLRenderer.
+    this.environmentIrradiance = new EnvironmentIrradiance(
+      renderer as unknown as THREE.WebGLRenderer, this.world, true, 32, 0.18,
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
     this.renderer.toneMappingExposure = profile.exposure;
@@ -482,6 +501,7 @@ export class WebGPUEngineRenderer {
     }
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
+    void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
     this.frameIndex++;
   }
@@ -747,6 +767,11 @@ export class WebGPUEngineRenderer {
     this.world.environment = hdr;
     this.environmentTextures.add(hdr);
     this.world.environmentIntensity = this.environmentGIEnabled ? 1 : 0;
+    try {
+      await this.environmentIrradiance.updateFromTexture(hdr);
+    } catch (error) {
+      this.unsupported.set('EnvironmentIrradiance', error instanceof Error ? error.message : 'Environment SH capture failed.');
+    }
   }
 
   private updateSkySun(elevation: number, azimuth: number): void {
@@ -795,9 +820,47 @@ export class WebGPUEngineRenderer {
     if (!this.volumetricFogEnabled) this.world.fog = new THREE.FogExp2(next.color, 0.0018);
   }
 
-  setGIProbeVolume(_volume: unknown, _captureMissing = true): void {
+  setGIProbeVolume(volume: GIProbeVolume | null, captureMissing = true): void {
     this.assertLive();
-    this.unsupported.set('GIProbeVolume', 'Spatial probe-volume interpolation is not ported to TSL yet; screen-space multi-bounce approximation remains active.');
+    this.giProbeVolume = volume;
+    if (!volume) this.unsupported.delete('GIProbeVolume');
+    else this.unsupported.delete('GIProbeVolume');
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) this.attachProbeVolumeLighting(material);
+    }
+    if (!volume || !captureMissing || volume.isDisposed) return;
+
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    const occluders: THREE.Object3D[] = [];
+    try {
+      helper.visible = false;
+      this.world.updateMatrixWorld(true);
+      this.world.traverseVisible(object => {
+        if ((object as THREE.Mesh).isMesh) occluders.push(object);
+      });
+    } finally {
+      helper.visible = previousVisible;
+    }
+
+    for (let index = 0; index < volume.probeCount; index++) {
+      if (volume.hasProbe(index)) continue;
+      const position = volume.getProbePosition(index);
+      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+        .then(probe => {
+          if (!probe) return;
+          if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
+          }
+          this.world.remove(probe);
+          this.world.updateMatrixWorld(true);
+          volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
+        })
+        .catch(() => {
+          // Keep missing probes transparent; the shader blends only valid neighbors.
+        });
+    }
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
@@ -810,15 +873,43 @@ export class WebGPUEngineRenderer {
   }
 
   async captureDynamicGI(): Promise<boolean> {
-    return false;
+    this.assertLive();
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.updateFromScene(this.world);
+    } finally {
+      helper.visible = previousVisible;
+    }
   }
 
-  requestLocalGICapture(): Promise<null> {
-    return Promise.resolve(null);
+  requestLocalGICapture(
+    position: THREE.Vector3,
+    radius: number,
+    resolution = 32,
+  ): Promise<THREE.LightProbe | null> {
+    const capturePosition = position.clone();
+    return this.giCaptureScheduler.enqueue(() => this.captureLocalGI(capturePosition, radius, resolution));
+  }
+
+  private async captureLocalGI(
+    position: THREE.Vector3,
+    radius: number,
+    resolution: number,
+  ): Promise<THREE.LightProbe | null> {
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.captureLocalProbe(position, radius, resolution, this.world);
+    } finally {
+      helper.visible = previousVisible;
+    }
   }
 
   get pendingGICaptures(): number {
-    return 0;
+    return this.giCaptureScheduler.pendingCount;
   }
 
   get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
@@ -845,6 +936,8 @@ export class WebGPUEngineRenderer {
     this.transformControls.dispose();
     this.controls.dispose();
     this.pipeline.dispose();
+    this.giCaptureScheduler.dispose();
+    this.environmentIrradiance.dispose();
     this.volumeMesh.geometry.dispose();
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
