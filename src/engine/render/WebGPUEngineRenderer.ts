@@ -190,7 +190,10 @@ export class WebGPUEngineRenderer {
     this.sun = new THREE.DirectionalLight(0xffe2c2, 3.0);
     this.sun.position.set(-8, 14, 7);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(4096, 4096);
+    // Four cascades multiply depth-buffer cost. Cap each cascade at 2K;
+    // mobile profiles still honor their lower 1K target.
+    const cascadeShadowSize = Math.min(profile.shadowMapSize, 2048);
+    this.sun.shadow.mapSize.set(cascadeShadowSize, cascadeShadowSize);
     this.sun.shadow.camera.near = 0.5;
     this.sun.shadow.camera.far = 300;
     this.sun.shadow.camera.left = -100;
@@ -200,6 +203,7 @@ export class WebGPUEngineRenderer {
     this.sun.shadow.bias = -0.00004;
     this.sun.shadow.normalBias = 0.015;
     this.csm = new CSMShadowNode(this.sun, { cascades: 4, maxFar: 180, mode: 'practical', lightMargin: 80 });
+    this.csm.fade = true;
     this.sun.shadow.shadowNode = this.csm;
     this.world.add(this.sun, this.sun.target);
 
