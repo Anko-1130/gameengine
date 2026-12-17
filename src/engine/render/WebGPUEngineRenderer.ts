@@ -280,7 +280,7 @@ export class WebGPUEngineRenderer {
       const gSquared = g.mul(g);
       const denominator = float(1).add(gSquared).sub(g.mul(cosineAngle).mul(2)).max(0.001).pow(1.5);
       const phase = float(1).sub(gSquared).div(float(12.5663706144).mul(denominator));
-      const directional = this.fogLightColor.mul(vec3(phase)).mul(0.75);
+      const directional = this.fogLightColor.mul(phase).mul(0.75);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
