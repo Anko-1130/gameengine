@@ -1553,10 +1553,17 @@ export class WebGPUEngineRenderer {
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
       const position = volume.getProbePosition(index);
+      const captureRevision = volume.getProbeRevision(index);
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (!probe) return;
           if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
+          }
+          // A scene change during capture invalidates this result. A fresh capture
+          // was queued by the invalidation path, so never overwrite its revision.
+          if (volume.getProbeRevision(index) !== captureRevision) {
             this.world.remove(probe);
             return;
           }
