@@ -37,6 +37,8 @@ export class InstancedMeshComponent {
   private readonly ownedMaterials = new Set<THREE.Material>();
   private readonly webgpuVegetationPaths = new Set<WebGPUVegetationRenderPath>();
   private lastGpuSyncedActiveCount = -1;
+  private lastCommittedMatrixVersion: number;
+  private lastCommittedColorVersion = -1;
 
   constructor(
     geometry: THREE.BufferGeometry,
@@ -54,6 +56,8 @@ export class InstancedMeshComponent {
     this.mesh.count = initialCount;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = true;
+    this.lastCommittedMatrixVersion = this.mesh.instanceMatrix.version;
+    this.lastCommittedColorVersion = this.mesh.instanceColor?.version ?? -1;
   }
 
   createObject(): THREE.InstancedMesh {
@@ -140,7 +144,10 @@ export class InstancedMeshComponent {
   }
 
   commit(): void {
-    const hasInstanceChanges = this.matrixDirty || this.colorDirty;
+    const matrixVersionChanged = this.mesh.instanceMatrix.version !== this.lastCommittedMatrixVersion;
+    const colorVersion = this.mesh.instanceColor?.version ?? -1;
+    const colorVersionChanged = colorVersion !== this.lastCommittedColorVersion;
+    const hasInstanceChanges = this.matrixDirty || this.colorDirty || matrixVersionChanged || colorVersionChanged;
     const activeCountChanged = this.mesh.count !== this.lastGpuSyncedActiveCount;
     if (this.matrixDirty) {
       this.mesh.instanceMatrix.needsUpdate = true;
@@ -161,6 +168,8 @@ export class InstancedMeshComponent {
       }
       this.lastGpuSyncedActiveCount = this.mesh.count;
     }
+    this.lastCommittedMatrixVersion = this.mesh.instanceMatrix.version;
+    this.lastCommittedColorVersion = this.mesh.instanceColor?.version ?? -1;
     this.matrixDirty = false;
     this.colorDirty = false;
   }
