@@ -27,7 +27,6 @@ describe('WebGPUFrameGraph', () => {
     });
     graph.addPass({
       id: 'opaque',
-      reads: ['swapchain'],
       writes: ['hdr'],
       encode: () => { order.push('opaque'); },
     });
