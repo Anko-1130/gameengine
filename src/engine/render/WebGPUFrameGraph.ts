@@ -119,11 +119,23 @@ export class WebGPUFrameGraph {
     const previousHeight = this.height;
     this.width = width;
     this.height = height;
+    const resized: WebGPUFramePass[] = [];
     try {
-      for (const pass of this.passes.values()) pass.resize?.(width, height);
+      for (const pass of this.passes.values()) {
+        pass.resize?.(width, height);
+        resized.push(pass);
+      }
     } catch (error) {
+      const rollbackErrors: unknown[] = [];
+      for (const pass of resized.reverse()) {
+        try { pass.resize?.(previousWidth, previousHeight); }
+        catch (rollbackError) { rollbackErrors.push(rollbackError); }
+      }
       this.width = previousWidth;
       this.height = previousHeight;
+      if (rollbackErrors.length) {
+        throw new AggregateError([error, ...rollbackErrors], 'WebGPU frame graph resize failed and rollback was incomplete.');
+      }
       throw error;
     }
   }
