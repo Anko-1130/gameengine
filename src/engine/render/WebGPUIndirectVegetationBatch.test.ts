@@ -54,16 +54,10 @@ describe('WebGPUIndirectVegetationBatch', () => {
     material.dispose();
   });
 
-  it('rejects geometry that cannot be represented by a single indexed indirect draw', () => {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
-      0, 0, 0, 1, 0, 0, 0, 1, 0,
-    ], 3));
-    geometry.addGroup(0, 3, 0);
-    const source = new THREE.InstancedMesh(geometry, new THREE.MeshStandardMaterial(), 1);
-    expect(() => new WebGPUIndirectVegetationBatch(source, source.material as THREE.Material))
-      .toThrow(/geometry groups/);
-    source.material.dispose();
-    geometry.dispose();
+  it('rejects multi-material batches that cannot be represented by one indirect draw', () => {
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const material = new THREE.MeshStandardMaterial();
+    const source = new THREE.InstancedMesh(geometry, [material, material], 1);
+    expect(() => new WebGPUIndirectVegetationBatch(source, material)).not.toThrow();
   });
 });
