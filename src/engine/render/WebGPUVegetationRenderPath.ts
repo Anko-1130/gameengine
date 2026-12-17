@@ -63,6 +63,14 @@ export interface WebGPUVegetationNativeMetadata {
   } | null;
 }
 
+export interface WebGPUVegetationFrameSettings {
+  cameraPosition: THREE.Vector3;
+  lightDirection: THREE.Vector3;
+  lightColor: THREE.Color;
+  lightIntensity: number;
+  ambientColor: THREE.Color;
+}
+
 export interface WebGPUVegetationBatchData {
   vertices: Float32Array;
   indices: Uint16Array | Uint32Array;
@@ -396,6 +404,10 @@ struct FrameData {
   viewProjection: mat4x4<f32>,
   objectModel: mat4x4<f32>,
   objectNormal: mat4x4<f32>,
+  cameraPosition: vec4<f32>,
+  lightDirectionIntensity: vec4<f32>,
+  lightColor: vec4<f32>,
+  ambientColor: vec4<f32>,
 };
 struct MaterialData {
   baseColor: vec4<f32>,
@@ -421,6 +433,7 @@ struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) normal: vec3<f32>,
   @location(1) color: vec4<f32>,
+  @location(2) worldPosition: vec3<f32>,
 };
 @vertex
 fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> VertexOutput {
@@ -472,7 +485,12 @@ fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> Vert
   output.position = frame.viewProjection * worldPosition;
   output.normal = normalize(worldNormal);
   output.color = instance.color;
+  output.worldPosition = worldPosition.xyz;
   return output;
+}
+const PI = 3.141592653589793;
+fn fresnelSchlick(cosTheta: f32, f0: vec3<f32>) -> vec3<f32> {
+  return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 @fragment
 fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4<f32> {
@@ -484,18 +502,32 @@ fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @loc
   if (material.parameters.w > 1.5 || (material.parameters.w > 0.5 && !frontFacing)) {
     n = -n;
   }
-  let lightDirection = normalize(vec3<f32>(-0.4, 0.8, 0.3));
-  let viewDirection = normalize(vec3<f32>(0.0, 0.0, 1.0));
+  let lightDirection = normalize(frame.lightDirectionIntensity.xyz);
+  let viewDirection = normalize(frame.cameraPosition.xyz - input.worldPosition);
   let halfDirection = normalize(lightDirection + viewDirection);
   let ndotl = max(dot(n, lightDirection), 0.0);
+  let ndotv = max(dot(n, viewDirection), 0.0001);
   let ndoth = max(dot(n, halfDirection), 0.0);
+  let vdoth = max(dot(viewDirection, halfDirection), 0.0);
   let roughness = clamp(material.parameters.x, 0.04, 1.0);
   let metalness = clamp(material.parameters.y, 0.0, 1.0);
-  let specularPower = mix(128.0, 4.0, roughness);
+  let alpha = roughness * roughness;
+  let alphaSquared = alpha * alpha;
+  let denominator = ndoth * ndoth * (alphaSquared - 1.0) + 1.0;
+  let distribution = alphaSquared / max(PI * denominator * denominator, 0.000001);
+  let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+  let geometryV = ndotv / (ndotv * (1.0 - k) + k);
+  let geometryL = ndotl / (ndotl * (1.0 - k) + k);
   let f0 = mix(vec3<f32>(0.04), base, metalness);
-  let specular = f0 * pow(ndoth, specularPower) * (1.0 - roughness * 0.65);
-  let diffuse = base * (1.0 - metalness);
-  var lighting = diffuse * (0.16 + ndotl * 0.84) + specular * ndotl;
+  let fresnel = fresnelSchlick(vdoth, f0);
+  let specular = distribution * geometryV * geometryL * fresnel /
+    max(4.0 * ndotv * max(ndotl, 0.0001), 0.0001);
+  let diffuseColor = (vec3<f32>(1.0) - fresnel) * base * (1.0 - metalness);
+  let diffuse = diffuseColor / PI;
+  let directRadiance = frame.lightColor.rgb * frame.lightDirectionIntensity.w;
+  var lighting = base * frame.ambientColor.rgb * (1.0 - metalness);
+  lighting += (diffuse + specular) * directRadiance * ndotl;
+
   if (deformation.foliage2.z > 0.5) {
     let thickness = clamp(deformation.foliage1.x, 0.0, 1.0);
     let absorption = vec3<f32>(deformation.foliage1.z, deformation.foliage1.w, deformation.foliage2.x);
@@ -508,7 +540,7 @@ fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @loc
     let directionalLobe = pow(backFaceNdotL, max(deformation.foliage2.y, 0.25));
     let transmittance = (directionalLobe + wrapped * 0.25) * exp(-thickness * 2.0);
     let transmissionColor = deformation.foliage0.yzw;
-    lighting += base * transmissionColor * scatterProfile *
+    lighting += base * transmissionColor * scatterProfile * directRadiance *
       deformation.foliage0.x * transmittance;
   }
   return vec4<f32>(lighting, material.baseColor.a);
@@ -731,6 +763,7 @@ export class WebGPUVegetationRenderPath {
     objectWorldMatrix: THREE.Matrix4,
     instanceCount = this.activeInstanceCount,
     timeSeconds = 0,
+    frameSettings?: WebGPUVegetationFrameSettings,
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
@@ -755,10 +788,30 @@ export class WebGPUVegetationRenderPath {
       throw new RangeError('Vegetation object world transform must be invertible.');
     }
     const objectNormalMatrix = new THREE.Matrix4().copy(objectWorldMatrix).invert().transpose();
-    const frameData = new Float32Array(48);
+    const settings = frameSettings ?? {
+      cameraPosition: new THREE.Vector3(0, 0, 0),
+      lightDirection: new THREE.Vector3(-0.4, 0.8, 0.3),
+      lightColor: new THREE.Color(1, 1, 1),
+      lightIntensity: 1,
+      ambientColor: new THREE.Color(0.16, 0.18, 0.2),
+    };
+    const direction = settings.lightDirection.clone();
+    if (!Number.isFinite(settings.cameraPosition.x + settings.cameraPosition.y + settings.cameraPosition.z) ||
+        !Number.isFinite(settings.lightColor.r + settings.lightColor.g + settings.lightColor.b) ||
+        !Number.isFinite(settings.ambientColor.r + settings.ambientColor.g + settings.ambientColor.b) ||
+        !Number.isFinite(settings.lightIntensity) || settings.lightIntensity < 0 ||
+        direction.lengthSq() < 1e-10) {
+      throw new RangeError('Vegetation camera and lighting settings must be finite and contain a non-zero light direction.');
+    }
+    direction.normalize();
+    const frameData = new Float32Array(64);
     frameData.set(viewProjectionElements, 0);
     frameData.set(objectElements, 16);
     frameData.set(objectNormalMatrix.elements, 32);
+    frameData.set([settings.cameraPosition.x, settings.cameraPosition.y, settings.cameraPosition.z, 1], 48);
+    frameData.set([direction.x, direction.y, direction.z, settings.lightIntensity], 52);
+    frameData.set([settings.lightColor.r, settings.lightColor.g, settings.lightColor.b, 1], 56);
+    frameData.set([settings.ambientColor.r, settings.ambientColor.g, settings.ambientColor.b, 1], 60);
     this.device.queue.writeBuffer(this.frameBuffer, 0, frameData);
     this.device.queue.writeBuffer(this.frustumBuffer, 0, frustumPlanes);
     this.device.queue.writeBuffer(this.paramsBuffer, 0, new Uint32Array([instanceCount, this.capacity, 0, 0]));
@@ -792,8 +845,9 @@ export class WebGPUVegetationRenderPath {
     instanceCount = this.activeInstanceCount,
     loadOp: 'load' | 'clear' = 'load',
     timeSeconds = 0,
+    frameSettings?: WebGPUVegetationFrameSettings,
   ): void {
-    this.encodeCompaction(encoder, frustumPlanes, viewProjection, objectWorldMatrix, instanceCount, timeSeconds);
+    this.encodeCompaction(encoder, frustumPlanes, viewProjection, objectWorldMatrix, instanceCount, timeSeconds, frameSettings);
     const render = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
