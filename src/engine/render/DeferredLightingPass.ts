@@ -81,6 +81,7 @@ uniform int uGIProbeEnabled;
 uniform float uGIProbeLeakReduction;
 uniform samplerCube uReflectionProbe0;
 uniform samplerCube uReflectionProbe1;
+uniform float uReflectionProbeMaxLod[2];
 uniform vec4 uReflectionProbePositionRadius[2];
 uniform vec3 uReflectionProbeBoxHalfExtents[2];
 uniform int uReflectionProbeCount;
@@ -428,26 +429,19 @@ float reflectionProbeInfluence(int probeIndex, vec3 worldPosition) {
   return weight * weight;
 }
 
+float reflectionProbeRoughnessToMip(float roughness, float maxLod) {
+  float perceptualRoughness = clamp(roughness, 0.0, 1.0);
+  return max(maxLod, 0.0) * perceptualRoughness * (2.0 - perceptualRoughness);
+}
+
 vec3 sampleProbeSpecular(int probeIndex, vec3 direction, float roughness) {
-  float spread = roughness * roughness * 0.24;
-  vec3 upAxis = abs(direction.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-  vec3 tangent = normalize(cross(upAxis, direction));
-  vec3 bitangent = normalize(cross(direction, tangent));
-  vec3 result = vec3(0.0);
+  vec3 sampleDirection = normalize(direction);
   if (probeIndex == 0) {
-    result += textureCube(uReflectionProbe0, direction).rgb * 0.4;
-    result += textureCube(uReflectionProbe0, normalize(direction + tangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe0, normalize(direction - tangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe0, normalize(direction + bitangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe0, normalize(direction - bitangent * spread)).rgb * 0.15;
-  } else {
-    result += textureCube(uReflectionProbe1, direction).rgb * 0.4;
-    result += textureCube(uReflectionProbe1, normalize(direction + tangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe1, normalize(direction - tangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe1, normalize(direction + bitangent * spread)).rgb * 0.15;
-    result += textureCube(uReflectionProbe1, normalize(direction - bitangent * spread)).rgb * 0.15;
+    float mip = reflectionProbeRoughnessToMip(roughness, uReflectionProbeMaxLod[0]);
+    return textureCubeLodEXT(uReflectionProbe0, sampleDirection, mip).rgb;
   }
-  return result;
+  float mip = reflectionProbeRoughnessToMip(roughness, uReflectionProbeMaxLod[1]);
+  return textureCubeLodEXT(uReflectionProbe1, sampleDirection, mip).rgb;
 }
 
 void main() {
@@ -675,6 +669,7 @@ export class DeferredLightingPass extends Pass {
         uGIProbeLeakReduction: { value: 0.7 },
         uReflectionProbe0: { value: null },
         uReflectionProbe1: { value: null },
+        uReflectionProbeMaxLod: { value: [0, 0] },
         uReflectionProbePositionRadius: { value: Array.from({ length: 2 }, () => new THREE.Vector4()) },
         uReflectionProbeBoxHalfExtents: { value: Array.from({ length: 2 }, () => new THREE.Vector3()) },
         uReflectionProbeCount: { value: 0 },
@@ -825,7 +820,7 @@ export class DeferredLightingPass extends Pass {
     };
     const lightCandidates: DeferredLightCandidate[] = [];
     const localProbes: Array<{ probe: THREE.LightProbe; position: THREE.Vector3; radius: number; distanceSquared: number }> = [];
-    const reflectionProbes: Array<{ texture: THREE.CubeTexture; position: THREE.Vector3; radius: number; distanceSquared: number; boxHalfExtents: THREE.Vector3 | null }> = [];
+    const reflectionProbes: Array<{ texture: THREE.CubeTexture; maxLod: number; position: THREE.Vector3; radius: number; distanceSquared: number; boxHalfExtents: THREE.Vector3 | null }> = [];
 
     const worldPosition = new THREE.Vector3();
     const worldDirection = new THREE.Vector3();
@@ -837,6 +832,7 @@ export class DeferredLightingPass extends Pass {
     this.scene.traverseVisible(object => {
       const reflectionProbe = object.userData.aetherReflectionProbe as {
         texture?: THREE.CubeTexture;
+        maxLod?: number;
         position?: THREE.Vector3;
         influenceRadius?: number;
         boxHalfExtents?: THREE.Vector3 | null;
@@ -847,6 +843,9 @@ export class DeferredLightingPass extends Pass {
         if (Number.isFinite(radius) && radius > 0) {
           reflectionProbes.push({
             texture: reflectionProbe.texture,
+            maxLod: Number.isFinite(reflectionProbe.maxLod)
+              ? THREE.MathUtils.clamp(reflectionProbe.maxLod as number, 0, 16)
+              : Math.max(0, reflectionProbe.texture.mipmaps.length - 1),
             position: reflectionProbe.position.clone(),
             radius,
             distanceSquared: reflectionProbe.position.distanceToSquared(cameraWorldPosition),
@@ -1084,15 +1083,18 @@ export class DeferredLightingPass extends Pass {
     const reflectionCount = Math.min(2, reflectionProbes.length);
     const reflectionPositions = this.material.uniforms.uReflectionProbePositionRadius.value as THREE.Vector4[];
     const reflectionBoxHalfExtents = this.material.uniforms.uReflectionProbeBoxHalfExtents.value as THREE.Vector3[];
+    const reflectionMaxLod = this.material.uniforms.uReflectionProbeMaxLod.value as number[];
     for (let i = 0; i < 2; i++) {
       reflectionPositions[i].set(0, 0, 0, 0);
       reflectionBoxHalfExtents[i].set(0, 0, 0);
+      reflectionMaxLod[i] = 0;
     }
     this.material.uniforms.uReflectionProbe0.value = reflectionCount > 0 ? reflectionProbes[0].texture : null;
     this.material.uniforms.uReflectionProbe1.value = reflectionCount > 1 ? reflectionProbes[1].texture : null;
     for (let i = 0; i < reflectionCount; i++) {
       const entry = reflectionProbes[i];
       reflectionPositions[i].set(entry.position.x, entry.position.y, entry.position.z, entry.radius);
+      reflectionMaxLod[i] = entry.maxLod;
       if (entry.boxHalfExtents) reflectionBoxHalfExtents[i].copy(entry.boxHalfExtents);
     }
     this.material.uniforms.uReflectionProbeCount.value = reflectionCount;

@@ -7,6 +7,7 @@ uniform sampler2D tSceneColor;
 uniform sampler2D tNormalRoughness;
 uniform sampler2D tAlbedoMetalness;
 uniform sampler2D tDepth;
+uniform sampler2D tPreviousBounce;
 uniform mat4 uProjection;
 uniform mat4 uInverseProjection;
 uniform int uRayCount;
@@ -14,6 +15,7 @@ uniform int uStepCount;
 uniform float uMaxDistance;
 uniform float uThickness;
 uniform float uIntensity;
+uniform float uBounceEnergy;
 uniform float uFrameIndex;
 uniform vec2 uResolution;
 varying vec2 vUv;
@@ -89,7 +91,12 @@ void main() {
             float edgeFade = smoothstep(0.0, 0.1, edgeDistance);
             float distanceFade = 1.0 - smoothstep(uMaxDistance * 0.65, uMaxDistance, rayDistance);
             float confidence = hitFacing * edgeFade * distanceFade;
-            accumulatedRadiance += texture2D(tSceneColor, sampleUv).rgb * confidence;
+            vec3 sampleRadiance = texture2D(tSceneColor, sampleUv).rgb;
+            if (uBounceEnergy > 0.0) {
+              sampleRadiance += texture2D(tPreviousBounce, sampleUv).rgb *
+                (uBounceEnergy / max(uIntensity, 0.001));
+            }
+            accumulatedRadiance += sampleRadiance * confidence;
             break;
           }
         }
@@ -102,6 +109,18 @@ void main() {
   float luminance = dot(indirectRadiance, vec3(0.2126, 0.7152, 0.0722));
   if (luminance > 1.25) indirectRadiance *= 1.25 / luminance;
   gl_FragColor = vec4(max(indirectRadiance, vec3(0.0)), 1.0);
+}
+`;
+
+const combineGIFragmentShader = `
+uniform sampler2D tBounce0;
+uniform sampler2D tBounce1;
+uniform int uBounceCount;
+varying vec2 vUv;
+void main() {
+  vec3 indirect = texture2D(tBounce0, vUv).rgb;
+  if (uBounceCount > 1) indirect += texture2D(tBounce1, vUv).rgb;
+  gl_FragColor = vec4(max(indirect, vec3(0.0)), 1.0);
 }
 `;
 
@@ -299,6 +318,17 @@ void main() {
 }
 `;
 
+function createBounceTarget(width: number, height: number, name: string): THREE.WebGLRenderTarget {
+  const target = new THREE.WebGLRenderTarget(width, height, {
+    format: THREE.RGBAFormat, type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    depthBuffer: false, stencilBuffer: false,
+  });
+  target.texture.name = name;
+  target.texture.colorSpace = THREE.NoColorSpace;
+  return target;
+}
+
 function createHistoryTarget(width: number, height: number, name: string): THREE.WebGLRenderTarget {
   const target = new THREE.WebGLRenderTarget(width, height, {
     count: 2,
@@ -324,11 +354,14 @@ function createHistoryTarget(width: number, height: number, name: string): THREE
 export class DeferredSSGIPass extends Pass {
   private readonly giMaterial: THREE.ShaderMaterial;
   private readonly giQuad: FullScreenQuad;
+  private readonly combineGIMaterial: THREE.ShaderMaterial;
+  private readonly combineGIQuad: FullScreenQuad;
   private readonly temporalMaterial: THREE.ShaderMaterial;
   private readonly temporalQuad: FullScreenQuad;
   private readonly compositeMaterial: THREE.ShaderMaterial;
   private readonly compositeQuad: FullScreenQuad;
   private currentGITarget: THREE.WebGLRenderTarget | null = null;
+  private bounceTargets: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
   private historyTargets: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
   private historyReadIndex = 0;
   private historyIsValid = false;
@@ -338,6 +371,8 @@ export class DeferredSSGIPass extends Pass {
   private maxDistance = 3.5;
   private thickness = 0.14;
   private intensity = 0.16;
+  private bounceCount = 2;
+  private bounceEnergy = 0.35;
   private historyWeight = 0.88;
   private frameIndex = 0;
   private width = 0;
@@ -363,6 +398,7 @@ export class DeferredSSGIPass extends Pass {
         tNormalRoughness: { value: null },
         tAlbedoMetalness: { value: null },
         tDepth: { value: null },
+        tPreviousBounce: { value: null },
         uProjection: { value: new THREE.Matrix4() },
         uInverseProjection: { value: new THREE.Matrix4() },
         uRayCount: { value: this.rays },
@@ -370,6 +406,7 @@ export class DeferredSSGIPass extends Pass {
         uMaxDistance: { value: this.maxDistance },
         uThickness: { value: this.thickness },
         uIntensity: { value: this.intensity },
+        uBounceEnergy: { value: 0 },
         uFrameIndex: { value: this.frameIndex },
         uResolution: { value: new THREE.Vector2(1, 1) },
       },
@@ -380,6 +417,14 @@ export class DeferredSSGIPass extends Pass {
       toneMapped: false,
     });
     this.giQuad = new FullScreenQuad(this.giMaterial);
+
+    this.combineGIMaterial = new THREE.ShaderMaterial({
+      uniforms: { tBounce0: { value: null }, tBounce1: { value: null }, uBounceCount: { value: 1 } },
+      vertexShader: compositeVertexShader,
+      fragmentShader: combineGIFragmentShader,
+      depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    this.combineGIQuad = new FullScreenQuad(this.combineGIMaterial);
 
     this.temporalMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
@@ -424,6 +469,8 @@ export class DeferredSSGIPass extends Pass {
   get rayCount(): number { return this.rays; }
   get stepCount(): number { return this.steps; }
   get currentIntensity(): number { return this.intensity; }
+  get currentBounceCount(): number { return this.bounceCount; }
+  get currentBounceEnergy(): number { return this.bounceEnergy; }
   get currentHistoryWeight(): number { return this.historyWeight; }
   get hasValidHistory(): boolean { return this.historyIsValid; }
 
@@ -441,16 +488,21 @@ export class DeferredSSGIPass extends Pass {
     const nextMaxDistance = quality === 'high' ? 5.0 : quality === 'balanced' ? 3.5 : 2.2;
     const nextThickness = quality === 'high' ? 0.1 : quality === 'balanced' ? 0.14 : 0.2;
     const nextIntensity = quality === 'high' ? 0.22 : quality === 'balanced' ? 0.16 : 0.1;
+    const nextBounceCount = quality === 'mobile' ? 1 : 2;
+    const nextBounceEnergy = quality === 'high' ? 0.55 : quality === 'balanced' ? 0.35 : 0;
     const nextHistoryWeight = quality === 'high' ? 0.93 : quality === 'balanced' ? 0.88 : 0.76;
     const settingsChanged =
       this.rays !== nextRays || this.steps !== nextSteps ||
       this.maxDistance !== nextMaxDistance || this.thickness !== nextThickness ||
-      this.intensity !== nextIntensity || this.historyWeight !== nextHistoryWeight;
+      this.intensity !== nextIntensity || this.bounceCount !== nextBounceCount ||
+      this.bounceEnergy !== nextBounceEnergy || this.historyWeight !== nextHistoryWeight;
     this.rays = nextRays;
     this.steps = nextSteps;
     this.maxDistance = nextMaxDistance;
     this.thickness = nextThickness;
     this.intensity = nextIntensity;
+    this.bounceCount = nextBounceCount;
+    this.bounceEnergy = nextBounceEnergy;
     this.historyWeight = nextHistoryWeight;
     if (settingsChanged) this.invalidateHistory();
     this.giMaterial.uniforms.uRayCount.value = this.rays;
@@ -459,6 +511,15 @@ export class DeferredSSGIPass extends Pass {
     this.giMaterial.uniforms.uThickness.value = this.thickness;
     this.giMaterial.uniforms.uIntensity.value = this.intensity;
     this.temporalMaterial.uniforms.uHistoryWeight.value = this.historyWeight;
+  }
+
+  setBounceSettings(count: number, energy: number): void {
+    if (!Number.isInteger(count) || count < 1 || count > 2) throw new RangeError('SSGI bounce count must be 1 or 2.');
+    if (!Number.isFinite(energy) || energy < 0 || energy > 0.75) throw new RangeError('SSGI bounce energy must be in [0, 0.75].');
+    const nextEnergy = count === 1 ? 0 : energy;
+    if (count !== this.bounceCount || nextEnergy !== this.bounceEnergy) this.invalidateHistory();
+    this.bounceCount = count;
+    this.bounceEnergy = nextEnergy;
   }
 
   setIntensity(intensity: number): void {
@@ -511,6 +572,8 @@ export class DeferredSSGIPass extends Pass {
     this.temporalMaterial.uniforms.uResolution.value.set(nextWidth, nextHeight);
     if (nextWidth === this.width && nextHeight === this.height) return;
     this.currentGITarget?.dispose();
+    this.bounceTargets?.[0].dispose();
+    this.bounceTargets?.[1].dispose();
     this.historyTargets?.[0].dispose();
     this.historyTargets?.[1].dispose();
     this.width = nextWidth;
@@ -523,8 +586,9 @@ export class DeferredSSGIPass extends Pass {
       depthBuffer: false,
       stencilBuffer: false,
     });
-    this.currentGITarget.texture.name = 'Aether SSGI Current Radiance';
+    this.currentGITarget.texture.name = 'Aether SSGI Accumulated Bounce Radiance';
     this.currentGITarget.texture.colorSpace = THREE.NoColorSpace;
+    this.bounceTargets = [createBounceTarget(nextWidth, nextHeight, 'Aether SSGI Bounce 0'), createBounceTarget(nextWidth, nextHeight, 'Aether SSGI Bounce 1')];
     this.historyTargets = [
       createHistoryTarget(nextWidth, nextHeight, 'Aether SSGI History A'),
       createHistoryTarget(nextWidth, nextHeight, 'Aether SSGI History B'),
@@ -538,7 +602,7 @@ export class DeferredSSGIPass extends Pass {
     writeBuffer: THREE.WebGLRenderTarget,
     readBuffer: THREE.WebGLRenderTarget,
   ): void {
-    if (this.disposed || !this.gBuffer.supported || !this.currentGITarget || !this.historyTargets) return;
+    if (this.disposed || !this.gBuffer.supported || !this.currentGITarget || !this.bounceTargets || !this.historyTargets) return;
     const textures = this.gBuffer.textures;
     const depthTexture = this.gBuffer.depthTexture;
     if (textures.length < 3 || !depthTexture) return;
@@ -561,9 +625,26 @@ export class DeferredSSGIPass extends Pass {
     this.giMaterial.uniforms.uProjection.value.copy(this.camera.projectionMatrix);
     this.giMaterial.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
 
-    renderer.setRenderTarget(this.currentGITarget);
+    const bounce0 = this.bounceTargets[0];
+    const bounce1 = this.bounceTargets[1];
+    this.giMaterial.uniforms.tPreviousBounce.value = bounce1.texture;
+    this.giMaterial.uniforms.uBounceEnergy.value = 0;
+    renderer.setRenderTarget(bounce0);
     renderer.clear(true, false, false);
     this.giQuad.render(renderer);
+    if (this.bounceCount > 1 && this.bounceEnergy > 0) {
+      this.giMaterial.uniforms.tPreviousBounce.value = bounce0.texture;
+      this.giMaterial.uniforms.uBounceEnergy.value = this.bounceEnergy;
+      renderer.setRenderTarget(bounce1);
+      renderer.clear(true, false, false);
+      this.giQuad.render(renderer);
+    }
+    this.combineGIMaterial.uniforms.tBounce0.value = bounce0.texture;
+    this.combineGIMaterial.uniforms.tBounce1.value = bounce1.texture;
+    this.combineGIMaterial.uniforms.uBounceCount.value = this.bounceCount > 1 && this.bounceEnergy > 0 ? 2 : 1;
+    renderer.setRenderTarget(this.currentGITarget);
+    renderer.clear(true, false, false);
+    this.combineGIQuad.render(renderer);
 
     const readHistory = this.historyTargets[this.historyReadIndex];
     const writeIndex = 1 - this.historyReadIndex;
@@ -610,15 +691,20 @@ export class DeferredSSGIPass extends Pass {
     if (this.disposed) return;
     this.disposed = true;
     this.currentGITarget?.dispose();
+    this.bounceTargets?.[0].dispose();
+    this.bounceTargets?.[1].dispose();
     this.historyTargets?.[0].dispose();
     this.historyTargets?.[1].dispose();
     this.giMaterial.dispose();
+    this.combineGIMaterial.dispose();
     this.temporalMaterial.dispose();
     this.compositeMaterial.dispose();
     this.giQuad.dispose();
+    this.combineGIQuad.dispose();
     this.temporalQuad.dispose();
     this.compositeQuad.dispose();
     this.currentGITarget = null;
+    this.bounceTargets = null;
     this.historyTargets = null;
     this.invalidateHistory();
   }

@@ -12,6 +12,8 @@ describe('DeferredSSGIPass', () => {
     expect(pass.rayCount).toBe(4);
     expect(pass.stepCount).toBe(8);
     expect(pass.currentIntensity).toBe(0.16);
+    expect(pass.currentBounceCount).toBe(2);
+    expect(pass.currentBounceEnergy).toBe(0.35);
     expect(pass.currentHistoryWeight).toBe(0.88);
     expect(pass.hasValidHistory).toBe(false);
 
@@ -19,11 +21,15 @@ describe('DeferredSSGIPass', () => {
     expect(pass.rayCount).toBe(8);
     expect(pass.stepCount).toBe(16);
     expect(pass.currentIntensity).toBe(0.22);
+    expect(pass.currentBounceCount).toBe(2);
+    expect(pass.currentBounceEnergy).toBe(0.55);
     expect(pass.currentHistoryWeight).toBe(0.93);
 
     pass.setQuality('mobile');
     expect(pass.rayCount).toBe(2);
     expect(pass.stepCount).toBe(5);
+    expect(pass.currentBounceCount).toBe(1);
+    expect(pass.currentBounceEnergy).toBe(0);
     expect(pass.currentHistoryWeight).toBe(0.76);
     pass.dispose();
   });
@@ -56,6 +62,13 @@ describe('DeferredSSGIPass', () => {
     expect(pass.currentHistoryWeight).toBe(0.97);
     pass.setHistoryWeight(-1);
     expect(pass.currentHistoryWeight).toBe(0);
+    expect(() => pass.setBounceSettings(0, 0.5)).toThrow(RangeError);
+    expect(() => pass.setBounceSettings(3, 0.5)).toThrow(RangeError);
+    expect(() => pass.setBounceSettings(2, Number.NaN)).toThrow(RangeError);
+    expect(() => pass.setBounceSettings(2, 0.8)).toThrow(RangeError);
+    pass.setBounceSettings(1, 0.7);
+    expect(pass.currentBounceCount).toBe(1);
+    expect(pass.currentBounceEnergy).toBe(0);
     expect(() => pass.setIntensity(Number.NaN)).toThrow(RangeError);
     expect(() => pass.setHistoryWeight(Number.POSITIVE_INFINITY)).toThrow(RangeError);
     expect(() => pass.setQuality('ultra' as never)).toThrow(RangeError);

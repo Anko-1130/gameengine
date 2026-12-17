@@ -26,6 +26,14 @@ describe('reflectionProbeInfluenceAtPosition', () => {
     expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('(1.0 - roughness * 0.55) * reflectionCoverage');
   });
 
+  it('samples GGX-prefiltered PMREM mip levels from perceptual roughness', () => {
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('uReflectionProbeMaxLod[2]');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('perceptualRoughness * (2.0 - perceptualRoughness)');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('textureCubeLodEXT(uReflectionProbe0');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).toContain('textureCubeLodEXT(uReflectionProbe1');
+    expect(DEFERRED_LIGHTING_FRAGMENT_SHADER).not.toContain('float spread = roughness * roughness * 0.24');
+  });
+
   it('rejects invalid radii and non-finite positions', () => {
     expect(() => reflectionProbeInfluenceAtPosition(new THREE.Vector3(), new THREE.Vector3(), 0))
       .toThrow(RangeError);
