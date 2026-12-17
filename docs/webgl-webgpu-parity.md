@@ -48,7 +48,8 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] Depth-clipped height fog ray march and TSL wind deformation.
 - [ ] Calibrated atmosphere LUT parity and cloud/sun/horizon coupling.
 - [ ] Dedicated volumetric temporal history/rejection; directional and local-light shadow injection is now connected.
-- [ ] Foliage motion vectors, thickness-map transmission and per-light scattering parity.
+- [x] Foliage wind motion vectors from previous-frame wind deformation; shadow positions use the current deformation.
+- [ ] Full thickness-map/BSSRDF transmission and per-light scattering parity.
 
 ### E. Pipeline, editor and GPU integration
 - [x] WebGPU renderer path and editor backend selection.
