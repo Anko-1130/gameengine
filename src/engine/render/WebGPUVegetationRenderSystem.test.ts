@@ -97,6 +97,12 @@ describe('WebGPUVegetationRenderSystem', () => {
     expect(objectMatrices).toEqual([-2, 11]);
     expect(fake.writes.some(write => write.label === 'AETHER vegetation wind and foliage constants' &&
       (write.values as Float32Array)[0] === 12.25)).toBe(true);
+    const direct = directEntity.get(InstancedMeshComponent)!;
+    direct.mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(7, 0, 0));
+    direct.mesh.instanceMatrix.needsUpdate = true;
+    const instanceWriteCount = fake.writes.filter(write => write.label === 'AETHER vegetation instance storage').length;
+    system.render(scene, camera, {}, {}, 'load', 12.5);
+    expect(fake.writes.filter(write => write.label === 'AETHER vegetation instance storage').length).toBe(instanceWriteCount + 1);
     const frameUniform = fake.writes.find(write => write.label === 'AETHER vegetation frame and lighting constants')?.values as Float32Array;
     expect(frameUniform[48]).toBeCloseTo(0);
     expect(frameUniform[49]).toBeCloseTo(0);
