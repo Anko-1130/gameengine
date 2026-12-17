@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { MeshComponent } from '../components/RenderComponents';
+import { InstancedMeshComponent, MeshComponent, Object3DComponent } from '../components/RenderComponents';
 import { TerrainComponent } from '../components/TerrainComponent';
 import { Transform } from '../components/Transform';
 import { Scene } from '../core/Scene';
