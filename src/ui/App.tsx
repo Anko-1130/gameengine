@@ -211,6 +211,7 @@ export default function App() {
       renderer.setEnvironmentGIEnabled(environmentGI);
       renderer.setDeferredGBufferEnabled(deferredGBuffer);
       renderer.setAdaptiveResolution(adaptiveResolution, 60);
+      if (renderer instanceof WebGPUEngineRenderer) await renderer.prepareGpuDrivenScene();
 
       let lastUiUpdate = 0;
       let smoothedFrameMs = 1000 / 60;
