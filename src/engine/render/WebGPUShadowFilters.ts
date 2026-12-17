@@ -86,3 +86,19 @@ export function configureWebGPUSpotLightShadow(light: THREE.SpotLight): boolean 
   if (shadow.filterNode !== PCSSShadowFilter) shadow.filterNode = PCSSShadowFilter;
   return true;
 }
+
+export interface CascadedShadowFilterTarget {
+  lights: Array<{ shadow: THREE.LightShadow & { filterNode?: unknown } }>;
+  _init(builder: unknown): void;
+}
+
+/** Installs the filter after CSM has lazily cloned its individual LightShadow objects. */
+export function installPCSSOnCascadeShadows(csm: CascadedShadowFilterTarget): void {
+  const initialize = csm._init.bind(csm);
+  csm._init = (builder: unknown): void => {
+    initialize(builder);
+    for (const cascadeLight of csm.lights) {
+      cascadeLight.shadow.filterNode = PCSSShadowFilter;
+    }
+  };
+}
