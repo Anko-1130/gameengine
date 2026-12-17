@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { MeshStandardNodeMaterial } from 'three/webgpu';
+import { MeshStandardNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -33,6 +33,15 @@ import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
+import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
+import {
+  cameraPosition,
+  screenCoordinate,
+  Fn,
+} from 'three/tsl';
+import type { VolumetricFogSettings } from './VolumetricFogPass';
+import { DEFAULT_VOLUMETRIC_FOG_SETTINGS, validateVolumetricFogSettings } from './VolumetricFogPass';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
 import { Transform } from '../components/Transform';
@@ -55,7 +64,9 @@ export interface WebGPURenderCapabilities {
   supportsScreenSpaceReflections: true;
   supportsCascadedShadows: true;
   supportsAtmosphericSky: true;
-  supportsVolumetricFog: false;
+  supportsVolumetricFog: true;
+  supportsVolumetricTemporalHistory: false;
+  supportsVolumetricShadowing: false;
   supportsSpatialGIProbes: false;
   supportsLocalReflectionProbes: false;
   supportsFoliageSubsurface: false;
@@ -114,7 +125,9 @@ export class WebGPUEngineRenderer {
     supportsScreenSpaceReflections: true,
     supportsCascadedShadows: true,
     supportsAtmosphericSky: true,
-    supportsVolumetricFog: false,
+    supportsVolumetricFog: true,
+    supportsVolumetricTemporalHistory: false,
+    supportsVolumetricShadowing: false,
     supportsSpatialGIProbes: false,
     supportsLocalReflectionProbes: false,
     supportsFoliageSubsurface: false,
@@ -126,6 +139,25 @@ export class WebGPUEngineRenderer {
   private readonly csm: CSMShadowNode;
   private readonly pipeline: THREE.RenderPipeline;
   private readonly scenePass: ReturnType<typeof pass>;
+  private readonly volumetricPass: ReturnType<typeof pass>;
+  private readonly volumeMaterial: VolumeNodeMaterial;
+  private readonly volumeMesh: THREE.Mesh;
+  private readonly volumetricFogNode: any;
+  private readonly volumeBlurStrength = uniform(0.55);
+  private readonly volumeIntensity = uniform(0);
+  private readonly fogDensity = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.density * 100);
+  private readonly fogBaseHeight = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.baseHeight);
+  private readonly fogHeightFalloff = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.heightFalloff);
+  private readonly fogAnisotropy = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.anisotropy);
+  private readonly fogLightDirection = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightDirection.clone());
+  private readonly fogLightColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightColor));
+  private readonly fogAmbientColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.color));
+  private readonly volumetricLayer = 10;
+  private fogSettings: VolumetricFogSettings = validateVolumetricFogSettings({
+    ...DEFAULT_VOLUMETRIC_FOG_SETTINGS,
+    lightDirection: DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightDirection.clone(),
+  });
+  private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
@@ -227,8 +259,45 @@ export class WebGPUEngineRenderer {
       metalrough: vec2(metalness, roughness),
       velocity,
     }));
-    const sceneColor = this.scenePass.getTextureNode('output');
     const sceneDepth = this.scenePass.getTextureNode('depth');
+
+    // Native depth-aware volume ray march. The volume is rendered in its own
+    // low-resolution layer and composited before GI/reflections to avoid
+    // sampling the fog twice in later passes.
+    this.volumeMaterial = new VolumeNodeMaterial();
+    this.volumeMaterial.steps = DEFAULT_VOLUMETRIC_FOG_SETTINGS.samples;
+    this.volumeMaterial.offsetNode = bayer16(screenCoordinate);
+    this.volumeMaterial.depthNode = sceneDepth.sample(screenUV);
+    this.volumeMaterial.scatteringNode = Fn(({ positionRay }) => {
+      const heightDensity = positionRay.y.sub(this.fogBaseHeight)
+        .mul(this.fogHeightFalloff).negate().clamp(-8, 8).exp();
+      return vec3(this.fogDensity.mul(heightDensity));
+    });
+    this.volumeMaterial.scatteringEmissiveNode = Fn(({ positionRay }) => {
+      const rayDirection = positionRay.sub(cameraPosition).normalize();
+      const cosineAngle = rayDirection.negate().dot(this.fogLightDirection).clamp(-1, 1);
+      const g = this.fogAnisotropy;
+      const gSquared = g.mul(g);
+      const denominator = float(1).add(gSquared).sub(g.mul(cosineAngle).mul(2)).max(0.001).pow(1.5);
+      const phase = float(1).sub(gSquared).div(12.5663706144 * denominator);
+      const directional = this.fogLightColor.mul(phase).mul(0.75);
+      return this.fogAmbientColor.mul(0.12).add(directional);
+    });
+    this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
+    this.volumeMesh.name = 'AETHER WebGPU Volumetric Fog';
+    this.volumeMesh.scale.setScalar(DEFAULT_VOLUMETRIC_FOG_SETTINGS.maxDistance);
+    this.volumeMesh.position.copy(this.camera.position);
+    this.volumeMesh.layers.set(this.volumetricLayer);
+    this.volumeMesh.visible = false;
+    this.world.add(this.volumeMesh);
+
+    const volumeLayers = new THREE.Layers();
+    volumeLayers.set(this.volumetricLayer);
+    this.volumetricPass = pass(this.world, this.camera, { depthBuffer: false });
+    this.volumetricPass.setLayers(volumeLayers);
+    this.volumetricPass.setResolutionScale(0.35);
+    this.volumetricFogNode = gaussianBlur(this.volumetricPass, this.volumeBlurStrength);
+    const sceneColor = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
@@ -304,15 +373,17 @@ export class WebGPUEngineRenderer {
 
   setQuality(quality: RenderQuality): void {
     this.assertLive();
-    const profiles: Record<RenderQuality, { pixelRatio: number; giSteps: number; giSlices: number; ssrQuality: number; bloom: number }> = {
-      mobile: { pixelRatio: 1.15, giSteps: 6, giSlices: 1, ssrQuality: 0.35, bloom: 0.06 },
-      balanced: { pixelRatio: 1.5, giSteps: 9, giSlices: 2, ssrQuality: 0.52, bloom: 0.1 },
-      high: { pixelRatio: 2, giSteps: 12, giSlices: 2, ssrQuality: 0.72, bloom: 0.16 },
+    const profiles: Record<RenderQuality, { pixelRatio: number; giSteps: number; giSlices: number; ssrQuality: number; bloom: number; fogSteps: number; fogScale: number }> = {
+      mobile: { pixelRatio: 1.15, giSteps: 6, giSlices: 1, ssrQuality: 0.35, bloom: 0.06, fogSteps: 10, fogScale: 0.22 },
+      balanced: { pixelRatio: 1.5, giSteps: 9, giSlices: 2, ssrQuality: 0.52, bloom: 0.1, fogSteps: 16, fogScale: 0.32 },
+      high: { pixelRatio: 2, giSteps: 12, giSlices: 2, ssrQuality: 0.72, bloom: 0.16, fogSteps: 24, fogScale: 0.45 },
     };
     this.quality = quality;
     this.giPass.stepCount.value = profiles[quality].giSteps;
     this.giPass.sliceCount.value = profiles[quality].giSlices;
     this.ssrPass.quality.value = profiles[quality].ssrQuality;
+    this.volumeMaterial.steps = profiles[quality].fogSteps;
+    this.volumetricPass.setResolutionScale(profiles[quality].fogScale);
     this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, profiles[quality].pixelRatio) * this.renderScale);
     this.resize();
   }
@@ -401,6 +472,11 @@ export class WebGPUEngineRenderer {
       this.windTime.value = this.elapsedSeconds;
     }
     this.sunDirection.value.copy(this.sun.position).normalize();
+    this.fogLightDirection.value.copy(this.sun.position).normalize();
+    if (this.volumetricFogEnabled) {
+      this.volumeMesh.position.copy(this.camera.position);
+      this.volumeMesh.updateMatrixWorld(true);
+    }
     this.controls.update();
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
@@ -683,12 +759,34 @@ export class WebGPUEngineRenderer {
   }
 
   setVolumetricFogEnabled(enabled: boolean): boolean {
-    if (enabled) return false;
+    this.assertLive();
+    this.volumetricFogEnabled = enabled;
+    this.volumeMesh.visible = enabled;
+    this.volumeIntensity.value = enabled ? 1 : 0;
+    this.world.fog = enabled ? null : new THREE.FogExp2(this.fogSettings.color, 0.0018);
     return true;
   }
 
-  setVolumetricFogSettings(_settings: unknown): void {
+  setVolumetricFogSettings(settings: unknown): void {
     this.assertLive();
+    if (!settings || typeof settings !== 'object') return;
+    const partial = settings as Partial<VolumetricFogSettings>;
+    const next = validateVolumetricFogSettings({
+      ...this.fogSettings,
+      ...partial,
+      lightDirection: partial.lightDirection?.clone() ?? this.fogSettings.lightDirection.clone(),
+    });
+    this.fogSettings = next;
+    this.fogDensity.value = next.density * 100;
+    this.fogBaseHeight.value = next.baseHeight;
+    this.fogHeightFalloff.value = next.heightFalloff;
+    this.fogAnisotropy.value = next.anisotropy;
+    this.fogLightDirection.value.copy(next.lightDirection);
+    this.fogLightColor.value.set(next.lightColor);
+    this.fogAmbientColor.value.set(next.color);
+    this.volumeMaterial.steps = next.samples;
+    this.volumeMesh.scale.setScalar(next.maxDistance);
+    if (!this.volumetricFogEnabled) this.world.fog = new THREE.FogExp2(next.color, 0.0018);
   }
 
   setGIProbeVolume(_volume: unknown, _captureMissing = true): void {
@@ -741,6 +839,8 @@ export class WebGPUEngineRenderer {
     this.transformControls.dispose();
     this.controls.dispose();
     this.pipeline.dispose();
+    this.volumeMesh.geometry.dispose();
+    this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.giPass.dispose();
