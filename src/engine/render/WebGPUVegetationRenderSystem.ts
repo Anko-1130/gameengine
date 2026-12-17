@@ -3,7 +3,7 @@ import { InstancedMeshComponent, LODComponent } from '../components/RenderCompon
 import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
-import type { GPUDeviceWithEncoder, WebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
+import type { GPUCommandEncoderLike, GPUDeviceWithEncoder, WebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
 import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
@@ -251,6 +251,26 @@ export class WebGPUVegetationRenderSystem {
     timeSeconds = performance.now() * 0.001,
   ): number {
     this.assertLive();
+    const encoder = this.device.createCommandEncoder();
+    const draws = this.encode(scene, camera, encoder, colorView, depthView, loadOp, timeSeconds);
+    this.device.queue.submit([encoder.finish()]);
+    return draws;
+  }
+
+  /**
+   * Encodes vegetation into a caller-owned command encoder without submitting.
+   * This is the integration point for the engine-wide WebGPU frame graph.
+   */
+  encode(
+    scene: Scene,
+    camera: THREE.Camera,
+    encoder: GPUCommandEncoderLike,
+    colorView: unknown,
+    depthView: unknown,
+    loadOp: 'load' | 'clear' = 'load',
+    timeSeconds = performance.now() * 0.001,
+  ): number {
+    this.assertLive();
     camera.updateMatrixWorld(true);
     this.sync(scene, camera);
     camera.getWorldPosition(this.cameraPosition);
@@ -308,7 +328,6 @@ export class WebGPUVegetationRenderSystem {
         drawList.push({ batch, world: entityWorld.multiply(relative) });
       });
     }
-    const encoder = this.device.createCommandEncoder();
     for (const { batch, world } of drawList) {
       batch.path.encodeCompaction(
         encoder,
@@ -337,7 +356,6 @@ export class WebGPUVegetationRenderSystem {
     });
     for (const { batch } of drawList) batch.path.draw(renderPass);
     renderPass.end();
-    this.device.queue.submit([encoder.finish()]);
     return drawList.length;
   }
 
