@@ -1235,7 +1235,30 @@ export class WebGPUEngineRenderer {
       const wrapped = backLighting.add(foliage.transmissionWrap)
         .div(1 + foliage.transmissionWrap).clamp(0, 1);
       const directionalLobe = backLighting.pow(foliage.scatteringPower);
-      const attenuation = directionalLobe.add(wrapped.mul(0.25))
+      let localScattering: any = vec3(0);
+      for (const light of this.fogLocalLights) {
+        const toLight = light.position.sub(positionWorld);
+        const distanceSquared = toLight.dot(toLight).max(1);
+        const distance = distanceSquared.sqrt();
+        const lightDirection = toLight.div(distance);
+        const rangeFalloff = float(1).sub(distance.div(light.parameters.y.max(1))).clamp(0, 1);
+        const hasRange = step(float(0.0001), light.parameters.y);
+        const rangeAttenuation = mix(float(1), rangeFalloff.mul(rangeFalloff), hasRange);
+        const coneCosine = light.direction.dot(lightDirection.negate());
+        const coneAttenuation = coneCosine.sub(light.parameters.w)
+          .div(light.parameters.z.sub(light.parameters.w).max(float(0.0001)))
+          .clamp(0, 1);
+        const spotAttenuation = mix(float(1), coneAttenuation.mul(coneAttenuation), light.isSpot);
+        const localBackLighting = normalWorld.negate().normalize().dot(lightDirection).max(0);
+        const localWrapped = localBackLighting.add(foliage.transmissionWrap)
+          .div(1 + foliage.transmissionWrap).clamp(0, 1);
+        const localLobe = localBackLighting.pow(foliage.scatteringPower).add(localWrapped.mul(0.25));
+        const localIntensity = light.parameters.x.mul(rangeAttenuation)
+          .mul(float(1).div(distanceSquared)).mul(spotAttenuation);
+        localScattering = localScattering.add(light.color.mul(localLobe).mul(localIntensity));
+      }
+      const sunScattering = vec3(directionalLobe.add(wrapped.mul(0.25)));
+      const attenuation = sunScattering.add(localScattering)
         .mul(foliage.transmissionStrength)
         .mul(absorption);
       material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation);
