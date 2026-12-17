@@ -73,6 +73,7 @@ import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeA
 import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
 import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
 import { configureWebGPUSpotLightShadow, PCSSShadowFilter } from './WebGPUShadowFilters';
+import { WebGPUIndirectVegetationBatch } from './WebGPUIndirectVegetationBatch';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -129,6 +130,7 @@ interface RenderableRecord {
   materials: Map<THREE.Material, THREE.Material>;
   ownedGeometries: Set<THREE.BufferGeometry>;
   windMotion: WindMotionRecord[];
+  indirectVegetation: WebGPUIndirectVegetationBatch[];
 }
 
 /**
@@ -555,6 +557,10 @@ export class WebGPUEngineRenderer {
       this.windTime.value = this.elapsedSeconds;
     }
     this.updatePreviousFoliagePositions(previousWindTime);
+    this.world.updateMatrixWorld(true);
+    for (const record of this.records.values()) {
+      for (const batch of record.indirectVegetation) batch.update(this.camera, this.renderer);
+    }
     this.sunDirection.value.copy(this.sun.position).normalize();
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
     this.controls.update();
@@ -630,6 +636,7 @@ export class WebGPUEngineRenderer {
           materials: new Map(),
           ownedGeometries: new Set(),
           windMotion: [],
+          indirectVegetation: [],
         });
       }
 
@@ -653,7 +660,12 @@ export class WebGPUEngineRenderer {
         this.releaseRenderableRecord(record);
         let visual: THREE.Object3D;
         if (external) visual = external.object;
-        else if (instanced) visual = instanced.createObject();
+        else if (instanced) {
+          const wrapper = new THREE.Group();
+          wrapper.name = instanced.mesh.name || 'Instanced Vegetation';
+          wrapper.add(instanced.createObject().clone());
+          visual = wrapper;
+        }
         else if (lod) visual = lod.createObject();
         else if (terrain) visual = terrain.createObject();
         else if (mesh) visual = mesh.createObject();
@@ -668,22 +680,25 @@ export class WebGPUEngineRenderer {
           const vegetation = renderable instanceof THREE.InstancedMesh
             ? renderable.userData.aetherNativeVegetation as NativeVegetationMetadata | undefined
             : undefined;
-          if (vegetation?.supported && vegetation.wind) {
-            const sourceGeometry = renderable.geometry;
-            const positionAttribute = sourceGeometry.getAttribute('position');
-            const geometry = sourceGeometry.clone();
-            const basePositions = new Float32Array(positionAttribute.count * 3);
-            for (let vertex = 0; vertex < positionAttribute.count; vertex++) {
-              const offset = vertex * 3;
-              basePositions[offset] = positionAttribute.getX(vertex);
-              basePositions[offset + 1] = positionAttribute.getY(vertex);
-              basePositions[offset + 2] = positionAttribute.getZ(vertex);
-            }
-            const previousPositions = new Float32Array(basePositions.length);
-            geometry.setAttribute('positionPrevious', new THREE.BufferAttribute(previousPositions, 3));
+          if (vegetation?.supported && renderable instanceof THREE.InstancedMesh) {
+            // The GPU-owned geometry receives indirect draw arguments without mutating
+            // the canonical ECS/WebGL geometry or its source attributes.
+            const geometry = renderable.geometry.clone();
             renderable.geometry = geometry;
             record.ownedGeometries.add(geometry);
-            record.windMotion.push({ geometry, basePositions, previousPositions, wind: vegetation.wind });
+            if (vegetation.wind) {
+              const positionAttribute = geometry.getAttribute('position');
+              const basePositions = new Float32Array(positionAttribute.count * 3);
+              for (let vertex = 0; vertex < positionAttribute.count; vertex++) {
+                const offset = vertex * 3;
+                basePositions[offset] = positionAttribute.getX(vertex);
+                basePositions[offset + 1] = positionAttribute.getY(vertex);
+                basePositions[offset + 2] = positionAttribute.getZ(vertex);
+              }
+              const previousPositions = new Float32Array(basePositions.length);
+              geometry.setAttribute('positionPrevious', new THREE.BufferAttribute(previousPositions, 3));
+              record.windMotion.push({ geometry, basePositions, previousPositions, wind: vegetation.wind });
+            }
           }
           const webgpuMaterials = sourceMaterials.map(material =>
             vegetation?.supported
@@ -691,6 +706,24 @@ export class WebGPUEngineRenderer {
               : this.getBackendMaterial(material, record.materials),
           );
           renderable.material = Array.isArray(renderable.material) ? webgpuMaterials : webgpuMaterials[0];
+
+          // Attach a native Three.js indirect draw batch to the same scene node.
+          // The source ECS mesh remains untouched for WebGL2 and editor data.
+          if (instanced && renderable instanceof THREE.InstancedMesh && vegetation?.supported && webgpuMaterials.length === 1) {
+            try {
+              const batch = new WebGPUIndirectVegetationBatch(
+                instanced.mesh,
+                webgpuMaterials[0],
+                renderable,
+              );
+              record.indirectVegetation.push(batch);
+              renderable.parent?.add(batch.mesh);
+              renderable.visible = false;
+            } catch (error) {
+              renderable.geometry.setIndirect(null);
+              this.unsupported.set(renderable.uuid, error instanceof Error ? error.message : String(error));
+            }
+          }
         });
         record.visualRoot.add(visual);
         record.source = source;
@@ -818,6 +851,8 @@ export class WebGPUEngineRenderer {
     for (const geometry of record.ownedGeometries) geometry.dispose();
     record.materials.clear();
     record.ownedGeometries.clear();
+    for (const batch of record.indirectVegetation) batch.dispose();
+    record.indirectVegetation.length = 0;
     record.windMotion.length = 0;
   }
 
