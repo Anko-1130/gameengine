@@ -15,7 +15,7 @@ function makeFakeDevice() {
     },
     createBuffer: vi.fn(() => buffer()),
     createShaderModule: vi.fn(({ code }: { code: string }) => {
-      expect(code).toContain('@vertex');
+      expect(code).toContain(code.includes('@vertex') ? '@vertex' : '@compute');
       return { code };
     }),
     createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({ kind: 'compute-layout' }) })),
@@ -61,11 +61,12 @@ describe('WebGPUVegetationRenderPath', () => {
     mesh.position.set(10, 0, 0);
     const packed = packVegetationInstancedMesh(mesh);
     expect(packed.instanceCount).toBe(2);
-    expect(packed.instances).toHaveLength(40);
-    expect(packed.instances[12]).toBeCloseTo(11);
+    expect(packed.capacity).toBe(4);
+    expect(packed.instances).toHaveLength(4 * 32);
+    expect(packed.instances[12]).toBeCloseTo(1);
     expect(packed.instances[16]).toBeCloseTo(0.2);
-    expect(packed.bounds).toHaveLength(8);
-    expect(packed.bounds[0]).toBeCloseTo(11);
+    expect(packed.bounds).toHaveLength(16);
+    expect(packed.bounds[0]).toBeCloseTo(1);
     expect(packed.indices.length).toBeGreaterThan(0);
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
@@ -87,7 +88,8 @@ describe('WebGPUVegetationRenderPath', () => {
       2,
       {},
       {},
-      new Float32Array(new THREE.Matrix4().elements),
+      new THREE.Matrix4(),
+      new THREE.Matrix4().makeTranslation(10, 0, 0),
     );
     expect(fake.calls).toEqual([
       'compute-pipeline', 'compute-bind-group', 'dispatch:1', 'compute-end',
@@ -95,6 +97,7 @@ describe('WebGPUVegetationRenderPath', () => {
       'draw-indexed-indirect', 'render-end',
     ]);
     expect(fake.writes.some(write => write.length === 96)).toBe(true);
+    expect(fake.writes.some(write => write.length === 192)).toBe(true);
     path.dispose();
     path.dispose();
     mesh.geometry.dispose();
@@ -107,7 +110,8 @@ describe('WebGPUVegetationRenderPath', () => {
     const fake = makeFakeDevice();
     const path = new WebGPUVegetationRenderPath(fake.device as never, packed, 'bgra8unorm');
     expect(() => path.encode(fake.device.createCommandEncoder(), new Float32Array(3), 2, {}, {}, new Float32Array(16))).toThrow(RangeError);
-    expect(() => path.updateInstances(new Float32Array(1), new Float32Array(1))).toThrow(RangeError);
+    expect(() => path.updateInstances(new Float32Array(1), new Float32Array(1), 0)).toThrow(RangeError);
+    expect(() => path.updateInstances(new Float32Array(4 * 32), new Float32Array(4 * 4), 5)).toThrow(RangeError);
     path.dispose();
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
