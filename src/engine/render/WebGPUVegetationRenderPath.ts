@@ -623,7 +623,7 @@ export class WebGPUVegetationRenderPath {
     }
     if (maxBufferSize !== undefined && Math.max(
       instanceStorageBytes, boundsStorageBytes, visibleStorageBytes,
-      data.vertices.byteLength, data.indices.byteLength, 192, 96, 80, 32, 20, 16,
+      data.vertices.byteLength, data.indices.byteLength, 256, 96, 80, 32, 20, 16,
     ) > maxBufferSize) {
       throw new RangeError('Vegetation instance capacity exceeds this WebGPU device buffer-size limit.');
     }
