@@ -119,8 +119,8 @@ export class WebGPUFrameGraph {
     const resized: WebGPUFramePass[] = [];
     try {
       for (const pass of this.passes.values()) {
-        pass.resize?.(width, height);
         resized.push(pass);
+        pass.resize?.(width, height);
       }
     } catch (error) {
       const rollbackErrors: unknown[] = [];
