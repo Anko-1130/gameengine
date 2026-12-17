@@ -35,7 +35,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] Runtime SH probe interpolation/capture and visibility leak reduction.
 - [x] Add depth/normal/luma-guided spatial denoising and diffuse TemporalReprojectNode with velocity reprojection, depth/normal rejection and YCoCg variance clipping.
 - [x] Shared versioned GI bake import/export and scheduled dynamic probe re-capture (WebGPU `exportGIBake` / `restoreGIBake` / `notifyDynamicObjectsMoved`).
-- [ ] Keep screen-space multi-bounce claims separate from world-space transport.
+- [x] Document the two-bounce screen-space SSGI path separately from remaining world-space higher-order transport.
 
 ### C. Reflections and environment
 - [x] WebGPU local cubemap capture and GGX PMREM prefilter.
