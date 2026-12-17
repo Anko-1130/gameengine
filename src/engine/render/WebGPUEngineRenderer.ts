@@ -67,6 +67,7 @@ import { GIProbeVolume } from './GIProbeVolume';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -1247,6 +1248,21 @@ export class WebGPUEngineRenderer {
     } finally {
       helper.visible = previousVisible;
     }
+  }
+
+  /** Exports the active, fully captured SH probe volume in the shared portable bake format. */
+  exportGIBake(): GIBakeAsset {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    return createGIBakeAsset(this.giProbeVolume);
+  }
+
+  /** Restores a validated bake and rebuilds the WebGPU probe-lighting node bindings. */
+  restoreGIBake(asset: GIBakeAsset): void {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    applyGIBakeAsset(this.giProbeVolume, asset);
+    this.setGIProbeVolume(this.giProbeVolume, false);
   }
 
   get pendingGICaptures(): number {
