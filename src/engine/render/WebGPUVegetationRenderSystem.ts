@@ -4,7 +4,7 @@ import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
 import type { GPUDeviceWithEncoder, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
-import { WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
+import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
   component?: InstancedMeshComponent;
