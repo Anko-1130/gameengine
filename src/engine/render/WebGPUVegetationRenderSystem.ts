@@ -4,13 +4,12 @@ import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
 import type { GPUDeviceWithEncoder, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
+import { WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
   component: InstancedMeshComponent;
   path: WebGPUVegetationRenderPath;
 }
-
-import { WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 const WEBGPU_CLIP_ADJUSTMENT = new THREE.Matrix4().set(
   1, 0, 0, 0,
@@ -53,14 +52,14 @@ export class WebGPUVegetationRenderSystem {
     const liveIds = new Set<number>();
     for (const entity of scene.entities.values()) {
       const component = entity.get(InstancedMeshComponent);
-      if (!component) continue;
+      if (!component || !component.mesh.userData.aetherVegetationBudget) continue;
       liveIds.add(entity.id);
       const current = this.batches.get(entity.id);
       if (current?.component === component) {
         component.commit();
         continue;
       }
-      current?.path.dispose();
+      if (current) current.component.releaseWebGPUVegetationPath(current.path);
       const path = component.createWebGPUVegetationPath(
         this.device,
         this.colorFormat,
@@ -71,7 +70,7 @@ export class WebGPUVegetationRenderSystem {
 
     for (const [entityId, batch] of this.batches) {
       if (liveIds.has(entityId)) continue;
-      batch.path.dispose();
+      batch.component.releaseWebGPUVegetationPath(batch.path);
       this.batches.delete(entityId);
     }
   }
@@ -89,6 +88,7 @@ export class WebGPUVegetationRenderSystem {
     colorView: unknown,
     depthView: unknown,
     loadOp: 'load' | 'clear' = 'load',
+    timeSeconds = performance.now() * 0.001,
   ): number {
     this.assertLive();
     this.sync(scene);
@@ -130,6 +130,7 @@ export class WebGPUVegetationRenderSystem {
         this.viewProjection,
         world,
         batch.component.mesh.count,
+        timeSeconds,
       );
     }
 
@@ -156,7 +157,7 @@ export class WebGPUVegetationRenderSystem {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const { path } of this.batches.values()) path.dispose();
+    for (const { component, path } of this.batches.values()) component.releaseWebGPUVegetationPath(path);
     this.batches.clear();
     this.entityWorldMatrices.clear();
     this.entityWorldActive.clear();
