@@ -150,7 +150,7 @@ describe('WebGPUVegetationRenderSystem', () => {
     const fake = makeFakeDevice();
     const system = new WebGPUVegetationRenderSystem(fake.device as never, 'rgba8unorm');
     system.sync(scene);
-    expect(system.unsupportedReasons.get(String(entity.id))).toMatch(/incompatible with native WGSL/);
+    expect(system.unsupportedReasons.get(String(entity.id))).toMatch(/custom material features.*not yet represented in WGSL/);
     expect(() => system.render(scene, new THREE.PerspectiveCamera(), {}, {}, 'clear', 0)).not.toThrow();
     expect(fake.calls.submits).toBe(0);
 
