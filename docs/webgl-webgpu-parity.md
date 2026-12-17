@@ -34,7 +34,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] WebGPU TSL SSGI and temporal filtering switch.
 - [x] Runtime SH probe interpolation/capture and visibility leak reduction.
 - [ ] Port explicit history reprojection rejection and variance/spatial denoising behavior.
-- [ ] Persistent bake import/export and dynamic probe invalidation/re-capture policy.
+- [x] Shared versioned GI bake import/export and scheduled dynamic probe re-capture (WebGPU `exportGIBake` / `restoreGIBake` / `notifyDynamicObjectsMoved`).
 - [ ] Keep screen-space multi-bounce claims separate from world-space transport.
 
 ### C. Reflections and environment
