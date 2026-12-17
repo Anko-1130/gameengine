@@ -79,6 +79,11 @@ export class InstancedMeshComponent {
     return path;
   }
 
+  releaseWebGPUVegetationPath(path: WebGPUVegetationRenderPath): void {
+    if (!this.webgpuVegetationPaths.delete(path)) return;
+    path.dispose();
+  }
+
   ownGeometry(geometry: THREE.BufferGeometry): this {
     this.ownedGeometries.add(geometry);
     return this;
