@@ -355,24 +355,30 @@ float aetherFoliageSurfaceThickness() {
   }
   return clamp(aetherFoliageThickness * mapThickness, 0.0, 1.0);
 }
-vec3 aetherFoliageScatterProfile() {
-  return exp(-aetherFoliageAbsorptionColor * aetherFoliageSurfaceThickness() * 4.0);
+vec3 aetherFoliageScatterProfileAtThickness(float surfaceThickness) {
+  return exp(-aetherFoliageAbsorptionColor * surfaceThickness * 4.0);
 }
-float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
+vec3 aetherFoliageScatterProfile() {
+  return aetherFoliageScatterProfileAtThickness(aetherFoliageSurfaceThickness());
+}
+float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal, float surfaceThickness) {
   float backFaceNdotL = max(dot(-surfaceNormal, lightDirection), 0.0);
   float wrapped = clamp((backFaceNdotL + aetherFoliageTransmissionWrap) /
     (1.0 + aetherFoliageTransmissionWrap), 0.0, 1.0);
   float directionalLobe = pow(backFaceNdotL, aetherFoliageScatteringPower);
-  return (directionalLobe + wrapped * 0.25) * exp(-aetherFoliageSurfaceThickness() * 2.0);
+  return (directionalLobe + wrapped * 0.25) * exp(-surfaceThickness * 2.0);
 }`,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <lights_fragment_end>',
           `#include <lights_fragment_end>
+float aetherFoliageSurfaceThicknessForLighting = aetherFoliageSurfaceThickness();
+vec3 aetherFoliageScatterProfileForLighting =
+  aetherFoliageScatterProfileAtThickness(aetherFoliageSurfaceThicknessForLighting);
 #if NUM_DIR_LIGHTS > 0
   for (int aetherLightIndex = 0; aetherLightIndex < NUM_DIR_LIGHTS; aetherLightIndex++) {
-    float transmittance = aetherFoliageBackLighting(directionalLights[aetherLightIndex].direction, normal);
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
+    float transmittance = aetherFoliageBackLighting(directionalLights[aetherLightIndex].direction, normal, aetherFoliageSurfaceThicknessForLighting);
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfileForLighting *
       directionalLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif
@@ -384,8 +390,8 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
     float pointAttenuation = getDistanceAttenuation(
       pointDistance, pointLights[aetherLightIndex].distance, pointLights[aetherLightIndex].decay
     );
-    float transmittance = aetherFoliageBackLighting(pointDirection, normal) * pointAttenuation;
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
+    float transmittance = aetherFoliageBackLighting(pointDirection, normal, aetherFoliageSurfaceThicknessForLighting) * pointAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfileForLighting *
       pointLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif
@@ -403,8 +409,8 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
     spotAttenuation *= getDistanceAttenuation(
       spotDistance, spotLights[aetherLightIndex].distance, spotLights[aetherLightIndex].decay
     );
-    float transmittance = aetherFoliageBackLighting(spotDirectionToLight, normal) * spotAttenuation;
-    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfile() *
+    float transmittance = aetherFoliageBackLighting(spotDirectionToLight, normal, aetherFoliageSurfaceThicknessForLighting) * spotAttenuation;
+    reflectedLight.directDiffuse += diffuseColor.rgb * aetherFoliageTransmissionColor * aetherFoliageScatterProfileForLighting *
       spotLights[aetherLightIndex].color * aetherFoliageTransmissionStrength * transmittance;
   }
 #endif`,

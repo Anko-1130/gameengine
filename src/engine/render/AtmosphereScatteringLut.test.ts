@@ -18,6 +18,17 @@ describe('AtmosphereScatteringLut', () => {
     }
   });
 
+  it('uses higher default angular and integration resolution', () => {
+    const lut = new AtmosphereScatteringLut();
+    try {
+      expect(lut.width).toBe(96);
+      expect(lut.height).toBe(32);
+      expect(lut.sunSlices).toBe(16);
+    } finally {
+      lut.dispose();
+    }
+  });
+
   it('rejects invalid angular dimensions and integration budgets', () => {
     expect(() => new AtmosphereScatteringLut({ sunSlices: 2 })).toThrow(RangeError);
     expect(() => new AtmosphereScatteringLut({ viewSteps: 4 })).toThrow(RangeError);
