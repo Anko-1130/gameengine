@@ -196,25 +196,31 @@ export class GIProbeVolume {
     return this.probes[index] !== null;
   }
 
-  /**
-   * Invalidates one captured cell without changing the volume grid.
-   *
-   * This is used by dynamic-scene updates so affected probes can be recaptured
-   * through the renderer's existing frame-budgeted capture scheduler.
-   */
+  /** Invalidates one captured cell without changing the volume grid. */
   clearProbe(index: number): boolean {
     this.assertActive();
     this.assertIndex(index);
     if (!this.probes[index]) return false;
-    this.probes[index] = null;
-    const sh = this.shTexture.image.data as Float32Array;
-    sh.fill(0, index * 9 * 4, (index + 1) * 9 * 4);
-    this.visibility[index] = 1;
-    this.bentNormals[index].set(0, 1, 0);
-    this.bentNormalStrengths[index] = 0;
+    this.clearProbeData(index);
     this.shTexture.needsUpdate = true;
     this.updateOcclusionTexture();
     return true;
+  }
+
+  /** Clears all captured probes using one texture upload revision. */
+  clearAllProbes(): number {
+    this.assertActive();
+    let cleared = 0;
+    for (let index = 0; index < this.probeCount; index++) {
+      if (!this.probes[index]) continue;
+      this.clearProbeData(index);
+      cleared++;
+    }
+    if (cleared > 0) {
+      this.shTexture.needsUpdate = true;
+      this.updateOcclusionTexture();
+    }
+    return cleared;
   }
 
   /** Clears captured probes whose capture regions overlap the supplied world-space bounds. */
@@ -227,9 +233,24 @@ export class GIProbeVolume {
     const expanded = bounds.clone().expandByScalar(this.captureRadius);
     let cleared = 0;
     for (let index = 0; index < this.probeCount; index++) {
-      if (expanded.containsPoint(this.probePositions[index]) && this.clearProbe(index)) cleared++;
+      if (!this.probes[index] || !expanded.containsPoint(this.probePositions[index])) continue;
+      this.clearProbeData(index);
+      cleared++;
+    }
+    if (cleared > 0) {
+      this.shTexture.needsUpdate = true;
+      this.updateOcclusionTexture();
     }
     return cleared;
+  }
+
+  private clearProbeData(index: number): void {
+    this.probes[index] = null;
+    const sh = this.shTexture.image.data as Float32Array;
+    sh.fill(0, index * 9 * 4, (index + 1) * 9 * 4);
+    this.visibility[index] = 1;
+    this.bentNormals[index].set(0, 1, 0);
+    this.bentNormalStrengths[index] = 0;
   }
 
   setProbe(index: number, probe: THREE.LightProbe, occlusion: GIProbeOcclusion = {}): void {
