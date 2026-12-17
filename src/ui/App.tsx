@@ -135,16 +135,13 @@ export default function App() {
       grassEntity.add(grassBatch);
 
       let renderer: ActiveRenderer;
-      const sampleMaterials = Array.isArray(grassBatch.mesh.material)
-        ? grassBatch.mesh.material
-        : [grassBatch.mesh.material];
-      const hasUnportedLegacyShader = sampleMaterials.some(material =>
-        material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
-        material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey,
-      );
+      const nativeVegetation = grassBatch.mesh.userData.aetherNativeVegetation as
+        { supported?: boolean; foliage?: { thicknessMapUnsupported?: boolean } } | undefined;
+      const hasUnportedLegacyShader = nativeVegetation?.supported !== true ||
+        nativeVegetation.foliage?.thicknessMapUnsupported === true;
       try {
         if (hasUnportedLegacyShader) {
-          throw new Error('The scene contains foliage GLSL wind/SSS hooks that have not been ported to TSL.');
+          throw new Error('The scene contains a foliage feature that is not supported by the native TSL vegetation path.');
         }
         renderer = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
         if (cancelled) {
@@ -160,7 +157,7 @@ export default function App() {
         }
         renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
         notify(hasUnportedLegacyShader
-          ? 'WebGL2 retained to preserve foliage wind and SSS; TSL foliage port is still required'
+          ? 'WebGL2 retained for unsupported foliage features; supported wind and transmission use native TSL on WebGPU'
           : 'WebGPU unavailable; WebGL2 compatibility renderer active');
       }
       if (cancelled) {
