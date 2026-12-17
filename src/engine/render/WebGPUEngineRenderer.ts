@@ -8,6 +8,7 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
   diffuseColor,
+  float,
   metalness,
   mrt,
   normalView,
