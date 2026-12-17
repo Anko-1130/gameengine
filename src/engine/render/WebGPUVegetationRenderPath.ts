@@ -7,7 +7,7 @@ interface GPUDeviceLike {
   createBuffer(descriptor: { label?: string; size: number; usage: number }): GPUBufferLike;
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
-  createRenderPipeline(descriptor: any): unknown;
+  createRenderPipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
   createBindGroup(descriptor: any): unknown;
 }
 interface GPUComputePassLike {
@@ -34,99 +34,210 @@ export interface GPUDeviceWithEncoder extends GPUDeviceLike {
   queue: GPUQueueLike & { submit(commands: unknown[]): void };
 }
 
-const BUFFER = { MAP_WRITE: 2, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 } as const;
+const BUFFER = { COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 } as const;
 const WORKGROUP_SIZE = 128;
-const INSTANCE_FLOATS = 20;
+/** WGSL InstanceData: mat4 + color vec4 + three padded normal columns. */
+const INSTANCE_FLOATS = 32;
 
-/** A packed GPU representation shared by compute culling and vertex fetch. */
+export interface WebGPUVegetationMaterialData {
+  baseColor: Float32Array;
+  roughness: number;
+  metalness: number;
+  unlit: boolean;
+  doubleSided: boolean;
+  backSided: boolean;
+}
+
 export interface WebGPUVegetationBatchData {
   vertices: Float32Array;
   indices: Uint16Array | Uint32Array;
   instances: Float32Array;
   bounds: Float32Array;
   indexFormat: 'uint16' | 'uint32';
+  /** Allocated InstancedMesh capacity, not the active instance count. */
+  capacity: number;
   instanceCount: number;
+  material: WebGPUVegetationMaterialData;
+}
+
+const UNSUPPORTED_TEXTURE_SLOTS = [
+  'map', 'alphaMap', 'aoMap', 'bumpMap', 'normalMap', 'roughnessMap',
+  'metalnessMap', 'emissiveMap', 'displacementMap', 'lightMap', 'envMap',
+] as const;
+
+function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialData {
+  const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  if (!material || (Array.isArray(mesh.material) && mesh.material.some(candidate => candidate !== material))) {
+    throw new Error('Native WebGPU vegetation currently requires one shared material for the entire batch.');
+  }
+  if (material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
+    throw new Error('Custom onBeforeCompile shaders must be ported to WGSL before using the native WebGPU vegetation path.');
+  }
+  if (material.transparent || material.opacity !== 1 || material.alphaTest > 0) {
+    throw new Error('Transparent and alpha-tested vegetation materials are not supported by this native pipeline yet.');
+  }
+  if (material.vertexColors) {
+    throw new Error('Geometry vertex colors are not supported by this native vegetation pipeline; use instance colors instead.');
+  }
+  for (const slot of UNSUPPORTED_TEXTURE_SLOTS) {
+    if (slot in material && (material as unknown as Record<string, unknown>)[slot]) {
+      throw new Error(`Material texture ${slot} must be explicitly ported before using native WebGPU vegetation.`);
+    }
+  }
+  const color = 'color' in material && (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).color
+    ? (material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial).color
+    : new THREE.Color(1, 1, 1);
+  const standard = material as THREE.MeshStandardMaterial;
+  const isBasic = (material as THREE.MeshBasicMaterial).isMeshBasicMaterial === true;
+  const isStandard = standard.isMeshStandardMaterial === true || (material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial === true;
+  if (!isBasic && !isStandard) {
+    throw new Error('Native WebGPU vegetation supports MeshBasicMaterial, MeshStandardMaterial and MeshPhysicalMaterial only.');
+  }
+  return {
+    baseColor: new Float32Array([color.r, color.g, color.b, 1]),
+    roughness: isBasic ? 1 : THREE.MathUtils.clamp(standard.roughness ?? 1, 0.04, 1),
+    metalness: isBasic ? 0 : THREE.MathUtils.clamp(standard.metalness ?? 0, 0, 1),
+    unlit: isBasic,
+    doubleSided: material.side === THREE.DoubleSide,
+    backSided: material.side === THREE.BackSide,
+  };
+}
+
+/** Conservative upper bound for the largest singular value of a 3x3 matrix. */
+function conservativeMaxScale(matrix: THREE.Matrix4): number {
+  const e = matrix.elements;
+  const c0 = new THREE.Vector3(e[0], e[1], e[2]);
+  const c1 = new THREE.Vector3(e[4], e[5], e[6]);
+  const c2 = new THREE.Vector3(e[8], e[9], e[10]);
+  const g00 = c0.dot(c0), g11 = c1.dot(c1), g22 = c2.dot(c2);
+  const g01 = Math.abs(c0.dot(c1)), g02 = Math.abs(c0.dot(c2)), g12 = Math.abs(c1.dot(c2));
+  return Math.sqrt(Math.max(g00 + g01 + g02, g11 + g01 + g12, g22 + g02 + g12));
 }
 
 /**
- * Converts the engine's existing InstancedMesh vegetation batch without changing
- * its CPU-side ownership. Instance order is preserved so compacted IDs address
- * the original transform/color records.
+ * Packs existing InstancedMesh records into stable GPU storage. The mesh's
+ * object transform remains separate, so moving its parent does not require
+ * rebuilding every instance record or its local bounds.
  */
 export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVegetationBatchData {
-  mesh.updateWorldMatrix(true, false);
-  const position = mesh.geometry.getAttribute('position');
-  if (!position || position.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 position attribute.');
-  if (!mesh.geometry.getAttribute('normal')) mesh.geometry.computeVertexNormals();
-  const normal = mesh.geometry.getAttribute('normal');
-  if (!normal || normal.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 normal attribute.');
+  const material = extractMaterial(mesh);
+  const sourceGeometry = mesh.geometry;
+  const geometry = sourceGeometry.clone();
+  try {
+    const position = geometry.getAttribute('position');
+    if (!position || position.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 position attribute.');
+    if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+    const normal = geometry.getAttribute('normal');
+    if (!normal || normal.itemSize < 3) throw new Error('Vegetation geometry requires a vec3 normal attribute.');
 
-  const vertices = new Float32Array(position.count * 6);
-  for (let i = 0; i < position.count; i++) {
-    const o = i * 6;
-    vertices[o] = position.getX(i);
-    vertices[o + 1] = position.getY(i);
-    vertices[o + 2] = position.getZ(i);
-    vertices[o + 3] = normal.getX(i);
-    vertices[o + 4] = normal.getY(i);
-    vertices[o + 5] = normal.getZ(i);
-  }
-
-  const sourceIndex = mesh.geometry.index;
-  const indices = sourceIndex
-    ? (sourceIndex.array instanceof Uint32Array
-      ? new Uint32Array(sourceIndex.array)
-      : new Uint16Array(sourceIndex.array as ArrayLike<number>))
-    : new Uint16Array(Array.from({ length: position.count }, (_, i) => i));
-  if (!sourceIndex && position.count > 65535) {
-    throw new RangeError('Non-indexed vegetation geometry above 65535 vertices must be indexed before GPU upload.');
-  }
-
-  const instanceCount = mesh.count;
-  const instances = new Float32Array(instanceCount * INSTANCE_FLOATS);
-  const bounds = new Float32Array(instanceCount * 4);
-  const localSphere = mesh.geometry.boundingSphere ?? (mesh.geometry.computeBoundingSphere(), mesh.geometry.boundingSphere);
-  if (!localSphere) throw new Error('Vegetation geometry has no finite bounding sphere.');
-  const center = localSphere.center;
-  const matrix = new THREE.Matrix4();
-  const worldCenter = new THREE.Vector3();
-  const color = new THREE.Color();
-  for (let i = 0; i < instanceCount; i++) {
-    const matrixOffset = i * 16;
-    for (let j = 0; j < 16; j++) instances[i * INSTANCE_FLOATS + j] = mesh.instanceMatrix.array[matrixOffset + j];
-    if (mesh.instanceColor) {
-      color.fromArray(mesh.instanceColor.array, i * 3);
-    } else {
-      color.setRGB(1, 1, 1);
+    const vertices = new Float32Array(position.count * 6);
+    for (let i = 0; i < position.count; i++) {
+      const offset = i * 6;
+      vertices[offset] = position.getX(i);
+      vertices[offset + 1] = position.getY(i);
+      vertices[offset + 2] = position.getZ(i);
+      vertices[offset + 3] = normal.getX(i);
+      vertices[offset + 4] = normal.getY(i);
+      vertices[offset + 5] = normal.getZ(i);
     }
-    const colorOffset = i * INSTANCE_FLOATS + 16;
-    instances[colorOffset] = color.r;
-    instances[colorOffset + 1] = color.g;
-    instances[colorOffset + 2] = color.b;
-    instances[colorOffset + 3] = 1;
 
-    matrix.fromArray(mesh.instanceMatrix.array, matrixOffset);
-    matrix.premultiply(mesh.matrixWorld);
-    for (let j = 0; j < 16; j++) instances[i * INSTANCE_FLOATS + j] = matrix.elements[j];
-    worldCenter.copy(center).applyMatrix4(matrix);
-    const scale = matrix.getMaxScaleOnAxis();
-    const radius = localSphere.radius * scale;
-    const boundOffset = i * 4;
-    bounds[boundOffset] = worldCenter.x;
-    bounds[boundOffset + 1] = worldCenter.y;
-    bounds[boundOffset + 2] = worldCenter.z;
-    bounds[boundOffset + 3] = radius;
+    const sourceIndex = geometry.index;
+    const sourceCount = sourceIndex ? sourceIndex.count : position.count;
+    const drawStart = geometry.drawRange.start;
+    const drawCount = geometry.drawRange.count;
+    if (!Number.isSafeInteger(drawStart) || drawStart < 0 ||
+        !(drawCount === Infinity || (Number.isSafeInteger(drawCount) && drawCount >= 0))) {
+      throw new RangeError('Vegetation geometry drawRange is invalid.');
+    }
+    const start = Math.min(drawStart, sourceCount);
+    const count = Math.min(drawCount === Infinity ? sourceCount - start : drawCount, sourceCount - start);
+    if (count < 1) throw new Error('Vegetation geometry has an empty draw range.');
+    let indices: Uint16Array | Uint32Array;
+    if (sourceIndex) {
+      const slice = sourceIndex.array.slice(start, start + count) as ArrayLike<number>;
+      indices = sourceIndex.array instanceof Uint32Array
+        ? new Uint32Array(slice)
+        : new Uint16Array(slice);
+    } else {
+      const maxIndex = start + count - 1;
+      const IndexArray = maxIndex > 65535 ? Uint32Array : Uint16Array;
+      indices = new IndexArray(count);
+      for (let i = 0; i < count; i++) indices[i] = start + i;
+    }
+
+    const capacity = mesh.instanceMatrix.count;
+    const instanceCount = mesh.count;
+    if (!Number.isSafeInteger(capacity) || capacity < 1 ||
+        !Number.isSafeInteger(instanceCount) || instanceCount < 0 || instanceCount > capacity) {
+      throw new RangeError('InstancedMesh capacity or active count is invalid.');
+    }
+
+    const instances = new Float32Array(capacity * INSTANCE_FLOATS);
+    const bounds = new Float32Array(capacity * 4);
+    const localSphere = geometry.boundingSphere ?? (geometry.computeBoundingSphere(), geometry.boundingSphere);
+    if (!localSphere) throw new Error('Vegetation geometry has no finite bounding sphere.');
+    const center = localSphere.center;
+    const instanceMatrix = new THREE.Matrix4();
+    const normalMatrix = new THREE.Matrix3();
+    const color = new THREE.Color();
+
+    for (let i = 0; i < capacity; i++) {
+      const sourceOffset = i * 16;
+      const targetOffset = i * INSTANCE_FLOATS;
+      instanceMatrix.fromArray(mesh.instanceMatrix.array, sourceOffset);
+      if (Math.abs(instanceMatrix.determinant()) < 1e-10) {
+        throw new RangeError(`Instance ${i} has a singular transform and cannot be lit correctly.`);
+      }
+      for (let j = 0; j < 16; j++) instances[targetOffset + j] = instanceMatrix.elements[j];
+
+      if (mesh.instanceColor && i < instanceCount) color.fromArray(mesh.instanceColor.array, i * 3);
+      else color.setRGB(1, 1, 1);
+      instances[targetOffset + 16] = color.r;
+      instances[targetOffset + 17] = color.g;
+      instances[targetOffset + 18] = color.b;
+      instances[targetOffset + 19] = 1;
+
+      normalMatrix.getNormalMatrix(instanceMatrix);
+      const normalElements = normalMatrix.elements;
+      instances[targetOffset + 20] = normalElements[0];
+      instances[targetOffset + 21] = normalElements[1];
+      instances[targetOffset + 22] = normalElements[2];
+      instances[targetOffset + 24] = normalElements[3];
+      instances[targetOffset + 25] = normalElements[4];
+      instances[targetOffset + 26] = normalElements[5];
+      instances[targetOffset + 28] = normalElements[6];
+      instances[targetOffset + 29] = normalElements[7];
+      instances[targetOffset + 30] = normalElements[8];
+
+      const localCenter = center.clone().applyMatrix4(instanceMatrix);
+      const radius = localSphere.radius * conservativeMaxScale(instanceMatrix);
+      const boundsOffset = i * 4;
+      bounds[boundsOffset] = localCenter.x;
+      bounds[boundsOffset + 1] = localCenter.y;
+      bounds[boundsOffset + 2] = localCenter.z;
+      bounds[boundsOffset + 3] = radius;
+    }
+
+    for (const value of vertices) if (!Number.isFinite(value)) throw new RangeError('Vegetation vertex data must be finite.');
+    for (const value of indices) if (!Number.isSafeInteger(value) || value < 0 || value >= position.count) {
+      throw new RangeError('Vegetation index data references a vertex outside the geometry.');
+    }
+    for (const value of instances) if (!Number.isFinite(value)) throw new RangeError('Vegetation instance data must be finite.');
+    for (const value of bounds) if (!Number.isFinite(value)) throw new RangeError('Vegetation bounds must be finite.');
+
+    return {
+      vertices,
+      indices,
+      instances,
+      bounds,
+      indexFormat: indices instanceof Uint32Array ? 'uint32' : 'uint16',
+      capacity,
+      instanceCount,
+      material,
+    };
+  } finally {
+    geometry.dispose();
   }
-  for (const value of instances) if (!Number.isFinite(value)) throw new RangeError('Vegetation instance data must be finite.');
-  for (const value of bounds) if (!Number.isFinite(value)) throw new RangeError('Vegetation bounds must be finite.');
-  return {
-    vertices,
-    indices,
-    instances,
-    bounds,
-    indexFormat: indices instanceof Uint32Array ? 'uint32' : 'uint16',
-    instanceCount,
-  };
 }
 
 function createComputeWGSL(): string {
@@ -139,39 +250,114 @@ struct DrawArgs {
   baseVertex: i32,
   firstInstance: u32,
 };
+struct FrameData {
+  viewProjection: mat4x4<f32>,
+  objectModel: mat4x4<f32>,
+  objectNormal: mat4x4<f32>,
+};
 @group(0) @binding(0) var<storage, read> bounds: array<vec4<f32>>;
 @group(0) @binding(1) var<uniform> frustum: Frustum;
 @group(0) @binding(2) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(3) var<storage, read_write> args: DrawArgs;
 @group(0) @binding(4) var<uniform> params: vec4<u32>;
+@group(0) @binding(5) var<uniform> frame: FrameData;
+var<workgroup> scanValues: array<u32, ${WORKGROUP_SIZE}>;
+var<workgroup> groupStart: u32;
+var<workgroup> groupReserve: u32;
+
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let id = gid.x;
-  if (id >= params.x) { return; }
-  let sphere = bounds[id];
-  for (var p = 0u; p < 6u; p += 1u) {
-    let plane = frustum.planes[p];
-    if (dot(plane.xyz, sphere.xyz) + plane.w < -sphere.w) { return; }
-  }
-  var slot = atomicLoad(&args.instanceCount);
-  loop {
-    if (slot >= params.y) { return; }
-    let result = atomicCompareExchangeWeak(&args.instanceCount, slot, slot + 1u);
-    if (result.exchanged) {
-      visible[slot] = id;
-      return;
+fn main(
+  @builtin(global_invocation_id) globalId: vec3<u32>,
+  @builtin(local_invocation_index) localId: u32
+) {
+  let instanceIndex = globalId.x;
+  var visibleFlag = 0u;
+  if (instanceIndex < params.x) {
+    let sphere = bounds[instanceIndex];
+    let worldCenter = (frame.objectModel * vec4<f32>(sphere.xyz, 1.0)).xyz;
+    let c0 = frame.objectModel[0].xyz;
+    let c1 = frame.objectModel[1].xyz;
+    let c2 = frame.objectModel[2].xyz;
+    let g00 = dot(c0, c0);
+    let g11 = dot(c1, c1);
+    let g22 = dot(c2, c2);
+    let g01 = abs(dot(c0, c1));
+    let g02 = abs(dot(c0, c2));
+    let g12 = abs(dot(c1, c2));
+    let scaleUpperBound = sqrt(max(g00 + g01 + g02, max(g11 + g01 + g12, g22 + g02 + g12)));
+    let worldRadius = sphere.w * scaleUpperBound;
+    var inside = true;
+    for (var planeIndex = 0u; planeIndex < 6u; planeIndex += 1u) {
+      let plane = frustum.planes[planeIndex];
+      if (dot(plane.xyz, worldCenter) + plane.w < -worldRadius * length(plane.xyz)) {
+        inside = false;
+        break;
+      }
     }
-    slot = result.old_value;
+    if (inside) { visibleFlag = 1u; }
   }
-}`;
+
+  scanValues[localId] = visibleFlag;
+  workgroupBarrier();
+  for (var offset = 1u; offset < ${WORKGROUP_SIZE}u; offset *= 2u) {
+    var addend = 0u;
+    if (localId >= offset) { addend = scanValues[localId - offset]; }
+    workgroupBarrier();
+    scanValues[localId] += addend;
+    workgroupBarrier();
+  }
+
+  let localExclusive = scanValues[localId] - visibleFlag;
+  if (localId == ${WORKGROUP_SIZE - 1}u) {
+    let totalVisible = scanValues[localId];
+    var current = atomicLoad(&args.instanceCount);
+    loop {
+      let remaining = select(0u, params.y - current, current < params.y);
+      let reserve = min(totalVisible, remaining);
+      if (reserve == 0u) {
+        groupStart = current;
+        groupReserve = 0u;
+        break;
+      }
+      let result = atomicCompareExchangeWeak(&args.instanceCount, current, current + reserve);
+      if (result.exchanged) {
+        groupStart = current;
+        groupReserve = reserve;
+        break;
+      }
+      current = result.old_value;
+    }
+  }
+  workgroupBarrier();
+  if (visibleFlag == 1u && localExclusive < groupReserve) {
+    visible[groupStart + localExclusive] = instanceIndex;
+  }
+}
+`;
 }
 
 function createRenderWGSL(): string {
   return `
-struct InstanceData { model: mat4x4<f32>, color: vec4<f32>, };
+struct InstanceData {
+  model: mat4x4<f32>,
+  color: vec4<f32>,
+  normal0: vec4<f32>,
+  normal1: vec4<f32>,
+  normal2: vec4<f32>,
+};
+struct FrameData {
+  viewProjection: mat4x4<f32>,
+  objectModel: mat4x4<f32>,
+  objectNormal: mat4x4<f32>,
+};
+struct MaterialData {
+  baseColor: vec4<f32>,
+  parameters: vec4<f32>,
+};
 @group(0) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(1) var<storage, read> visible: array<u32>;
-@group(0) @binding(2) var<uniform> viewProjection: mat4x4<f32>;
+@group(0) @binding(2) var<uniform> frame: FrameData;
+@group(0) @binding(3) var<uniform> material: MaterialData;
 struct VertexInput {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
@@ -185,43 +371,64 @@ struct VertexOutput {
 fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> VertexOutput {
   let sourceId = visible[compactedId];
   let instance = instances[sourceId];
+  let worldPosition = frame.objectModel * instance.model * vec4<f32>(input.position, 1.0);
+  let instanceNormal = mat3x3<f32>(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
+  let worldNormal = mat3x3<f32>(
+    frame.objectNormal[0].xyz,
+    frame.objectNormal[1].xyz,
+    frame.objectNormal[2].xyz
+  ) * instanceNormal * input.normal;
   var output: VertexOutput;
-  let worldPosition = instance.model * vec4<f32>(input.position, 1.0);
-  output.position = viewProjection * worldPosition;
-  output.normal = normalize((instance.model * vec4<f32>(input.normal, 0.0)).xyz);
+  output.position = frame.viewProjection * worldPosition;
+  output.normal = normalize(worldNormal);
   output.color = instance.color;
   return output;
 }
 @fragment
 fn fsMain(input: VertexOutput) -> @location(0) vec4<f32> {
+  let base = material.baseColor.rgb * input.color.rgb;
+  if (material.parameters.z > 0.5) {
+    return vec4<f32>(base, material.baseColor.a);
+  }
   let n = normalize(input.normal);
-  let light = 0.28 + 0.72 * max(dot(n, normalize(vec3<f32>(-0.4, 0.8, 0.3))), 0.0);
-  return vec4<f32>(input.color.rgb * light, input.color.a);
-}`;
+  let lightDirection = normalize(vec3<f32>(-0.4, 0.8, 0.3));
+  let viewDirection = normalize(vec3<f32>(0.0, 0.0, 1.0));
+  let halfDirection = normalize(lightDirection + viewDirection);
+  let ndotl = max(dot(n, lightDirection), 0.0);
+  let ndoth = max(dot(n, halfDirection), 0.0);
+  let roughness = clamp(material.parameters.x, 0.04, 1.0);
+  let metalness = clamp(material.parameters.y, 0.0, 1.0);
+  let specularPower = mix(128.0, 4.0, roughness);
+  let f0 = mix(vec3<f32>(0.04), base, metalness);
+  let specular = f0 * pow(ndoth, specularPower) * (1.0 - roughness * 0.65);
+  let diffuse = base * (1.0 - metalness);
+  let lighting = diffuse * (0.16 + ndotl * 0.84) + specular * ndotl;
+  return vec4<f32>(lighting, material.baseColor.a);
+}
+`;
 }
 
 /**
- * Native WebGPU vegetation draw path. Compute culling, visible-index compaction,
- * vertex-stage indirection and drawIndexedIndirect are encoded into one command
- * buffer; no visible-index or counter readback occurs on the CPU.
- *
- * The WebGL renderer remains the compatibility fallback. This pass is explicitly
- * attached to a native WebGPU command encoder/device by the renderer backend.
+ * Native WebGPU vegetation pipeline. It owns GPU buffers and encodes bounded
+ * workgroup compaction, source-instance indirection, and indexed indirect draw.
+ * The caller owns the WebGPU canvas/context and supplies matching attachments.
  */
 export class WebGPUVegetationRenderPath {
   readonly capacity: number;
+  private activeInstanceCount: number;
   private readonly boundsBuffer: GPUBufferLike;
   private readonly frustumBuffer: GPUBufferLike;
   private readonly visibleBuffer: GPUBufferLike;
   private readonly indirectBuffer: GPUBufferLike;
   private readonly paramsBuffer: GPUBufferLike;
+  private readonly frameBuffer: GPUBufferLike;
+  private readonly materialBuffer: GPUBufferLike;
   private readonly instanceBuffer: GPUBufferLike;
-  private readonly cameraBuffer: GPUBufferLike;
   private readonly vertexBuffer: GPUBufferLike;
   private readonly indexBuffer: GPUBufferLike;
   private readonly computePipeline: { getBindGroupLayout(index: number): unknown };
   private readonly computeGroup: unknown;
-  private readonly renderPipeline: unknown;
+  private readonly renderPipeline: { getBindGroupLayout(index: number): unknown };
   private readonly renderGroup: unknown;
   private readonly indexFormat: 'uint16' | 'uint32';
   private readonly indexCount: number;
@@ -233,12 +440,16 @@ export class WebGPUVegetationRenderPath {
     colorFormat: string,
     depthFormat = 'depth24plus',
   ) {
-    this.capacity = Math.max(data.instanceCount, 1);
-    if (!Number.isSafeInteger(this.capacity) || this.capacity < data.instanceCount || this.capacity < 1) {
-      throw new RangeError('Vegetation GPU instance capacity is invalid.');
+    this.capacity = data.capacity;
+    this.activeInstanceCount = data.instanceCount;
+    if (!Number.isSafeInteger(this.capacity) || this.capacity < 1 ||
+        !Number.isSafeInteger(this.activeInstanceCount) ||
+        this.activeInstanceCount < 0 || this.activeInstanceCount > this.capacity) {
+      throw new RangeError('Vegetation GPU instance capacity or active count is invalid.');
     }
-    if (data.bounds.length !== data.instanceCount * 4 || data.instances.length !== data.instanceCount * INSTANCE_FLOATS) {
-      throw new RangeError('Vegetation instance and bounds buffers have inconsistent lengths.');
+    if (data.bounds.length !== this.capacity * 4 ||
+        data.instances.length !== this.capacity * INSTANCE_FLOATS) {
+      throw new RangeError('Vegetation instance and bounds buffers do not match allocated capacity.');
     }
     if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 6 !== 0) {
       throw new RangeError('Vegetation mesh data is empty or malformed.');
@@ -246,22 +457,28 @@ export class WebGPUVegetationRenderPath {
     this.indexFormat = data.indexFormat;
     this.indexCount = data.indices.length;
 
-    this.boundsBuffer = device.createBuffer({ label: 'AETHER vegetation bounds', size: this.capacity * 16, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
-    this.frustumBuffer = device.createBuffer({ label: 'AETHER vegetation frustum', size: 96, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.visibleBuffer = device.createBuffer({ label: 'AETHER compacted visible IDs', size: this.capacity * 4, usage: BUFFER.STORAGE });
-    this.indirectBuffer = device.createBuffer({ label: 'AETHER indexed indirect args', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
-    this.paramsBuffer = device.createBuffer({ label: 'AETHER culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.instanceBuffer = device.createBuffer({ label: 'AETHER vegetation transforms and colors', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
-    this.cameraBuffer = device.createBuffer({ label: 'AETHER vegetation view projection', size: 64, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertices', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
-    this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation indices', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
+    this.boundsBuffer = device.createBuffer({ label: 'AETHER vegetation local bounds', size: this.capacity * 16, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    this.frustumBuffer = device.createBuffer({ label: 'AETHER vegetation frustum planes', size: 96, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.visibleBuffer = device.createBuffer({ label: 'AETHER compacted visible source IDs', size: this.capacity * 4, usage: BUFFER.STORAGE });
+    this.indirectBuffer = device.createBuffer({ label: 'AETHER indexed indirect arguments', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
+    this.paramsBuffer = device.createBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.frameBuffer = device.createBuffer({ label: 'AETHER vegetation frame matrices', size: 192, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.materialBuffer = device.createBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.instanceBuffer = device.createBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertex buffer', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
+    this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation index buffer', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
 
-    if (data.instanceCount > 0) {
-      device.queue.writeBuffer(this.boundsBuffer, 0, data.bounds);
-      device.queue.writeBuffer(this.instanceBuffer, 0, data.instances);
-    }
+    device.queue.writeBuffer(this.boundsBuffer, 0, data.bounds);
+    device.queue.writeBuffer(this.instanceBuffer, 0, data.instances);
     device.queue.writeBuffer(this.vertexBuffer, 0, data.vertices);
     device.queue.writeBuffer(this.indexBuffer, 0, data.indices);
+    device.queue.writeBuffer(this.materialBuffer, 0, new Float32Array([
+      ...data.material.baseColor,
+      data.material.roughness,
+      data.material.metalness,
+      data.material.unlit ? 1 : 0,
+      1,
+    ]));
 
     const computeModule = device.createShaderModule({ label: 'AETHER vegetation compaction WGSL', code: createComputeWGSL() });
     this.computePipeline = device.createComputePipeline({
@@ -278,12 +495,13 @@ export class WebGPUVegetationRenderPath {
         { binding: 2, resource: { buffer: this.visibleBuffer } },
         { binding: 3, resource: { buffer: this.indirectBuffer } },
         { binding: 4, resource: { buffer: this.paramsBuffer } },
+        { binding: 5, resource: { buffer: this.frameBuffer } },
       ],
     });
 
     const renderModule = device.createShaderModule({ label: 'AETHER vegetation indirect render WGSL', code: createRenderWGSL() });
     this.renderPipeline = device.createRenderPipeline({
-      label: 'AETHER GPU-compacted vegetation render pipeline',
+      label: 'AETHER compacted vegetation graphics pipeline',
       layout: 'auto',
       vertex: {
         module: renderModule,
@@ -296,42 +514,60 @@ export class WebGPUVegetationRenderPath {
           ],
         }],
       },
-      fragment: { module: renderModule, entryPoint: 'fsMain', targets: [{ format: colorFormat }] },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
+      fragment: {
+        module: renderModule,
+        entryPoint: 'fsMain',
+        targets: [{ format: colorFormat }],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        frontFace: 'ccw',
+        cullMode: data.material.doubleSided ? 'none' : (data.material.backSided ? 'front' : 'back'),
+      },
       depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'less' },
     });
     this.renderGroup = device.createBindGroup({
       label: 'AETHER vegetation vertex storage bindings',
-      layout: (this.renderPipeline as { getBindGroupLayout(index: number): unknown }).getBindGroupLayout(0),
+      layout: this.renderPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.instanceBuffer } },
         { binding: 1, resource: { buffer: this.visibleBuffer } },
-        { binding: 2, resource: { buffer: this.cameraBuffer } },
+        { binding: 2, resource: { buffer: this.frameBuffer } },
+        { binding: 3, resource: { buffer: this.materialBuffer } },
       ],
     });
   }
 
-  updateInstances(instances: Float32Array, bounds: Float32Array): void {
+  /** Updates the full fixed-capacity instance storage and the active draw prefix. */
+  updateInstances(instances: Float32Array, bounds: Float32Array, activeInstanceCount: number): void {
     this.assertLive();
     if (instances.length !== this.capacity * INSTANCE_FLOATS || bounds.length !== this.capacity * 4) {
       throw new RangeError('Updated vegetation data must match the allocated instance capacity.');
     }
+    if (!Number.isSafeInteger(activeInstanceCount) || activeInstanceCount < 0 || activeInstanceCount > this.capacity) {
+      throw new RangeError('Active vegetation instance count must be within capacity.');
+    }
     for (const value of instances) if (!Number.isFinite(value)) throw new RangeError('Instance data must be finite.');
     for (let i = 0; i < bounds.length; i++) {
       const value = bounds[i];
-      if (!Number.isFinite(value) || (i % 4 === 3 && value < 0)) throw new RangeError('Instance bounds must be finite with non-negative radii.');
+      if (!Number.isFinite(value) || (i % 4 === 3 && value < 0)) {
+        throw new RangeError('Instance bounds must be finite with non-negative radii.');
+      }
     }
     this.device.queue.writeBuffer(this.instanceBuffer, 0, instances);
     this.device.queue.writeBuffer(this.boundsBuffer, 0, bounds);
+    this.activeInstanceCount = activeInstanceCount;
   }
 
   encode(
     encoder: GPUCommandEncoderLike,
     frustumPlanes: Float32Array,
-    instanceCount: number,
     colorView: unknown,
     depthView: unknown,
-    viewProjection: Float32Array,
+    viewProjection: THREE.Matrix4,
+    objectWorldMatrix: THREE.Matrix4,
+    instanceCount = this.activeInstanceCount,
+    loadOp: 'load' | 'clear' = 'load',
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
@@ -340,10 +576,20 @@ export class WebGPUVegetationRenderPath {
     if (!Number.isSafeInteger(instanceCount) || instanceCount < 0 || instanceCount > this.capacity) {
       throw new RangeError('Visible source instance count exceeds GPU capacity.');
     }
-    if (viewProjection.length !== 16 || !Array.from(viewProjection).every(Number.isFinite)) {
-      throw new RangeError('A finite 4x4 view-projection matrix is required.');
+    if (instanceCount > this.activeInstanceCount) {
+      throw new RangeError('Draw count cannot exceed the number of uploaded active instances.');
     }
-    this.device.queue.writeBuffer(this.cameraBuffer, 0, viewProjection);
+    const viewProjectionElements = viewProjection.elements;
+    const objectElements = objectWorldMatrix.elements;
+    if (![...viewProjectionElements, ...objectElements].every(Number.isFinite)) {
+      throw new RangeError('Frame matrices must contain finite values.');
+    }
+    const objectNormalMatrix = new THREE.Matrix4().copy(objectWorldMatrix).invert().transpose();
+    const frameData = new Float32Array(48);
+    frameData.set(viewProjectionElements, 0);
+    frameData.set(objectElements, 16);
+    frameData.set(objectNormalMatrix.elements, 32);
+    this.device.queue.writeBuffer(this.frameBuffer, 0, frameData);
     this.device.queue.writeBuffer(this.frustumBuffer, 0, frustumPlanes);
     this.device.queue.writeBuffer(this.paramsBuffer, 0, new Uint32Array([instanceCount, this.capacity, 0, 0]));
     this.device.queue.writeBuffer(this.indirectBuffer, 0, new Uint32Array([this.indexCount, 0, 0, 0, 0]));
@@ -357,12 +603,14 @@ export class WebGPUVegetationRenderPath {
     const render = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
-        loadOp: 'load',
+        loadOp,
+        clearValue: { r: 0, g: 0, b: 0, a: 0 },
         storeOp: 'store',
       }],
       depthStencilAttachment: {
         view: depthView,
-        depthLoadOp: 'load',
+        depthClearValue: 1,
+        depthLoadOp: loadOp,
         depthStoreOp: 'store',
       },
     });
@@ -384,7 +632,8 @@ export class WebGPUVegetationRenderPath {
     this.disposed = true;
     for (const buffer of [
       this.boundsBuffer, this.frustumBuffer, this.visibleBuffer, this.indirectBuffer,
-      this.paramsBuffer, this.instanceBuffer, this.cameraBuffer, this.vertexBuffer, this.indexBuffer,
+      this.paramsBuffer, this.frameBuffer, this.materialBuffer, this.instanceBuffer,
+      this.vertexBuffer, this.indexBuffer,
     ]) buffer.destroy();
   }
 
