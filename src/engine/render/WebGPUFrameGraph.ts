@@ -1,12 +1,9 @@
 import { RenderGraph, type RenderGraphCompileResult } from './RenderGraph';
-
-export interface WebGPUCommandEncoderLike {
-  finish(): unknown;
-}
+import type { GPUCommandEncoderLike } from './WebGPUVegetationRenderPath';
 
 export interface WebGPUFrameDeviceLike {
   queue: { submit(commands: unknown[]): void };
-  createCommandEncoder(descriptor?: { label?: string }): WebGPUCommandEncoderLike;
+  createCommandEncoder(descriptor?: { label?: string }): GPUCommandEncoderLike;
 }
 
 export interface WebGPUFrameContext {
