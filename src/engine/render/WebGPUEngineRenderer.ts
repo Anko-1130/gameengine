@@ -1564,6 +1564,9 @@ export class WebGPUEngineRenderer {
   dispose(preserveSceneResources = false): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.deviceLostHandler = null;
+    this.dynamicProbeCaptureGeneration++;
+    this.dynamicProbeRefreshPending = false;
     this.transformControls.detach();
     this.transformControls.dispose();
     this.controls.dispose();
