@@ -199,6 +199,7 @@ export class WebGPUEngineRenderer {
   private readonly giCaptureScheduler = new GICaptureScheduler();
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private giProbeVolume: GIProbeVolume | null = null;
+  private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
@@ -491,6 +492,7 @@ export class WebGPUEngineRenderer {
 
   render(deltaSeconds = 0): void {
     this.assertLive();
+    if (this.giProbeVolume?.isDisposed) this.setGIProbeVolume(null, false);
     if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
       this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
       this.windTime.value = this.elapsedSeconds;
@@ -749,7 +751,8 @@ export class WebGPUEngineRenderer {
       material.needsUpdate = true;
       return;
     }
-    const probeIrradiance = this.buildGIProbeIrradianceNode(volume);
+    const probeIrradiance = this.probeVolumeLightingNode ?? this.buildGIProbeIrradianceNode(volume);
+    this.probeVolumeLightingNode = probeIrradiance;
     const diffuseFill = probeIrradiance
       .mul(diffuseColor.rgb)
       .mul(float(1).sub(metalness))
@@ -986,8 +989,10 @@ export class WebGPUEngineRenderer {
   setGIProbeVolume(volume: GIProbeVolume | null, captureMissing = true): void {
     this.assertLive();
     this.giProbeVolume = volume;
-    if (!volume) this.unsupported.delete('GIProbeVolume');
-    else this.unsupported.delete('GIProbeVolume');
+    this.probeVolumeLightingNode = volume && !volume.isDisposed
+      ? this.buildGIProbeIrradianceNode(volume)
+      : null;
+    this.unsupported.delete('GIProbeVolume');
     for (const record of this.records.values()) {
       for (const material of record.materials.values()) this.attachProbeVolumeLighting(material);
     }
