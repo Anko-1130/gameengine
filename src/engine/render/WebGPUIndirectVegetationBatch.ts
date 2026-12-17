@@ -202,7 +202,7 @@ export class WebGPUIndirectVegetationBatch {
       // Include off-camera casters that can project into the camera frustum.
       // The cascade maxFar is 180, so this conservative margin keeps their
       // instances available to the same indirect list during shadow passes.
-      this.planeValues[offset + 3] = plane.constant + shadowCasterMargin;
+      this.planeValues[offset + 3] = plane.constant + this.shadowCasterMargin;
     }
     this.frustumPlanes.array.set(this.planeValues);
     this.frustumPlanes.needsUpdate = true;
