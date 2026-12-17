@@ -233,6 +233,7 @@ export class WebGPUIndirectVegetationBatch {
     this.sourceMatrices.dispose();
     this.compactedMatrices.dispose();
     this.previousSourceMatrices.dispose();
+    this.previousCompactedMatrices.dispose();
     this.sourceColors?.dispose();
     this.compactedColors?.dispose();
     this.localBounds.dispose();
