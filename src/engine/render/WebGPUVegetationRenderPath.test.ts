@@ -105,7 +105,7 @@ describe('WebGPUVegetationRenderPath', () => {
       'draw-indexed-indirect', 'render-end',
     ]);
     expect(fake.writes.some(write => write.length === 96)).toBe(true);
-    expect(fake.writes.some(write => write.length === 192)).toBe(true);
+    expect(fake.writes.some(write => write.length === 256)).toBe(true);
     expect(fake.writes.some(write => write.length === 80)).toBe(true);
     expect(fake.writes.some(write => write.length === 4 && write.firstValue === 8.5)).toBe(true);
     expect(fake.bindGroups.at(-1)?.entries.map(entry => entry.binding)).toEqual([0, 1, 2, 3, 4]);
