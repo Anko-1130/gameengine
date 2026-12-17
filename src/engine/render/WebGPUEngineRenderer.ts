@@ -209,6 +209,7 @@ export class WebGPUEngineRenderer {
   private readonly giCaptureScheduler = new GICaptureScheduler();
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private giProbeVolume: GIProbeVolume | null = null;
+  private dynamicProbeCaptureGeneration = 0;
   private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
@@ -1210,8 +1211,45 @@ export class WebGPUEngineRenderer {
     this.rebuildOutput();
   }
 
+  /**
+   * Invalidates dynamic lighting captures. Reflection probes become dirty and
+   * the active SH volume is refreshed through the existing per-frame capture
+   * scheduler, without blocking the render loop.
+   */
   notifyDynamicObjectsMoved(): void {
     this.assertLive();
+    for (const { probe } of this.reflectionProbes.values()) probe.markDirty();
+
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) return;
+    const generation = ++this.dynamicProbeCaptureGeneration;
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    const occluders: THREE.Object3D[] = [];
+    try {
+      helper.visible = false;
+      this.world.updateMatrixWorld(true);
+      this.world.traverseVisible(object => {
+        if ((object as THREE.Mesh).isMesh) occluders.push(object);
+      });
+    } finally {
+      helper.visible = previousVisible;
+    }
+
+    for (let index = 0; index < volume.probeCount; index++) {
+      const position = volume.getProbePosition(index);
+      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+        .then(probe => {
+          if (!probe) return;
+          this.world.remove(probe);
+          if (generation !== this.dynamicProbeCaptureGeneration ||
+              this.giProbeVolume !== volume || volume.isDisposed || this.disposed) return;
+          volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
+        })
+        .catch(() => {
+          // Keep the last valid SH sample if a dynamic recapture fails.
+        });
+    }
   }
 
   async captureDynamicGI(): Promise<boolean> {
