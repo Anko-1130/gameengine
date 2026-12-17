@@ -1342,7 +1342,7 @@ export class WebGPUEngineRenderer {
       helper.visible = false;
       this.world.updateMatrixWorld(true);
       this.world.traverseVisible(object => {
-        if ((object as THREE.Mesh).isMesh) occluders.push(object);
+        if ((object as THREE.Mesh).isMesh && object !== this.sky && object !== this.volumeMesh) occluders.push(object);
       });
     } finally {
       helper.visible = previousVisible;
