@@ -289,9 +289,44 @@ export default function App() {
               if (!success || !recoveredRenderer || cancelled) return;
               attachDeviceRecovery(recoveredRenderer);
               if (resumeAfterRecovery) engine.start(frame);
-            }).catch(error => {
+            }).catch(async error => {
               console.error('WebGPU device recovery failed', error);
-              notify('WebGPU recovery failed; rendering stopped to protect scene state');
+              if (cancelled || recoveryGate.isCancelled) return;
+              try {
+                // Preserve editability and the running scene when adapter/device
+                // recreation is unavailable: fall back to the existing WebGL2 path.
+                const fallback = new EngineRenderer(
+                  canvas,
+                  RENDER_PROFILES[quality] ?? RENDER_PROFILES.high,
+                );
+                fallback.world.add(grid);
+                fallback.sync(engine.scene);
+                fallback.setQuality(quality);
+                fallback.setTransformMode(toolMode);
+                fallback.setBloomEnabled(bloom);
+                fallback.setSSREnabled(ssr);
+                fallback.setGTAOEnabled(gtao);
+                fallback.setVolumetricFogEnabled(volumetricFog);
+                fallback.setEnvironmentGIEnabled(environmentGI);
+                fallback.setDeferredGBufferEnabled(deferredGBuffer);
+                fallback.setAdaptiveResolution(adaptiveResolution, 60);
+                if (environmentFileRef.current) {
+                  const environmentUrl = URL.createObjectURL(environmentFileRef.current);
+                  try { await fallback.loadEnvironment(environmentUrl, true); }
+                  finally { URL.revokeObjectURL(environmentUrl); }
+                }
+                if (giVolume && fallback.capabilities.supportsDeferredGBuffer) {
+                  fallback.setGIProbeVolume(giVolume, true);
+                }
+                renderer = fallback;
+                rendererForCleanup = fallback;
+                rendererRef.current = fallback;
+                notify('WebGPU recovery failed; WebGL2 compatibility renderer restored');
+                if (resumeAfterRecovery) engine.start(frame);
+              } catch (fallbackError) {
+                console.error('WebGL2 recovery fallback failed', fallbackError);
+                notify('Graphics recovery failed; scene data is preserved but rendering is stopped');
+              }
             });
           });
         };
