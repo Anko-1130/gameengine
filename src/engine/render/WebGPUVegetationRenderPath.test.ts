@@ -56,7 +56,7 @@ function makeMesh(): THREE.InstancedMesh {
 }
 
 describe('WebGPUVegetationRenderPath', () => {
-  it('packs existing InstancedMesh matrices, colors and world-space bounds', () => {
+  it('packs existing InstancedMesh matrices, colors and local-space bounds', () => {
     const mesh = makeMesh();
     mesh.position.set(10, 0, 0);
     const packed = packVegetationInstancedMesh(mesh);
@@ -109,7 +109,7 @@ describe('WebGPUVegetationRenderPath', () => {
     const packed = packVegetationInstancedMesh(mesh);
     const fake = makeFakeDevice();
     const path = new WebGPUVegetationRenderPath(fake.device as never, packed, 'bgra8unorm');
-    expect(() => path.encode(fake.device.createCommandEncoder(), new Float32Array(3), 2, {}, {}, new Float32Array(16))).toThrow(RangeError);
+    expect(() => path.encode(fake.device.createCommandEncoder(), new Float32Array(3), {}, {}, new THREE.Matrix4(), new THREE.Matrix4(), 2)).toThrow(RangeError);
     expect(() => path.updateInstances(new Float32Array(1), new Float32Array(1), 0)).toThrow(RangeError);
     expect(() => path.updateInstances(new Float32Array(4 * 32), new Float32Array(4 * 4), 5)).toThrow(RangeError);
     path.dispose();
