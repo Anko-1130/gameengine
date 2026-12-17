@@ -25,7 +25,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 
 ### A. Directional and local shadows
 - [x] Four-cascade CSM path in WebGPU.
-- [x] PCSS/contact-hardening filter node for CSM cascades and SpotLight shadows; deterministic shader edge-case tests remain.
+- [x] PCSS/contact-hardening filter node for CSM cascades and SpotLight shadows, with deterministic blocker/penumbra edge tests.
 - [x] SpotLight shadow maps and per-light matrices through Three.js r187 WebGPU shadow nodes with PCSS filtering.
 - [x] Reuse directional CSM PCSS and local-light shadow-node visibility in volumetric scattering.
 - [x] Deterministic coverage: CSM split/bias tests, per-light spot-shadow binding tests and WebGPU PCSS blocker/penumbra kernel edge tests.
