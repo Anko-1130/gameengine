@@ -3,7 +3,7 @@ import { InstancedMeshComponent, LODComponent } from '../components/RenderCompon
 import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
-import type { GPUDeviceWithEncoder, WebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
+import type { GPUDeviceWithEncoder, WebWebGPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
 import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
@@ -224,7 +224,7 @@ export class WebGPUVegetationRenderSystem {
     camera.updateMatrixWorld(true);
     this.sync(scene, camera);
     camera.getWorldPosition(this.cameraPosition);
-    const frameSettings: GPUVegetationFrameSettings = {
+    const frameSettings: WebGPUVegetationFrameSettings = {
       cameraPosition: this.cameraPosition,
       lightDirection: this.lightDirection,
       lightColor: this.lightColor,
