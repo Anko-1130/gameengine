@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -10,6 +11,10 @@ import {
   metalness,
   mrt,
   normalView,
+  normalLocal,
+  normalWorld,
+  positionLocal,
+  uniform,
   output,
   packNormalToRGB,
   pass,
@@ -18,6 +23,7 @@ import {
   sample,
   unpackRGBToNormal,
   vec2,
+  vec3,
   vec4,
   velocity,
 } from 'three/tsl';
@@ -53,6 +59,27 @@ export interface WebGPURenderCapabilities {
   supportsLocalReflectionProbes: false;
   supportsFoliageSubsurface: false;
   supportsCustomGLSLMaterials: false;
+}
+
+interface NativeVegetationMetadata {
+  supported: boolean;
+  wind?: {
+    amplitude: number;
+    frequency: number;
+    speed: number;
+    gust: number;
+    baseY: number;
+    topY: number;
+  } | null;
+  foliage?: {
+    transmissionStrength: number;
+    transmissionColor: [number, number, number];
+    thickness: number;
+    transmissionWrap: number;
+    absorptionColor: [number, number, number];
+    scatteringPower: number;
+    thicknessMapUnsupported: boolean;
+  } | null;
 }
 
 interface RenderableRecord {
@@ -119,6 +146,9 @@ export class WebGPUEngineRenderer {
   private frameIndex = 0;
   private disposed = false;
   private readonly environmentTextures = new Set<THREE.Texture>();
+  private readonly windTime = uniform(0);
+  private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
+  private elapsedSeconds = 0;
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -359,8 +389,13 @@ export class WebGPUEngineRenderer {
     if (this.csm.camera) this.csm.updateFrustums();
   }
 
-  render(_deltaSeconds = 0): void {
+  render(deltaSeconds = 0): void {
     this.assertLive();
+    if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
+      this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
+      this.windTime.value = this.elapsedSeconds;
+    }
+    this.sunDirection.value.copy(this.sun.position).normalize();
     this.controls.update();
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
@@ -451,7 +486,14 @@ export class WebGPUEngineRenderer {
           renderable.castShadow = true;
           renderable.receiveShadow = true;
           const sourceMaterials = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
-          const webgpuMaterials = sourceMaterials.map(material => this.getBackendMaterial(material, record.materials));
+          const vegetation = renderable.isInstancedMesh
+            ? renderable.userData.aetherNativeVegetation as NativeVegetationMetadata | undefined
+            : undefined;
+          const webgpuMaterials = sourceMaterials.map(material =>
+            vegetation?.supported
+              ? this.getBackendVegetationMaterial(material, vegetation, record.materials)
+              : this.getBackendMaterial(material, record.materials),
+          );
           renderable.material = Array.isArray(renderable.material) ? webgpuMaterials : webgpuMaterials[0];
         });
         record.visualRoot.add(visual);
@@ -493,6 +535,82 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
+  }
+
+  private getBackendVegetationMaterial(
+    source: THREE.Material,
+    metadata: NativeVegetationMetadata,
+    cache: Map<THREE.Material, THREE.Material>,
+  ): THREE.Material {
+    const cached = cache.get(source);
+    if (cached) return cached;
+    if (!(source instanceof THREE.MeshStandardMaterial)) {
+      this.unsupported.set(source.uuid, 'Native WebGPU vegetation currently requires MeshStandardMaterial-compatible foliage.');
+      return this.getBackendMaterial(source, cache);
+    }
+    if (!metadata.supported || metadata.foliage?.thicknessMapUnsupported) {
+      this.unsupported.set(source.uuid, 'This foliage uses a thickness map or shader feature that is not yet supported by the TSL vegetation material.');
+      return this.getBackendMaterial(source, cache);
+    }
+
+    const material = new MeshStandardNodeMaterial();
+    material.copy(source);
+    material.side = THREE.DoubleSide;
+    const wind = metadata.wind;
+    if (wind) {
+      const p = positionLocal;
+      const heightT = p.y.sub(wind.baseY).div(Math.max(wind.topY - wind.baseY, 0.001)).clamp(0, 1);
+      const height = heightT.mul(heightT).mul(float(3).sub(heightT.mul(2)));
+      const phase = p.x.mul(wind.frequency)
+        .add(p.z.mul(wind.frequency * 0.73))
+        .add(this.windTime.mul(wind.speed));
+      const primaryPhase = phase.add(p.y.mul(0.45));
+      const primary = primaryPhase.sin().mul(wind.amplitude);
+      const detailPhase = phase.mul(1.37)
+        .add(p.y.mul(1.13))
+        .add(p.x.mul(0.17))
+        .sub(p.z.mul(0.13));
+      const detail = detailPhase.sin().mul(wind.amplitude * 0.22);
+      const gust = this.windTime.mul(wind.speed * 0.31)
+        .add(p.x.mul(0.031))
+        .sub(p.z.mul(0.047))
+        .sin()
+        .mul(wind.amplitude * wind.gust);
+      const bendX = primary.add(detail).add(gust);
+      const bendZ = primary.mul(0.38).add(detail.mul(0.62)).add(gust.mul(0.25));
+      const displacement = p.add(vec3(bendX.mul(height), 0, bendZ.mul(height)));
+      material.positionNode = displacement;
+      material.castShadowPositionNode = displacement;
+
+      const heightDerivative = heightT.mul(float(1).sub(heightT)).mul(6 / Math.max(wind.topY - wind.baseY, 0.001));
+      const slopeX = primaryPhase.cos().mul(wind.amplitude * 0.45).add(detailPhase.cos().mul(wind.amplitude * 0.22 * 1.13))
+        .mul(height).add(bendX.mul(heightDerivative));
+      const slopeZ = primaryPhase.cos().mul(wind.amplitude * 0.45 * 0.38)
+        .add(detailPhase.cos().mul(wind.amplitude * 0.22 * 1.13 * 0.62))
+        .mul(height).add(bendZ.mul(heightDerivative));
+      material.normalNode = normalLocal
+        .add(vec3(slopeX.mul(normalLocal.y).negate(), 0, slopeZ.mul(normalLocal.y).negate()))
+        .normalize();
+    }
+
+    const foliage = metadata.foliage;
+    if (foliage && foliage.transmissionStrength > 0) {
+      const transmission = vec3(...foliage.transmissionColor);
+      const absorption = vec3(...foliage.absorptionColor).mul(-foliage.thickness * 4).exp();
+      const backLighting = normalWorld.negate().normalize().dot(this.sunDirection).max(0);
+      const wrapped = backLighting.add(foliage.transmissionWrap)
+        .div(1 + foliage.transmissionWrap).clamp(0, 1);
+      const directionalLobe = backLighting.pow(foliage.scatteringPower);
+      const attenuation = directionalLobe.add(wrapped.mul(0.25))
+        .mul(foliage.transmissionStrength)
+        .mul(absorption);
+      material.emissiveNode = transmission.mul(attenuation);
+    }
+
+    material.name = source.name ? source.name + ' [AETHER WebGPU Foliage]' : 'AETHER WebGPU Foliage';
+    material.userData.aetherNativeVegetation = true;
+    cache.set(source, material);
+    return material;
   }
 
   private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
