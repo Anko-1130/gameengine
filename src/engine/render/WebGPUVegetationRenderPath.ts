@@ -182,6 +182,10 @@ export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVe
       vertices[offset + 5] = normal.getZ(i);
     }
 
+    if (geometry.groups.length > 0) {
+      throw new Error('Grouped vegetation geometry requires separate material batches before native GPU rendering.');
+    }
+
     const sourceIndex = geometry.index;
     const sourceCount = sourceIndex ? sourceIndex.count : position.count;
     const drawStart = geometry.drawRange.start;
@@ -470,12 +474,15 @@ fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> Vert
   return output;
 }
 @fragment
-fn fsMain(input: VertexOutput) -> @location(0) vec4<f32> {
+fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4<f32> {
   let base = material.baseColor.rgb * input.color.rgb;
   if (material.parameters.z > 0.5) {
     return vec4<f32>(base, material.baseColor.a);
   }
-  let n = normalize(input.normal);
+  var n = normalize(input.normal);
+  if (material.parameters.w > 1.5 || (material.parameters.w > 0.5 && !frontFacing)) {
+    n = -n;
+  }
   let lightDirection = normalize(vec3<f32>(-0.4, 0.8, 0.3));
   let viewDirection = normalize(vec3<f32>(0.0, 0.0, 1.0));
   let halfDirection = normalize(lightDirection + viewDirection);
@@ -579,8 +586,9 @@ export class WebGPUVegetationRenderPath {
       data.material.roughness,
       data.material.metalness,
       data.material.unlit ? 1 : 0,
-      1,
+      data.material.doubleSided ? 1 : (data.material.backSided ? 2 : 0),
     ]));
+    device.queue.writeBuffer(this.deformationBuffer, 0, data.deformation);
 
     const computeModule = device.createShaderModule({ label: 'AETHER vegetation compaction WGSL', code: createComputeWGSL() });
     this.computePipeline = device.createComputePipeline({
