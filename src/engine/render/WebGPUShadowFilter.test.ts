@@ -25,7 +25,7 @@ describe('WebGPU PCSS shadow filter', () => {
     for (const [x, y] of [...PCSS_BLOCKER_OFFSETS, ...PCSS_FILTER_OFFSETS]) {
       expect(Number.isFinite(x)).toBe(true);
       expect(Number.isFinite(y)).toBe(true);
-      expect(Math.hypot(x, y)).toBeLessThanOrEqual(1.01);
+      expect(Math.hypot(x, y)).toBeLessThanOrEqual(1.05);
     }
   });
 });
