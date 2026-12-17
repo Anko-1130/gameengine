@@ -4,6 +4,7 @@ interface GPUBufferLike { destroy(): void; }
 interface GPUQueueLike { writeBuffer(buffer: GPUBufferLike, offset: number, data: ArrayBufferView): void; }
 interface GPUDeviceLike {
   queue: GPUQueueLike;
+  limits?: { maxBufferSize?: number; maxStorageBufferBindingSize?: number };
   createBuffer(descriptor: { label?: string; size: number; usage: number }): GPUBufferLike;
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
@@ -550,7 +551,7 @@ export class WebGPUVegetationRenderPath {
   ) {
     this.capacity = data.capacity;
     this.activeInstanceCount = data.instanceCount;
-    if (!Number.isSafeInteger(this.capacity) || this.capacity < 1 ||
+    if (!Number.isSafeInteger(this.capacity) || this.capacity < 1 || this.capacity > 1_000_000 ||
         !Number.isSafeInteger(this.activeInstanceCount) ||
         this.activeInstanceCount < 0 || this.activeInstanceCount > this.capacity) {
       throw new RangeError('Vegetation GPU instance capacity or active count is invalid.');
@@ -559,23 +560,54 @@ export class WebGPUVegetationRenderPath {
         data.instances.length !== this.capacity * INSTANCE_FLOATS) {
       throw new RangeError('Vegetation instance and bounds buffers do not match allocated capacity.');
     }
-    if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 6 !== 0) {
-      throw new RangeError('Vegetation mesh data is empty or malformed.');
+    if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 6 !== 0 ||
+        data.deformation.length !== 20 || data.material.baseColor.length !== 4) {
+      throw new RangeError('Vegetation mesh, material, or deformation data is empty or malformed.');
     }
+    if (data.indexFormat !== (data.indices instanceof Uint32Array ? 'uint32' : 'uint16')) {
+      throw new RangeError('Vegetation index format does not match the typed index buffer.');
+    }
+    for (const value of data.vertices) if (!Number.isFinite(value)) throw new RangeError('Vegetation vertex data must be finite.');
+    for (const value of data.instances) if (!Number.isFinite(value)) throw new RangeError('Vegetation instance data must be finite.');
+    for (const value of data.bounds) if (!Number.isFinite(value)) throw new RangeError('Vegetation bounds must be finite.');
+    for (let i = 0; i < data.indices.length; i++) {
+      if (data.indices[i] >= data.vertices.length / 6) throw new RangeError('Vegetation indices must reference an existing vertex.');
+    }
+    for (const value of data.material.baseColor) if (!Number.isFinite(value)) throw new RangeError('Vegetation material color must be finite.');
+    for (const value of data.deformation) if (!Number.isFinite(value)) throw new RangeError('Vegetation deformation data must be finite.');
     this.indexFormat = data.indexFormat;
     this.indexCount = data.indices.length;
+    const instanceStorageBytes = this.capacity * INSTANCE_FLOATS * 4;
+    const boundsStorageBytes = this.capacity * 16;
+    const visibleStorageBytes = this.capacity * 4;
+    const maxStorageBindingSize = device.limits?.maxStorageBufferBindingSize;
+    const maxBufferSize = device.limits?.maxBufferSize;
+    if (maxStorageBindingSize !== undefined &&
+        Math.max(instanceStorageBytes, boundsStorageBytes, visibleStorageBytes) > maxStorageBindingSize) {
+      throw new RangeError('Vegetation instance capacity exceeds this WebGPU device storage-binding limit.');
+    }
+    if (maxBufferSize !== undefined && Math.max(instanceStorageBytes, boundsStorageBytes, visibleStorageBytes) > maxBufferSize) {
+      throw new RangeError('Vegetation instance capacity exceeds this WebGPU device buffer-size limit.');
+    }
 
-    this.boundsBuffer = device.createBuffer({ label: 'AETHER vegetation local bounds', size: this.capacity * 16, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
-    this.frustumBuffer = device.createBuffer({ label: 'AETHER vegetation frustum planes', size: 96, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.visibleBuffer = device.createBuffer({ label: 'AETHER compacted visible source IDs', size: this.capacity * 4, usage: BUFFER.STORAGE });
-    this.indirectBuffer = device.createBuffer({ label: 'AETHER indexed indirect arguments', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
-    this.paramsBuffer = device.createBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.frameBuffer = device.createBuffer({ label: 'AETHER vegetation frame matrices', size: 192, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.materialBuffer = device.createBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.deformationBuffer = device.createBuffer({ label: 'AETHER vegetation wind and foliage constants', size: 80, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.instanceBuffer = device.createBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
-    this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertex buffer', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
-    this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation index buffer', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
+    const allocatedBuffers: GPUBufferLike[] = [];
+    const allocateBuffer = (descriptor: { label?: string; size: number; usage: number }): GPUBufferLike => {
+      const buffer = device.createBuffer(descriptor);
+      allocatedBuffers.push(buffer);
+      return buffer;
+    };
+    try {
+    this.boundsBuffer = allocateBuffer({ label: 'AETHER vegetation local bounds', size: this.capacity * 16, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    this.frustumBuffer = allocateBuffer({ label: 'AETHER vegetation frustum planes', size: 96, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.visibleBuffer = allocateBuffer({ label: 'AETHER compacted visible source IDs', size: this.capacity * 4, usage: BUFFER.STORAGE });
+    this.indirectBuffer = allocateBuffer({ label: 'AETHER indexed indirect arguments', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
+    this.paramsBuffer = allocateBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.frameBuffer = allocateBuffer({ label: 'AETHER vegetation frame matrices', size: 192, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.materialBuffer = allocateBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.deformationBuffer = allocateBuffer({ label: 'AETHER vegetation wind and foliage constants', size: 80, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.instanceBuffer = allocateBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    this.vertexBuffer = allocateBuffer({ label: 'AETHER vegetation vertex buffer', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
+    this.indexBuffer = allocateBuffer({ label: 'AETHER vegetation index buffer', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
 
     device.queue.writeBuffer(this.boundsBuffer, 0, data.bounds);
     device.queue.writeBuffer(this.instanceBuffer, 0, data.instances);
@@ -647,6 +679,12 @@ export class WebGPUVegetationRenderPath {
         { binding: 4, resource: { buffer: this.deformationBuffer } },
       ],
     });
+    } catch (error) {
+      for (const buffer of allocatedBuffers) {
+        try { buffer.destroy(); } catch { /* Preserve the original initialization failure. */ }
+      }
+      throw error;
+    }
   }
 
   /** Changes only the active draw prefix without re-uploading unchanged instance data. */
