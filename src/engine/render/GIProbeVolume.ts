@@ -56,6 +56,7 @@ export class GIProbeVolume {
   readonly occlusionTexture: THREE.DataTexture;
 
   private readonly probes: Array<THREE.LightProbe | null>;
+  private readonly probeRevisions: Uint32Array;
   private readonly visibility: number[];
   private readonly bentNormals: THREE.Vector3[];
   private readonly bentNormalStrengths: number[];
@@ -132,6 +133,7 @@ export class GIProbeVolume {
     }
 
     this.probes = new Array(count).fill(null);
+    this.probeRevisions = new Uint32Array(count);
     this.visibility = new Array(count).fill(1);
     this.bentNormals = Array.from({ length: count }, () => new THREE.Vector3(0, 1, 0));
     this.bentNormalStrengths = new Array(count).fill(0);
@@ -196,6 +198,13 @@ export class GIProbeVolume {
     return this.probes[index] !== null;
   }
 
+  /** Monotonic generation for rejecting captures that overlapped a later invalidation. */
+  getProbeRevision(index: number): number {
+    this.assertActive();
+    this.assertIndex(index);
+    return this.probeRevisions[index];
+  }
+
   /** Invalidates one captured cell without changing the volume grid. */
   clearProbe(index: number): boolean {
     this.assertActive();
@@ -245,6 +254,7 @@ export class GIProbeVolume {
   }
 
   private clearProbeData(index: number): void {
+    this.probeRevisions[index] = (this.probeRevisions[index] + 1) >>> 0;
     this.probes[index] = null;
     const sh = this.shTexture.image.data as Float32Array;
     sh.fill(0, index * 9 * 4, (index + 1) * 9 * 4);
