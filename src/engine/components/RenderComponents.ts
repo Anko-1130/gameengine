@@ -36,6 +36,7 @@ export class InstancedMeshComponent {
   private readonly ownedGeometries = new Set<THREE.BufferGeometry>();
   private readonly ownedMaterials = new Set<THREE.Material>();
   private readonly webgpuVegetationPaths = new Set<WebGPUVegetationRenderPath>();
+  private lastGpuSyncedActiveCount = -1;
 
   constructor(
     geometry: THREE.BufferGeometry,
@@ -74,6 +75,7 @@ export class InstancedMeshComponent {
       depthFormat,
     );
     this.webgpuVegetationPaths.add(path);
+    this.lastGpuSyncedActiveCount = this.mesh.count;
     return path;
   }
 
@@ -134,6 +136,7 @@ export class InstancedMeshComponent {
 
   commit(): void {
     const hasInstanceChanges = this.matrixDirty || this.colorDirty;
+    const activeCountChanged = this.mesh.count !== this.lastGpuSyncedActiveCount;
     if (this.matrixDirty) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.computeBoundingBox();
@@ -142,11 +145,16 @@ export class InstancedMeshComponent {
     if (this.colorDirty && this.mesh.instanceColor) {
       this.mesh.instanceColor.needsUpdate = true;
     }
-    if (hasInstanceChanges && this.webgpuVegetationPaths.size > 0) {
-      const packed = packVegetationInstancedMesh(this.mesh);
-      for (const path of this.webgpuVegetationPaths) {
-        path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+    if (this.webgpuVegetationPaths.size > 0) {
+      if (hasInstanceChanges) {
+        const packed = packVegetationInstancedMesh(this.mesh);
+        for (const path of this.webgpuVegetationPaths) {
+          path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+        }
+      } else if (activeCountChanged) {
+        for (const path of this.webgpuVegetationPaths) path.setActiveInstanceCount(this.mesh.count);
       }
+      this.lastGpuSyncedActiveCount = this.mesh.count;
     }
     this.matrixDirty = false;
     this.colorDirty = false;
