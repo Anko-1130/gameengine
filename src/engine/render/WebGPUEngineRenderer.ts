@@ -193,12 +193,10 @@ export class WebGPUEngineRenderer {
       velocity,
     }));
     const sceneColor = this.scenePass.getTextureNode('output');
-    const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
-    const sceneVelocity = this.scenePass.getTextureNode('velocity');
 
     this.giPass = ssgi(sceneColor, sceneDepth, sceneNormal, this.camera);
     this.giPass.sliceCount.value = 2;
