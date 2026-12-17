@@ -96,7 +96,7 @@ export class WebGPUVegetationCanvasRenderer {
         const state = this.frameState;
         if (!state) throw new Error('WebGPU vegetation frame state was not prepared.');
         state.drawCount = this.system.encode(
-          state.scene, state.camera, frame.encoder as never,
+          state.scene, state.camera, frame.encoder,
           state.colorView, state.depthView, 'clear', state.timeSeconds,
         );
       },
@@ -156,6 +156,8 @@ export class WebGPUVegetationCanvasRenderer {
     }
     if (width === this.width && height === this.height) return;
 
+    const previousWidth = this.width;
+    const previousHeight = this.height;
     const nextDepth = this.device.createTexture({
       label: 'AETHER vegetation canvas depth target',
       size: { width, height, depthOrArrayLayers: 1 },
@@ -170,8 +172,8 @@ export class WebGPUVegetationCanvasRenderer {
       this.frameGraph.resize(width, height);
     } catch (error) {
       this.depthTexture = previousDepth;
-      this.width = previousDepth ? this.width : 0;
-      this.height = previousDepth ? this.height : 0;
+      this.width = previousWidth;
+      this.height = previousHeight;
       nextDepth.destroy();
       throw error;
     }
