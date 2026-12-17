@@ -41,6 +41,31 @@ describe('GIProbeVolume', () => {
     expect(() => volume.getInterpolationWeights(new THREE.Vector3(1, 1, 1))).toThrow();
   });
 
+  it('replaces existing SH data when a dynamic probe is recaptured', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 4 });
+    const initial = new THREE.LightProbe();
+    initial.sh.coefficients[0].set(0.2, 0.3, 0.4);
+    volume.setProbe(0, initial, { visibility: 0.9 });
+
+    const refreshed = new THREE.LightProbe();
+    refreshed.sh.coefficients[0].set(0.7, 0.6, 0.5);
+    volume.setProbe(0, refreshed, {
+      visibility: 0.35,
+      bentNormal: new THREE.Vector3(1, 0, 0),
+      bentNormalStrength: 0.8,
+    });
+
+    const sh = volume.shTexture.image.data as Float32Array;
+    const occlusion = volume.occlusionTexture.image.data as Float32Array;
+    expect(volume.readyProbeCount).toBe(1);
+    expect(sh[0]).toBeCloseTo(0.7);
+    expect(sh[1]).toBeCloseTo(0.6);
+    expect(sh[2]).toBeCloseTo(0.5);
+    expect(occlusion[3]).toBeCloseTo(0.35);
+    expect(occlusion[4]).toBeCloseTo(0.8);
+    volume.dispose();
+  });
+
   it('estimates visibility and bent normals from surrounding geometry', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3 });
     const wall = new THREE.Mesh(
