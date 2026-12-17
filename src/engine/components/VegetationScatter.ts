@@ -535,6 +535,31 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
 
     batch.setCount(accepted);
     batch.mesh.userData.aetherVegetationBudget = { baseCount: accepted, appliedScale: 1 };
+    const sourceShaderIsNativeCompatible =
+      material.onBeforeCompile === THREE.Material.prototype.onBeforeCompile &&
+      material.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey;
+    const nativeTransmissionColor = new THREE.Color(foliage?.transmissionColor ?? '#b7e58a');
+    const nativeAbsorptionColor = new THREE.Color(foliage?.absorptionColor ?? '#6f9b50');
+    batch.mesh.userData.aetherNativeVegetation = {
+      supported: sourceShaderIsNativeCompatible && !foliage?.thicknessMap,
+      wind: wind ? {
+        amplitude: windAmplitude,
+        frequency: windFrequency,
+        speed: windSpeed,
+        gust: windGust,
+        baseY: windBaseY,
+        topY: windTopY,
+      } : null,
+      foliage: foliage ? {
+        transmissionStrength: foliage.transmissionStrength ?? 0.65,
+        transmissionColor: [nativeTransmissionColor.r, nativeTransmissionColor.g, nativeTransmissionColor.b],
+        thickness: foliage.thickness ?? 0.35,
+        transmissionWrap: foliage.transmissionWrap ?? 0.3,
+        absorptionColor: [nativeAbsorptionColor.r, nativeAbsorptionColor.g, nativeAbsorptionColor.b],
+        scatteringPower: foliage.scatteringPower ?? 1.5,
+        thicknessMapUnsupported: Boolean(foliage.thicknessMap),
+      } : null,
+    };
     batch.commit();
     return batch;
   }
