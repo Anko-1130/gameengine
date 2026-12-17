@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CubeRenderTarget } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { ReflectionProbeComponent } from './ReflectionProbeComponent';
 
@@ -34,6 +35,39 @@ describe('ReflectionProbeComponent', () => {
     expect(material.envMap).toBe(probe.texture);
     probe.dispose();
     material.dispose();
+  });
+
+  it('switches between backend-native cubemap targets without losing probe settings', () => {
+    const probe = new ReflectionProbeComponent({
+      resolution: 64,
+      influenceRadius: 18,
+      boxHalfExtents: new THREE.Vector3(3, 2, 4),
+    });
+
+    probe.setBackend('webgpu');
+    expect(probe.backend).toBe('webgpu');
+    expect(probe.renderTarget).toBeInstanceOf(CubeRenderTarget);
+    expect(probe.renderTarget.width).toBe(64);
+    expect(probe.needsUpdate).toBe(true);
+
+    probe.setBackend('webgl');
+    expect(probe.backend).toBe('webgl');
+    expect(probe.renderTarget).toBeInstanceOf(THREE.WebGLCubeRenderTarget);
+    expect(probe.influenceRadius).toBe(18);
+    expect(probe.boxHalfExtents?.toArray()).toEqual([3, 2, 4]);
+    probe.dispose();
+  });
+
+  it('advances interval capture policy and round-robin consumers can preserve dirty probes', () => {
+    const probe = new ReflectionProbeComponent({ updateMode: 'interval', intervalSeconds: 1 });
+    expect(probe.shouldCapture(0.4)).toBe(true);
+    probe.markCaptured();
+    expect(probe.shouldCapture(0.5)).toBe(false);
+    expect(probe.shouldCapture(0.6)).toBe(true);
+    expect(probe.needsUpdate).toBe(true);
+    probe.markCaptured();
+    expect(probe.shouldCapture(0.1)).toBe(false);
+    probe.dispose();
   });
 
   it('does not attempt to capture after disposal', () => {
