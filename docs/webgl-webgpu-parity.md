@@ -17,7 +17,7 @@ This document compares the two renderer implementations in this repository. It i
 | Foliage | GPU culling, wind deformation, thickness-map transmission/SSS and per-light scattering | TSL wind deformation shares current positions with shadows and supplies previous-frame wind-deformed positions to the velocity MRT; approximate thickness/absorption lobe | Partial: full thickness-map/BSSRDF and per-light scattering parity remain; double-sided foliage still uses the standard drawing fallback |
 | GPU-driven drawing | WebGL instanced/culling path | Native GPU compaction plus Three.js r187 MeshletDrawingPipeline for supported opaque meshes/instanced batches; unsupported foliage/materials use the standard fallback | Partial: full foliage-path parity remains |
 | Post-processing | EffectComposer/deferred graph, SSR, GTAO, bloom, output/tone mapping, adaptive resolution | TSL RenderPipeline, SSGI, GTAO, SSR, TAA, bloom, tone mapping and adaptive resolution | Partial: different temporal and pass implementations |
-| Editor/backend lifecycle | Mature WebGL canvas lifecycle and resource cleanup | WebGPU renderer creation, resize, rendering, device-loss reinitialization, WebGL2 fallback and probe/HDR resource recreation | Partial: WebGL context-loss recovery and full cross-backend teardown parity remain |
+| Editor/backend lifecycle | WebGL context loss/restoration events with render-target resize and scene resynchronization | WebGPU device-loss reinitialization, WebGL2 fallback and probe/HDR resource recreation | Partial: full cross-backend idempotent teardown parity remains |
 
 ## A–E implementation closure checklist
 
