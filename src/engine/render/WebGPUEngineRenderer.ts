@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import type { WebGLRenderer } from 'three';
 import { MeshStandardNodeMaterial, MeshPhysicalNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
@@ -8,7 +9,6 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
   diffuseColor,
-  emissive,
   float,
   metalness,
   mrt,
@@ -213,7 +213,7 @@ export class WebGPUEngineRenderer {
     // legacy WebGL type is only retained at the TS boundary; the runtime
     // WebGPURenderer path is selected by LightProbeGenerator.isWebGLRenderer.
     this.environmentIrradiance = new EnvironmentIrradiance(
-      renderer as unknown as THREE.WebGLRenderer, this.world, true, 32, 0.18,
+      renderer as unknown as WebGLRenderer, this.world, true, 32, 0.18,
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
@@ -724,7 +724,11 @@ export class WebGPUEngineRenderer {
     material: MeshStandardNodeMaterial,
     source: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
   ): void {
-    const emission = uniform(source.emissive.clone().multiplyScalar(source.emissiveIntensity));
+    const emission = uniform(new THREE.Vector3(
+      source.emissive.r * source.emissiveIntensity,
+      source.emissive.g * source.emissiveIntensity,
+      source.emissive.b * source.emissiveIntensity,
+    ));
     material.userData.aetherBaseEmissionUniform = emission;
     material.userData.aetherBaseEmissionNode = emission;
     if (material.userData.aetherFoliageEmissiveNode) {
@@ -797,8 +801,8 @@ export class WebGPUEngineRenderer {
       return max(result, vec3(0));
     };
 
-    let irradiance = vec3(0);
-    let weightSum = float(0);
+    let irradiance: any = vec3(0);
+    let weightSum: any = float(0);
     for (let z = 0; z <= 1; z++) {
       for (let y = 0; y <= 1; y++) {
         for (let x = 0; x <= 1; x++) {
@@ -863,9 +867,11 @@ export class WebGPUEngineRenderer {
       }
       if (nodeMaterial.userData.aetherBaseEmissionUniform && 'emissive' in source) {
         const pbrSource = source as THREE.MeshStandardMaterial;
-        nodeMaterial.userData.aetherBaseEmissionUniform.value
-          .copy(pbrSource.emissive)
-          .multiplyScalar(pbrSource.emissiveIntensity);
+        nodeMaterial.userData.aetherBaseEmissionUniform.value.set(
+          pbrSource.emissive.r * pbrSource.emissiveIntensity,
+          pbrSource.emissive.g * pbrSource.emissiveIntensity,
+          pbrSource.emissive.b * pbrSource.emissiveIntensity,
+        );
       }
       this.attachProbeVolumeLighting(material);
       return material;
