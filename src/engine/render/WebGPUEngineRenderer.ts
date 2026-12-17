@@ -210,6 +210,8 @@ export class WebGPUEngineRenderer {
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private giProbeVolume: GIProbeVolume | null = null;
   private dynamicProbeCaptureGeneration = 0;
+  private dynamicProbeRefreshInFlight = false;
+  private dynamicProbeRefreshPending = false;
   private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
@@ -252,7 +254,10 @@ export class WebGPUEngineRenderer {
     this.transformControls.addEventListener('dragging-changed', event => {
       this.controls.enabled = !(event as { value: boolean }).value;
     });
-    this.transformControls.addEventListener('objectChange', () => this.commitTransform());
+    this.transformControls.addEventListener('objectChange', () => {
+      this.commitTransform();
+      this.notifyDynamicObjectsMoved();
+    });
     this.world.add(this.transformControls.getHelper());
 
     this.world.add(new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.35));
@@ -1222,6 +1227,13 @@ export class WebGPUEngineRenderer {
 
     const volume = this.giProbeVolume;
     if (!volume || volume.isDisposed) return;
+    if (this.dynamicProbeRefreshInFlight) {
+      this.dynamicProbeRefreshPending = true;
+      return;
+    }
+
+    this.dynamicProbeRefreshInFlight = true;
+    this.dynamicProbeRefreshPending = false;
     const generation = ++this.dynamicProbeCaptureGeneration;
     const helper = this.transformControls.getHelper();
     const previousVisible = helper.visible;
@@ -1236,20 +1248,32 @@ export class WebGPUEngineRenderer {
       helper.visible = previousVisible;
     }
 
+    const captures: Promise<void>[] = [];
     for (let index = 0; index < volume.probeCount; index++) {
       const position = volume.getProbePosition(index);
-      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
-        .then(probe => {
-          if (!probe) return;
-          this.world.remove(probe);
-          if (generation !== this.dynamicProbeCaptureGeneration ||
-              this.giProbeVolume !== volume || volume.isDisposed || this.disposed) return;
-          volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
-        })
-        .catch(() => {
-          // Keep the last valid SH sample if a dynamic recapture fails.
-        });
+      captures.push(
+        this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+          .then(probe => {
+            if (!probe) return;
+            this.world.remove(probe);
+            if (generation !== this.dynamicProbeCaptureGeneration ||
+                this.giProbeVolume !== volume || volume.isDisposed || this.disposed) return;
+            volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
+          })
+          .catch(() => {
+            // Keep the last valid SH sample if a dynamic recapture fails.
+          }),
+      );
     }
+
+    void Promise.all(captures).finally(() => {
+      this.dynamicProbeRefreshInFlight = false;
+      if (this.dynamicProbeRefreshPending && !this.disposed &&
+          this.giProbeVolume && !this.giProbeVolume.isDisposed) {
+        this.dynamicProbeRefreshPending = false;
+        this.notifyDynamicObjectsMoved();
+      }
+    });
   }
 
   async captureDynamicGI(): Promise<boolean> {
