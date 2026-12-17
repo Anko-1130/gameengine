@@ -117,6 +117,14 @@ interface NativeVegetationMetadata {
   } | null;
 }
 
+interface FogLocalLightUniforms {
+  position: any;
+  direction: any;
+  color: any;
+  parameters: any;
+  isSpot: any;
+}
+
 interface WindMotionRecord {
   geometry: THREE.BufferGeometry;
   basePositions: Float32Array;
@@ -192,6 +200,14 @@ export class WebGPUEngineRenderer {
   private readonly fogLightDirection = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightDirection.clone());
   private readonly fogLightColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightColor));
   private readonly fogAmbientColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.color));
+  private readonly fogLocalLights: FogLocalLightUniforms[] = Array.from({ length: 4 }, () => ({
+    position: uniform(new THREE.Vector3()),
+    direction: uniform(new THREE.Vector3(0, -1, 0)),
+    color: uniform(new THREE.Color(0x000000)),
+    parameters: uniform(new THREE.Vector4(0, 0, 0, 0)),
+    isSpot: uniform(0),
+  }));
+
   private readonly volumetricLayer = 10;
   private fogSettings: VolumetricFogSettings = validateVolumetricFogSettings({
     ...DEFAULT_VOLUMETRIC_FOG_SETTINGS,
@@ -356,7 +372,28 @@ export class WebGPUEngineRenderer {
       const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
       const directional = this.fogLightColor.mul(phase).mul(0.75).mul((this.csm as any).r);
-      return this.fogAmbientColor.mul(0.12).add(directional);
+      let localScattering: any = vec3(0);
+      for (const light of this.fogLocalLights) {
+        const toLight = light.position.sub(positionRay);
+        const distanceSquared = toLight.dot(toLight).max(1);
+        const distance = distanceSquared.sqrt();
+        const lightDirection = toLight.div(distance);
+        const rangeFalloff = float(1).sub(distance.div(light.parameters.y.max(1))).clamp(0, 1);
+        const hasRange = step(float(0.0001), light.parameters.y);
+        const rangeAttenuation = mix(float(1), rangeFalloff.mul(rangeFalloff), hasRange);
+        const inverseSquare = float(1).div(distanceSquared);
+        const coneCosine = light.direction.dot(lightDirection.negate());
+        const coneAttenuation = coneCosine.sub(light.parameters.w)
+          .div(light.parameters.z.sub(light.parameters.w).max(float(0.0001)))
+          .clamp(0, 1);
+        const spotAttenuation = mix(float(1), coneAttenuation.mul(coneAttenuation), light.isSpot);
+        const localPhase = rayDirection.negate().dot(lightDirection).max(0).mul(0.65).add(0.35)
+          .mul(this.fogPhaseIntensity);
+        const contribution = light.color.mul(light.parameters.x)
+          .mul(rangeAttenuation).mul(inverseSquare).mul(spotAttenuation).mul(localPhase);
+        localScattering = localScattering.add(contribution);
+      }
+      return this.fogAmbientColor.mul(0.12).add(directional).add(localScattering);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
     this.volumeMesh.name = 'AETHER WebGPU Volumetric Fog';
@@ -570,6 +607,7 @@ export class WebGPUEngineRenderer {
     this.world.updateMatrixWorld(true);
     this.sunDirection.value.copy(this.sun.position).normalize();
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
+    this.updateVolumetricLocalLights();
     this.controls.update();
     if (this.volumetricFogEnabled) {
       this.volumeMesh.position.copy(this.camera.position);
@@ -860,6 +898,48 @@ export class WebGPUEngineRenderer {
       const light = object as THREE.SpotLight;
       if (light.isSpotLight && light.castShadow) configureWebGPUSpotLightShadow(light);
     });
+  }
+
+  private updateVolumetricLocalLights(): void {
+    const candidates: Array<{
+      light: THREE.PointLight | THREE.SpotLight;
+      intensity: number;
+      distance: number;
+    }> = [];
+    this.world.traverse(object => {
+      const light = object as THREE.PointLight | THREE.SpotLight;
+      if (!light.visible || !light.castShadow && !light.isPointLight && !light.isSpotLight) return;
+      if (light.isSpotLight || light.isPointLight) {
+        if (light.intensity > 0) candidates.push({ light, intensity: light.intensity, distance: light.distance });
+      }
+    });
+    candidates.sort((a, b) => b.intensity - a.intensity);
+    for (let index = 0; index < this.fogLocalLights.length; index++) {
+      const slot = this.fogLocalLights[index];
+      const entry = candidates[index];
+      if (!entry) {
+        slot.color.value.setRGB(0, 0, 0);
+        slot.parameters.value.set(0, 0, 0, 0);
+        slot.isSpot.value = 0;
+        continue;
+      }
+      const light = entry.light;
+      light.getWorldPosition(slot.position.value);
+      slot.color.value.copy(light.color);
+      const spot = light.isSpotLight ? light as THREE.SpotLight : null;
+      if (spot) {
+        const targetPosition = spot.target.getWorldPosition(new THREE.Vector3());
+        slot.direction.value.copy(targetPosition.sub(slot.position.value)).normalize();
+        const outer = Math.cos(spot.angle);
+        const inner = Math.cos(spot.angle * (1 - spot.penumbra));
+        slot.parameters.value.set(entry.intensity, entry.distance, inner, outer);
+        slot.isSpot.value = 1;
+      } else {
+        slot.direction.value.set(0, -1, 0);
+        slot.parameters.value.set(entry.intensity, entry.distance, 1, -1);
+        slot.isSpot.value = 0;
+      }
+    }
   }
 
   private updatePreviousFoliagePositions(timeSeconds: number): void {
