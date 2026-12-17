@@ -56,7 +56,8 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] Scene MRT, TAA, bloom and adaptive render scale.
 - [x] Connect Three.js r187 MeshletDrawingPipeline to the production WebGPU scene path for supported opaque meshes and instanced batches; unsupported foliage/materials retain the standard fallback.
 - [x] WebGPU device-loss recovery: recreate the WebGPU renderer on the existing canvas, fall back to a React-remounted WebGL2 canvas if reinitialization fails, and rebuild reflection-probe/HDR resources.
-- [ ] WebGL context-loss recovery and full idempotent resource-teardown parity across both backends.
+- [x] WebGL context-loss/restoration handling with renderer reset, resize and scene resynchronization.
+- [ ] Full idempotent resource-teardown parity across both backends.
 - [ ] Explicit unsupported-material fallback that preserves the WebGL path without silently dropping custom shader behavior.
 
 ## Completion rules
