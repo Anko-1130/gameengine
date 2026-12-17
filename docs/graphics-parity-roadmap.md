@@ -22,6 +22,7 @@ Implemented in this path:
 - Scene MRT outputs for color, diffuse, packed normals, metal/roughness, and motion vectors.
 - Screen-space GI, GTAO, SSR, temporal reprojection AA, and bloom in a single TSL pipeline.
 - Four practical CSM cascades with cross-fade, using a 2K per-cascade upper bound to keep depth-buffer memory controlled (mobile profile can use 1K).
+- Runtime SH irradiance probe volumes: 9-coefficient L2 SH, 8-corner trilinear interpolation, availability masks, scalar visibility, bent-normal leak reduction, automatic one-capture-per-frame population, asynchronous cubemap readback, and environment/local probe capture. The editor automatically creates and populates a probe volume when this backend reports support.
 - Height-aware volumetric fog using a depth-clipped VolumeNodeMaterial ray march, Bayer dithering, a downsampled/blurred volume pass, and adjustable density, base height, falloff, anisotropy and sample count. The editor exposes a VOLUMETRICS toggle.
 - Rayleigh/Mie SkyMesh atmosphere with procedural clouds and HDR environment loading.
 - Instanced foliage deformation in TSL, with the same deformation expression used for the shadow position. Thickness/absorption-based leaf transmission is approximated through a directional emissive lobe. This is not a full BSSRDF port.
@@ -31,7 +32,7 @@ Implemented in this path:
 
 | Area | WebGPU status | Remaining work |
 | --- | --- | --- |
-| GI | SSGI screen-space approximation is integrated | Spatial probe-volume sampling/capture and baked SH integration; dynamic capture/streaming; world-space higher-order transport |
+| GI | SSGI plus runtime SH probe-volume interpolation/capture and environment irradiance capture are integrated | GPU image parity and capture validation, persistent WebGPU bake import/export UI, dynamic invalidation/re-capture policy, world-space higher-order transport |
 | Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, dithering and downsampled blur | CSM/PCSS shadow sampling, local-light shadow atlas, dedicated temporal depth history/reprojection, volumetric cloud/lighting coupling, GPU validation |
 | Reflections | SSR and global HDR environment are integrated | Local reflection probes, PMREM probe blending/box projection, temporal specular filtering |
 | Atmosphere | SkyMesh Rayleigh/Mie sky and clouds are integrated | Port the existing LUT-based atmosphere and its calibrated parameters; validate cloud/shadow coupling and horizon/sun transitions |

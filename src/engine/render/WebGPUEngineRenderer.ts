@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { MeshStandardNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
+import type { WebGLRenderer } from 'three';
+import { MeshStandardNodeMaterial, MeshPhysicalNodeMaterial, VolumeNodeMaterial } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
@@ -15,7 +16,14 @@ import {
   normalLocal,
   normalWorld,
   positionLocal,
+  positionWorld,
   uniform,
+  texture,
+  mix,
+  step,
+  floor,
+  min,
+  max,
   output,
   packNormalToRGB,
   pass,
@@ -53,6 +61,9 @@ import {
 } from '../components/RenderComponents';
 import { TerrainComponent } from '../components/TerrainComponent';
 import type { RenderProfile, RenderQuality } from './Renderer';
+import { GIProbeVolume } from './GIProbeVolume';
+import { GICaptureScheduler } from './GICaptureScheduler';
+import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -67,7 +78,8 @@ export interface WebGPURenderCapabilities {
   supportsVolumetricFog: true;
   supportsVolumetricTemporalHistory: false;
   supportsVolumetricShadowing: false;
-  supportsSpatialGIProbes: false;
+  supportsSpatialGIProbes: true;
+  supportsGIProbeCapture: true;
   supportsLocalReflectionProbes: false;
   supportsFoliageSubsurface: false;
   supportsCustomGLSLMaterials: false;
@@ -128,7 +140,8 @@ export class WebGPUEngineRenderer {
     supportsVolumetricFog: true,
     supportsVolumetricTemporalHistory: false,
     supportsVolumetricShadowing: false,
-    supportsSpatialGIProbes: false,
+    supportsSpatialGIProbes: true,
+    supportsGIProbeCapture: true,
     supportsLocalReflectionProbes: false,
     supportsFoliageSubsurface: false,
     supportsCustomGLSLMaterials: false,
@@ -183,6 +196,10 @@ export class WebGPUEngineRenderer {
   private frameIndex = 0;
   private disposed = false;
   private readonly environmentTextures = new Set<THREE.Texture>();
+  private readonly giCaptureScheduler = new GICaptureScheduler();
+  private readonly environmentIrradiance: EnvironmentIrradiance;
+  private giProbeVolume: GIProbeVolume | null = null;
+  private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
@@ -193,6 +210,12 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    // EnvironmentIrradiance uses the renderer's common readback API. The
+    // legacy WebGL type is only retained at the TS boundary; the runtime
+    // WebGPURenderer path is selected by LightProbeGenerator.isWebGLRenderer.
+    this.environmentIrradiance = new EnvironmentIrradiance(
+      renderer as unknown as WebGLRenderer, this.world, true, 32, 0.18,
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
     this.renderer.toneMappingExposure = profile.exposure;
@@ -469,6 +492,7 @@ export class WebGPUEngineRenderer {
 
   render(deltaSeconds = 0): void {
     this.assertLive();
+    if (this.giProbeVolume?.isDisposed) this.setGIProbeVolume(null, false);
     if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
       this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
       this.windTime.value = this.elapsedSeconds;
@@ -482,6 +506,7 @@ export class WebGPUEngineRenderer {
     }
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
+    void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
     this.frameIndex++;
   }
@@ -687,32 +712,193 @@ export class WebGPUEngineRenderer {
       const attenuation = directionalLobe.add(wrapped.mul(0.25))
         .mul(foliage.transmissionStrength)
         .mul(absorption);
-      material.emissiveNode = transmission.mul(attenuation);
+      material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation);
     }
 
+    this.initializeNodeMaterial(material, source);
     material.name = source.name ? source.name + ' [AETHER WebGPU Foliage]' : 'AETHER WebGPU Foliage';
     material.userData.aetherNativeVegetation = true;
     cache.set(source, material);
     return material;
   }
 
+  private initializeNodeMaterial(
+    material: MeshStandardNodeMaterial,
+    source: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+  ): void {
+    const emission = uniform(new THREE.Vector3(
+      source.emissive.r * source.emissiveIntensity,
+      source.emissive.g * source.emissiveIntensity,
+      source.emissive.b * source.emissiveIntensity,
+    ));
+    material.userData.aetherBaseEmissionUniform = emission;
+    material.userData.aetherBaseEmissionNode = emission;
+    if (material.userData.aetherFoliageEmissiveNode) {
+      material.userData.aetherBaseEmissionNode = add(
+        emission,
+        material.userData.aetherFoliageEmissiveNode,
+      );
+    }
+    this.attachProbeVolumeLighting(material);
+  }
+
+  private attachProbeVolumeLighting(material: THREE.Material): void {
+    if (!(material instanceof MeshStandardNodeMaterial)) return;
+    const baseEmission = material.userData.aetherBaseEmissionNode as any;
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) {
+      material.emissiveNode = baseEmission ?? null;
+      material.needsUpdate = true;
+      return;
+    }
+    const probeIrradiance = this.probeVolumeLightingNode ?? this.buildGIProbeIrradianceNode(volume);
+    this.probeVolumeLightingNode = probeIrradiance;
+    const diffuseFill = probeIrradiance
+      .mul(diffuseColor.rgb)
+      .mul(float(1).sub(metalness))
+      .mul(0.31830988618 * 0.35);
+    material.emissiveNode = baseEmission ? add(baseEmission, diffuseFill) : diffuseFill;
+    material.needsUpdate = true;
+  }
+
+  /**
+   * Per-pixel L2 SH probe interpolation. The two DataTextures intentionally
+   * match GIProbeVolume's stable nine-coefficient and two-texel probe layout.
+   * Eight-cell trilinear interpolation is weighted by visibility and bent
+   * normals, so missing probes and wall-adjacent probes do not leak light.
+   */
+  private buildGIProbeIrradianceNode(volume: GIProbeVolume): any {
+    const sh = texture(volume.shTexture);
+    const occlusion = texture(volume.occlusionTexture);
+    const boundsMin = uniform(volume.bounds.min.clone());
+    const boundsMax = uniform(volume.bounds.max.clone());
+    const resolution = uniform(volume.resolution.clone());
+    const extent = boundsMax.sub(boundsMin);
+    const safeExtent = max(extent, vec3(0.0001));
+    const normalized = positionWorld.sub(boundsMin).div(safeExtent);
+    const inside = step(0, normalized.x).mul(step(normalized.x, 1))
+      .mul(step(0, normalized.y)).mul(step(normalized.y, 1))
+      .mul(step(0, normalized.z)).mul(step(normalized.z, 1));
+    const grid = normalized.mul(resolution.sub(1));
+    const baseCell = min(floor(grid), resolution.sub(2)).max(vec3(0));
+    const fraction = grid.sub(baseCell).clamp(0, 1);
+
+    const evaluateSH = (normal: any, probeIndex: any): any => {
+      const row = probeIndex.add(0.5).div(volume.probeCount);
+      const coefficients: any[] = [];
+      for (let coefficient = 0; coefficient < 9; coefficient++) {
+        coefficients.push(sh.sample(vec2((coefficient + 0.5) / 9, row)).rgb);
+      }
+      const x = normal.x;
+      const y = normal.y;
+      const z = normal.z;
+      let result = coefficients[0].mul(0.886227);
+      result = result.add(coefficients[1].mul(y).mul(2 * 0.511664));
+      result = result.add(coefficients[2].mul(z).mul(2 * 0.511664));
+      result = result.add(coefficients[3].mul(x).mul(2 * 0.511664));
+      result = result.add(coefficients[4].mul(x.mul(y)).mul(2 * 0.429043));
+      result = result.add(coefficients[5].mul(y.mul(z)).mul(2 * 0.429043));
+      result = result.add(coefficients[6].mul(z.mul(z).mul(0.743125).sub(0.247708)));
+      result = result.add(coefficients[7].mul(x.mul(z)).mul(2 * 0.429043));
+      result = result.add(coefficients[8].mul(x.mul(x).sub(y.mul(y))).mul(0.429043));
+      return max(result, vec3(0));
+    };
+
+    let irradiance: any = vec3(0);
+    let weightSum: any = float(0);
+    for (let z = 0; z <= 1; z++) {
+      for (let y = 0; y <= 1; y++) {
+        for (let x = 0; x <= 1; x++) {
+          const corner = baseCell.add(vec3(x, y, z));
+          const wx = x === 1 ? fraction.x : float(1).sub(fraction.x);
+          const wy = y === 1 ? fraction.y : float(1).sub(fraction.y);
+          const wz = z === 1 ? fraction.z : float(1).sub(fraction.z);
+          const trilinear = wx.mul(wy).mul(wz);
+          const probeIndex = corner.x.add(
+            resolution.x.mul(corner.y.add(resolution.y.mul(corner.z))),
+          );
+          const row = probeIndex.add(0.5).div(volume.probeCount);
+          const visibilityData = occlusion.sample(vec2(0.25, row));
+          const availabilityData = occlusion.sample(vec2(0.75, row));
+          const bentNormal = visibilityData.rgb.mul(2).sub(1).normalize();
+          const probePosition = boundsMin.add(corner.div(resolution.sub(1)).mul(extent));
+          const toSurface = positionWorld.sub(probePosition).add(vec3(0.00001)).normalize();
+          const bentStrength = availabilityData.r;
+          const directionalVisibility = mix(
+            float(1),
+            max(bentNormal.dot(toSurface), float(0.05)),
+            float(volume.leakReduction).mul(bentStrength),
+          );
+          const scalarVisibility = mix(float(1), visibilityData.a, volume.leakReduction);
+          const valid = step(0.5, availabilityData.a);
+          const weight = trilinear.mul(directionalVisibility).mul(scalarVisibility).mul(valid);
+          irradiance = irradiance.add(evaluateSH(normalWorld.normalize(), probeIndex).mul(weight));
+          weightSum = weightSum.add(weight);
+        }
+      }
+    }
+    return irradiance.div(max(weightSum, float(0.0001)))
+      .mul(inside)
+      .mul(0.31830988618);
+  }
+
   private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
     let material = cache.get(source);
     if (material) {
+      const nodeMaterial = material as MeshStandardNodeMaterial & {
+        positionNode?: any;
+        castShadowPositionNode?: any;
+        normalNode?: any;
+        emissiveNode?: any;
+        userData: Record<string, any>;
+      };
+      const preservedNodes = {
+        positionNode: nodeMaterial.positionNode,
+        castShadowPositionNode: nodeMaterial.castShadowPositionNode,
+        normalNode: nodeMaterial.normalNode,
+        emissiveNode: nodeMaterial.emissiveNode,
+      };
+      const preservedData = { ...nodeMaterial.userData };
       material.copy(source);
+      Object.assign(nodeMaterial, preservedNodes);
+      nodeMaterial.userData = { ...nodeMaterial.userData, ...preservedData };
       const hasCustomShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
         source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
       if (hasCustomShader) {
         material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
         material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
       }
+      if (nodeMaterial.userData.aetherBaseEmissionUniform && 'emissive' in source) {
+        const pbrSource = source as THREE.MeshStandardMaterial;
+        nodeMaterial.userData.aetherBaseEmissionUniform.value.set(
+          pbrSource.emissive.r * pbrSource.emissiveIntensity,
+          pbrSource.emissive.g * pbrSource.emissiveIntensity,
+          pbrSource.emissive.b * pbrSource.emissiveIntensity,
+        );
+      }
+      this.attachProbeVolumeLighting(material);
       return material;
     }
-    material = source.clone();
-    const customShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+
+    const hasCustomShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
       source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
-    if (customShader) {
+    if (hasCustomShader) {
       this.unsupported.set(source.uuid, 'Custom onBeforeCompile GLSL was not ported to TSL; standard PBR properties are retained.');
+    }
+    if (source instanceof THREE.MeshPhysicalMaterial) {
+      const node = new MeshPhysicalNodeMaterial();
+      node.copy(source);
+      material = node;
+      this.initializeNodeMaterial(node, source);
+    } else if (source instanceof THREE.MeshStandardMaterial) {
+      const node = new MeshStandardNodeMaterial();
+      node.copy(source);
+      material = node;
+      this.initializeNodeMaterial(node, source);
+    } else {
+      material = source.clone();
+    }
+    if (hasCustomShader) {
       material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
       material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
     }
@@ -747,6 +933,11 @@ export class WebGPUEngineRenderer {
     this.world.environment = hdr;
     this.environmentTextures.add(hdr);
     this.world.environmentIntensity = this.environmentGIEnabled ? 1 : 0;
+    try {
+      await this.environmentIrradiance.updateFromTexture(hdr);
+    } catch (error) {
+      this.unsupported.set('EnvironmentIrradiance', error instanceof Error ? error.message : 'Environment SH capture failed.');
+    }
   }
 
   private updateSkySun(elevation: number, azimuth: number): void {
@@ -795,9 +986,49 @@ export class WebGPUEngineRenderer {
     if (!this.volumetricFogEnabled) this.world.fog = new THREE.FogExp2(next.color, 0.0018);
   }
 
-  setGIProbeVolume(_volume: unknown, _captureMissing = true): void {
+  setGIProbeVolume(volume: GIProbeVolume | null, captureMissing = true): void {
     this.assertLive();
-    this.unsupported.set('GIProbeVolume', 'Spatial probe-volume interpolation is not ported to TSL yet; screen-space multi-bounce approximation remains active.');
+    this.giProbeVolume = volume;
+    this.probeVolumeLightingNode = volume && !volume.isDisposed
+      ? this.buildGIProbeIrradianceNode(volume)
+      : null;
+    this.unsupported.delete('GIProbeVolume');
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) this.attachProbeVolumeLighting(material);
+    }
+    if (!volume || !captureMissing || volume.isDisposed) return;
+
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    const occluders: THREE.Object3D[] = [];
+    try {
+      helper.visible = false;
+      this.world.updateMatrixWorld(true);
+      this.world.traverseVisible(object => {
+        if ((object as THREE.Mesh).isMesh) occluders.push(object);
+      });
+    } finally {
+      helper.visible = previousVisible;
+    }
+
+    for (let index = 0; index < volume.probeCount; index++) {
+      if (volume.hasProbe(index)) continue;
+      const position = volume.getProbePosition(index);
+      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+        .then(probe => {
+          if (!probe) return;
+          if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
+          }
+          this.world.remove(probe);
+          this.world.updateMatrixWorld(true);
+          volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
+        })
+        .catch(() => {
+          // Keep missing probes transparent; the shader blends only valid neighbors.
+        });
+    }
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
@@ -810,15 +1041,43 @@ export class WebGPUEngineRenderer {
   }
 
   async captureDynamicGI(): Promise<boolean> {
-    return false;
+    this.assertLive();
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.updateFromScene(this.world);
+    } finally {
+      helper.visible = previousVisible;
+    }
   }
 
-  requestLocalGICapture(): Promise<null> {
-    return Promise.resolve(null);
+  requestLocalGICapture(
+    position: THREE.Vector3,
+    radius: number,
+    resolution = 32,
+  ): Promise<THREE.LightProbe | null> {
+    const capturePosition = position.clone();
+    return this.giCaptureScheduler.enqueue(() => this.captureLocalGI(capturePosition, radius, resolution));
+  }
+
+  private async captureLocalGI(
+    position: THREE.Vector3,
+    radius: number,
+    resolution: number,
+  ): Promise<THREE.LightProbe | null> {
+    const helper = this.transformControls.getHelper();
+    const previousVisible = helper.visible;
+    helper.visible = false;
+    try {
+      return await this.environmentIrradiance.captureLocalProbe(position, radius, resolution, this.world);
+    } finally {
+      helper.visible = previousVisible;
+    }
   }
 
   get pendingGICaptures(): number {
-    return 0;
+    return this.giCaptureScheduler.pendingCount;
   }
 
   get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
@@ -845,6 +1104,8 @@ export class WebGPUEngineRenderer {
     this.transformControls.dispose();
     this.controls.dispose();
     this.pipeline.dispose();
+    this.giCaptureScheduler.dispose();
+    this.environmentIrradiance.dispose();
     this.volumeMesh.geometry.dispose();
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
