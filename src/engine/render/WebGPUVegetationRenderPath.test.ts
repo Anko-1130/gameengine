@@ -3,24 +3,30 @@ import * as THREE from 'three';
 import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 function makeFakeDevice() {
-  const writes: Array<{ buffer: unknown; offset: number; length: number }> = [];
+  const writes: Array<{ buffer: unknown; offset: number; length: number; firstValue: number }> = [];
+  const bindGroups: Array<{ entries: Array<{ binding: number }> }> = [];
+  const shaderCodes: string[] = [];
   const calls: string[] = [];
   const buffer = () => ({ destroy: vi.fn() });
   const device = {
     queue: {
       writeBuffer: (target: unknown, offset: number, data: ArrayBufferView) => {
-        writes.push({ buffer: target, offset, length: data.byteLength });
+        writes.push({ buffer: target, offset, length: data.byteLength, firstValue: Number((data as unknown as { [index: number]: number })[0] ?? 0) });
       },
       submit: vi.fn(() => calls.push('submit')),
     },
     createBuffer: vi.fn(() => buffer()),
     createShaderModule: vi.fn(({ code }: { code: string }) => {
       expect(code).toContain(code.includes('@vertex') ? '@vertex' : '@compute');
+      shaderCodes.push(code);
       return { code };
     }),
     createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({ kind: 'compute-layout' }) })),
     createRenderPipeline: vi.fn(() => ({ getBindGroupLayout: () => ({ kind: 'render-layout' }) })),
-    createBindGroup: vi.fn(() => ({})),
+    createBindGroup: vi.fn((descriptor: { entries: Array<{ binding: number }> }) => {
+      bindGroups.push(descriptor);
+      return {};
+    }),
     createCommandEncoder: () => ({
       beginComputePass: () => ({
         setPipeline: () => calls.push('compute-pipeline'),
@@ -39,11 +45,11 @@ function makeFakeDevice() {
       finish: () => ({ commandBuffer: true }),
     }),
   };
-  return { device, calls, writes };
+  return { device, calls, writes, bindGroups, shaderCodes };
 }
 
 function makeMesh(): THREE.InstancedMesh {
-  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  const geometry = new THREE.PlaneGeometry(1, 1);
   const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 4);
   mesh.count = 2;
   mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(1, 2, 3));
@@ -89,6 +95,9 @@ describe('WebGPUVegetationRenderPath', () => {
       {},
       new THREE.Matrix4(),
       new THREE.Matrix4().makeTranslation(10, 0, 0),
+      2,
+      'clear',
+      8.5,
     );
     expect(fake.calls).toEqual([
       'compute-pipeline', 'compute-bind-group', 'dispatch:1', 'compute-end',
@@ -97,9 +106,22 @@ describe('WebGPUVegetationRenderPath', () => {
     ]);
     expect(fake.writes.some(write => write.length === 96)).toBe(true);
     expect(fake.writes.some(write => write.length === 192)).toBe(true);
+    expect(fake.writes.some(write => write.length === 80)).toBe(true);
+    expect(fake.writes.some(write => write.length === 4 && write.firstValue === 8.5)).toBe(true);
+    expect(fake.bindGroups.at(-1)?.entries.map(entry => entry.binding)).toEqual([0, 1, 2, 3, 4]);
+    expect(fake.shaderCodes.some(code => code.includes('workgroupBarrier') && code.includes('atomicCompareExchangeWeak'))).toBe(true);
+    expect(fake.shaderCodes.some(code => code.includes('deformation.wind1.w') && code.includes('deformation.foliage2.z'))).toBe(true);
     path.dispose();
     path.dispose();
     mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  });
+
+  it('rejects grouped material geometry instead of silently drawing it with one material', () => {
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 2);
+    expect(() => packVegetationInstancedMesh(mesh)).toThrow(/Grouped vegetation geometry/);
+    geometry.dispose();
     (mesh.material as THREE.Material).dispose();
   });
 
