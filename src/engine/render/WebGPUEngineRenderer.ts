@@ -487,7 +487,7 @@ export class WebGPUEngineRenderer {
           renderable.castShadow = true;
           renderable.receiveShadow = true;
           const sourceMaterials = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
-          const vegetation = renderable.isInstancedMesh
+          const vegetation = renderable instanceof THREE.InstancedMesh
             ? renderable.userData.aetherNativeVegetation as NativeVegetationMetadata | undefined
             : undefined;
           const webgpuMaterials = sourceMaterials.map(material =>
