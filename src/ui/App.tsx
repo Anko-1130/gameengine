@@ -284,10 +284,8 @@ export default function App() {
               if (giVolume && !giVolume.isDisposed) fallback.setGIProbeVolume(giVolume, false);
               configureRenderer(fallback);
               if (environmentSnapshot) {
-                const fallbackEnvironment = environmentSnapshot.clone();
-                fallback.world.environment = fallbackEnvironment;
+                await fallback.setEnvironmentTexture(environmentSnapshot.clone(), showEnvironmentAsBackground);
                 fallback.world.environmentIntensity = environmentIntensity;
-                if (showEnvironmentAsBackground) fallback.world.background = fallbackEnvironment;
               }
               fallback.selectEntity(engine.scene.entities.get(hero.id));
               resizeHandler?.();
