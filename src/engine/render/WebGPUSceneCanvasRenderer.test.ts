@@ -62,7 +62,7 @@ describe('WebGPUSceneCanvasRenderer', () => {
     const opaque = scene.createEntity('Opaque mesh');
     opaque.add(new Transform()).position.set(1, 0, 0);
     scene.setParent(opaque.id, parent.id);
-    const geometry = new THREE.BoxGeometry(2, 2, 2);
+    const geometry = new THREE.PlaneGeometry(2, 2);
     const material = new THREE.MeshStandardMaterial({ color: '#8b9a75', roughness: 0.72 });
     opaque.add(new MeshComponent(geometry, material));
 
