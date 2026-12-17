@@ -285,7 +285,7 @@ export class WebGPUEngineRenderer {
   private dynamicProbeCaptureGeneration = 0;
   private dynamicProbeRefreshInFlight = false;
   private dynamicProbeRefreshPending = false;
-  private deviceLostHandler: ((info: { api: string; message: string; reason?: string }) => void) | null = null;
+  private deviceLostHandler: ((info: { api: string; message: string; reason?: string | null }) => void) | null = null;
   private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
   private readonly previousWindTime = uniform(0);
@@ -650,7 +650,7 @@ export class WebGPUEngineRenderer {
   }
 
   setDeviceLostHandler(
-    handler: ((info: { api: string; message: string; reason?: string }) => void) | null,
+    handler: ((info: { api: string; message: string; reason?: string | null }) => void) | null,
   ): void {
     this.assertLive();
     this.deviceLostHandler = handler;
