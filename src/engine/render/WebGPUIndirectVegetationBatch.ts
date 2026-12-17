@@ -44,7 +44,11 @@ export class WebGPUIndirectVegetationBatch {
   private lastActiveCount = -1;
   private disposed = false;
 
-  constructor(source: THREE.InstancedMesh, material: THREE.Material) {
+  constructor(
+    source: THREE.InstancedMesh,
+    material: THREE.Material,
+    displaySource: THREE.InstancedMesh = source,
+  ) {
     if (!source.isInstancedMesh || source.instanceMatrix.count < 1) {
       throw new RangeError('GPU indirect vegetation requires a non-empty InstancedMesh capacity.');
     }
@@ -55,7 +59,7 @@ export class WebGPUIndirectVegetationBatch {
     this.source = source;
     this.capacity = source.instanceMatrix.count;
 
-    const sourceGeometry = source.geometry.clone();
+    const sourceGeometry = displaySource.geometry;
     if (!sourceGeometry.boundingSphere) sourceGeometry.computeBoundingSphere();
     const sphere = sourceGeometry.boundingSphere;
     if (!sphere || !Number.isFinite(sphere.radius) || sphere.radius < 0) {
@@ -76,7 +80,6 @@ export class WebGPUIndirectVegetationBatch {
     }
     const indexCount = sourceGeometry.index?.count ?? 0;
     if (!Number.isSafeInteger(indexCount) || indexCount < 1) {
-      sourceGeometry.dispose();
       throw new Error('GPU indirect vegetation requires a valid indexed draw range.');
     }
 
@@ -132,7 +135,7 @@ export class WebGPUIndirectVegetationBatch {
       });
     })().compute(this.capacity);
 
-    this.mesh = source.clone();
+    this.mesh = displaySource.clone();
     this.mesh.geometry = sourceGeometry;
     this.mesh.material = material;
     this.mesh.instanceMatrix = this.compactedMatrices as unknown as THREE.InstancedMesh['instanceMatrix'];
@@ -156,15 +159,8 @@ export class WebGPUIndirectVegetationBatch {
 
     this.updateSourceData();
     this.source.updateWorldMatrix(true, false);
-    this.mesh.position.copy(this.source.position);
-    this.mesh.quaternion.copy(this.source.quaternion);
-    this.mesh.scale.copy(this.source.scale);
-    this.mesh.matrix.copy(this.source.matrix);
-    this.mesh.matrixWorld.copy(this.source.matrixWorld);
-    this.mesh.matrixWorldNeedsUpdate = false;
-
+    this.mesh.updateWorldMatrix(true, false);
     this.worldMatrix.value.copy(this.mesh.matrixWorld);
-    this.mesh.matrixWorld.decompose(this.scratchCenter, this.mesh.quaternion, this.scratchScale);
     const matrixElements = this.mesh.matrixWorld.elements;
     const scaleX = Math.hypot(matrixElements[0], matrixElements[1], matrixElements[2]);
     const scaleY = Math.hypot(matrixElements[4], matrixElements[5], matrixElements[6]);
@@ -198,7 +194,6 @@ export class WebGPUIndirectVegetationBatch {
     if (this.disposed) return;
     this.disposed = true;
     this.computeNode.dispose?.();
-    this.mesh.geometry.dispose();
     this.sourceMatrices.dispose();
     this.compactedMatrices.dispose();
     this.sourceColors?.dispose();
