@@ -479,14 +479,14 @@ export class WebGPUEngineRenderer {
     // A lower-cost second SSGI evaluation samples direct + first-bounce radiance,
     // approximating the second diffuse bounce without doubling the primary pass cost.
     this.giSecondBounce = ssgi(
-      sceneColor.add(this.giDenoise.rgb), sceneDepth, sceneNormal, this.camera,
+      sceneColor.add((this.giDenoise as any).rgb), sceneDepth, sceneNormal, this.camera,
     );
     this.giSecondBounce.stepCount.value = 6;
     this.giSecondBounce.radius.value = 8;
     this.giSecondBounce.giIntensity.value = 2.5;
     this.giSecondBounce.aoIntensity.value = 0;
     this.giSecondBounce.useTemporalFiltering = true;
-    const giCombined = this.giDenoise.rgb.add(this.giSecondBounce.getGINode());
+    const giCombined = (this.giDenoise as any).rgb.add(this.giSecondBounce.getGINode());
 
     this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
     this.gtaoPass.radius.value = 0.55;
