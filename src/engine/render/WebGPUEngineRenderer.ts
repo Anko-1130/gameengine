@@ -65,6 +65,7 @@ import { TerrainComponent } from '../components/TerrainComponent';
 import type { RenderProfile, RenderQuality } from './Renderer';
 import { GIProbeVolume } from './GIProbeVolume';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
+import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
@@ -75,6 +76,7 @@ export interface WebGPURenderCapabilities {
   supportsCompute: true;
   supportsStorageBuffers: true;
   supportsIndirectDraw: true;
+  supportsGpuDrivenMeshlets: true;
   supportsScreenSpaceGI: true;
   supportsScreenSpaceReflections: true;
   supportsCascadedShadows: true;
@@ -139,6 +141,7 @@ export class WebGPUEngineRenderer {
     supportsCompute: true,
     supportsStorageBuffers: true,
     supportsIndirectDraw: true,
+    supportsGpuDrivenMeshlets: true,
     supportsScreenSpaceGI: true,
     supportsScreenSpaceReflections: true,
     supportsCascadedShadows: true,
@@ -242,6 +245,15 @@ export class WebGPUEngineRenderer {
     // PCFSoftShadowMap has no WebGPU filter implementation and would fail shader setup.
     // PCF also drives native per-light SpotLight shadow nodes and the CSM cascades.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Route eligible opaque meshes and instanced batches through Three.js r187's
+    // GPU meshlet culling, compaction and indirect-draw pipeline. Unsupported
+    // materials continue through its standard drawing fallback.
+    this.renderer.drawingPipeline = new MeshletDrawingPipeline({
+      occlusionCulling: true,
+      lodThreshold: 1,
+      shadowLodThreshold: 1,
+      minScreenRadius: 0,
+    });
 
     this.world.background = new THREE.Color(profile.background);
     this.world.fog = new THREE.FogExp2('#aeb9c5', 0.0018);
@@ -512,6 +524,12 @@ export class WebGPUEngineRenderer {
     this.camera.aspect = cssWidth / cssHeight;
     this.camera.updateProjectionMatrix();
     if (this.csm.camera) this.csm.updateFrustums();
+  }
+
+  /** Prepares meshlets and compiles GPU-driven draw/compute pipelines for the synced scene. */
+  async prepareGpuDrivenScene(): Promise<void> {
+    this.assertLive();
+    await this.renderer.compileAsync(this.world, this.camera);
   }
 
   render(deltaSeconds = 0): void {
