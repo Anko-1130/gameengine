@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { CubeRenderTarget } from 'three/webgpu';
+import type { WebGPURenderer } from 'three/webgpu';
+
+export type ReflectionProbeBackend = 'webgl' | 'webgpu';
 
 export type ReflectionProbeUpdateMode = 'on-demand' | 'interval' | 'every-frame';
 
@@ -10,6 +14,7 @@ export interface ReflectionProbeOptions {
   intervalSeconds?: number;
   influenceRadius?: number;
   boxHalfExtents?: THREE.Vector3;
+  backend?: ReflectionProbeBackend;
 }
 
 /**
@@ -17,8 +22,12 @@ export interface ReflectionProbeOptions {
  * renders six views of the scene.
  */
 export class ReflectionProbeComponent {
-  readonly renderTarget: THREE.WebGLCubeRenderTarget;
-  readonly camera: THREE.CubeCamera;
+  renderTarget: THREE.WebGLCubeRenderTarget | CubeRenderTarget;
+  camera: THREE.CubeCamera;
+  backend: ReflectionProbeBackend;
+  private readonly resolution: number;
+  private readonly near: number;
+  private readonly far: number;
   readonly position = new THREE.Vector3();
   readonly updateMode: ReflectionProbeUpdateMode;
   readonly intervalSeconds: number;
@@ -33,6 +42,10 @@ export class ReflectionProbeComponent {
     const resolution = options.resolution ?? 128;
     const near = options.near ?? 0.1;
     const far = options.far ?? 100;
+    this.resolution = resolution;
+    this.near = near;
+    this.far = far;
+    this.backend = options.backend ?? 'webgl';
     const interval = options.intervalSeconds ?? 1;
     const influenceRadius = options.influenceRadius ?? 24;
     const boxHalfExtents = options.boxHalfExtents?.clone() ?? null;
@@ -57,16 +70,59 @@ export class ReflectionProbeComponent {
     this.intervalSeconds = interval;
     this.influenceRadius = influenceRadius;
     this.boxHalfExtents = boxHalfExtents;
-    this.renderTarget = new THREE.WebGLCubeRenderTarget(resolution, {
-      generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter,
-    });
-    this.renderTarget.texture.mapping = THREE.CubeReflectionMapping;
+    this.renderTarget = this.createRenderTarget(this.backend);
     this.camera = new THREE.CubeCamera(near, far, this.renderTarget);
   }
 
   get texture(): THREE.CubeTexture {
     return this.renderTarget.texture;
+  }
+
+  private createRenderTarget(backend: ReflectionProbeBackend): THREE.WebGLCubeRenderTarget | CubeRenderTarget {
+    const options = {
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    };
+    if (backend === 'webgpu') {
+      const target = new CubeRenderTarget(this.resolution, options);
+      target.texture.mapping = THREE.CubeReflectionMapping;
+      return target;
+    }
+    const target = new THREE.WebGLCubeRenderTarget(this.resolution, options);
+    target.texture.mapping = THREE.CubeReflectionMapping;
+    return target;
+  }
+
+  /** Switches the cubemap resource to the renderer's native backend without changing probe settings. */
+  setBackend(backend: ReflectionProbeBackend): void {
+    if (this.disposed || this.backend === backend) return;
+    this.renderTarget.dispose();
+    this.backend = backend;
+    this.renderTarget = this.createRenderTarget(backend);
+    this.camera = new THREE.CubeCamera(this.near, this.far, this.renderTarget);
+    this.dirty = true;
+  }
+
+  /** True when the update policy requests a capture this frame. */
+  shouldCapture(deltaSeconds = 0): boolean {
+    if (this.disposed) return false;
+    if (this.updateMode === 'interval' && Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
+      this.elapsed += deltaSeconds;
+      if (this.elapsed >= this.intervalSeconds) {
+        this.elapsed %= this.intervalSeconds;
+        this.dirty = true;
+      }
+    }
+    return this.updateMode === 'every-frame' || this.dirty;
+  }
+
+  markCaptured(): void {
+    if (!this.disposed) this.dirty = false;
   }
 
   get needsUpdate(): boolean {
@@ -88,30 +144,19 @@ export class ReflectionProbeComponent {
   }
 
   update(
-    renderer: THREE.WebGLRenderer,
+    renderer: THREE.WebGLRenderer | WebGPURenderer,
     scene: THREE.Scene,
     deltaSeconds = 0,
     excludeObject?: THREE.Object3D,
   ): boolean {
-    if (this.disposed) return false;
-
-    if (this.updateMode === 'interval' && Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
-      this.elapsed += deltaSeconds;
-      if (this.elapsed >= this.intervalSeconds) {
-        this.elapsed %= this.intervalSeconds;
-        this.dirty = true;
-      }
-    }
-
-    const shouldCapture = this.updateMode === 'every-frame' || this.dirty;
-    if (!shouldCapture) return false;
+    if (!this.shouldCapture(deltaSeconds)) return false;
 
     const previousVisible = excludeObject?.visible;
     try {
       if (excludeObject) excludeObject.visible = false;
       this.camera.position.copy(this.position);
       this.camera.update(renderer, scene);
-      this.dirty = false;
+      this.markCaptured();
     } finally {
       if (excludeObject && previousVisible !== undefined) excludeObject.visible = previousVisible;
     }
