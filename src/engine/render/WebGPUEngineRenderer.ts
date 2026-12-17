@@ -78,6 +78,8 @@ export interface WebGPURenderCapabilities {
   supportsScreenSpaceGI: true;
   supportsScreenSpaceReflections: true;
   supportsCascadedShadows: true;
+  supportsLocalShadows: true;
+  supportsSpotLightShadows: true;
   supportsAtmosphericSky: true;
   supportsVolumetricFog: true;
   supportsVolumetricTemporalHistory: false;
@@ -140,6 +142,8 @@ export class WebGPUEngineRenderer {
     supportsScreenSpaceGI: true,
     supportsScreenSpaceReflections: true,
     supportsCascadedShadows: true,
+    supportsLocalShadows: true,
+    supportsSpotLightShadows: true,
     supportsAtmosphericSky: true,
     supportsVolumetricFog: true,
     supportsVolumetricTemporalHistory: false,
@@ -234,7 +238,10 @@ export class WebGPUEngineRenderer {
     this.renderer.toneMapping = profile.toneMapping;
     this.renderer.toneMappingExposure = profile.exposure;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Three.js r187 WebGPU ShadowNode supports Basic, PCF and VSM filters;
+    // PCFSoftShadowMap has no WebGPU filter implementation and would fail shader setup.
+    // PCF also drives native per-light SpotLight shadow nodes and the CSM cascades.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.world.background = new THREE.Color(profile.background);
     this.world.fog = new THREE.FogExp2('#aeb9c5', 0.0018);
