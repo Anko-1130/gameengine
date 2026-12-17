@@ -776,12 +776,21 @@ export class EngineRenderer {
 
   async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
     if (this.disposed) throw new Error('EngineRenderer has been disposed.');
-    this.atmosphereSky.mesh.visible = !showAsBackground;
     const hdr = await new RGBELoader().loadAsync(url);
     if (this.disposed) {
       hdr.dispose();
       return;
     }
+    await this.setEnvironmentTexture(hdr, showAsBackground);
+  }
+
+  /** Rebuilds PMREM and diffuse irradiance from a retained HDR texture. */
+  async setEnvironmentTexture(hdr: THREE.Texture, showAsBackground = false): Promise<void> {
+    if (this.disposed) {
+      hdr.dispose();
+      throw new Error('EngineRenderer has been disposed.');
+    }
+    this.atmosphereSky.mesh.visible = !showAsBackground;
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     let target: THREE.WebGLRenderTarget | null = null;
     try {
@@ -791,16 +800,12 @@ export class EngineRenderer {
       } catch {
         // Keep the last valid diffuse probe if this device cannot read the capture target.
       }
-      // An asynchronous HDR load may finish after the renderer has been torn down.
       if (this.disposed) {
         target.dispose();
         hdr.dispose();
         return;
       }
 
-      // PMREM is the roughness-filtered IBL representation. Keep the original
-      // HDR source for the visible sky so sharp sun discs, cloud edges and
-      // horizon detail are not constrained by the lower-resolution PMREM atlas.
       this.world.environment = target.texture;
       if (showAsBackground) {
         const previousBackground = this.environmentBackgroundTexture;
