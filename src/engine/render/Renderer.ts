@@ -596,9 +596,26 @@ export class EngineRenderer {
    * vegetation-wind motion paths. This conservatively invalidates temporal GI
    * history for custom deformation without a registered previous-frame state.
    */
-  notifyDynamicObjectsMoved(): void {
+  notifyDynamicObjectsMoved(bounds?: THREE.Box3): number {
     this.deferredSSGIPass.invalidateHistory();
     this.dynamicChangePulse = 1;
+    const affectedBounds = bounds && !bounds.isEmpty() ? bounds : undefined;
+    for (const entry of this.reflectionProbes.values()) {
+      const extents = entry.probe.boxHalfExtents ??
+        new THREE.Vector3(entry.probe.influenceRadius, entry.probe.influenceRadius, entry.probe.influenceRadius);
+      const probeBounds = new THREE.Box3().setFromCenterAndSize(
+        entry.probe.position,
+        extents.clone().multiplyScalar(2),
+      );
+      if (!affectedBounds || probeBounds.intersectsBox(affectedBounds)) entry.probe.markDirty();
+    }
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) return 0;
+    const invalidated = affectedBounds
+      ? volume.clearProbes(affectedBounds)
+      : volume.clearAllProbes();
+    if (invalidated > 0) this.setGIProbeVolume(volume, true);
+    return invalidated;
   }
 
   setGTAOEnabled(enabled: boolean): void {
@@ -853,6 +870,10 @@ export class EngineRenderer {
         this.world.add(object);
       }
     }
+
+    this.world.updateMatrixWorld(true);
+    const changedBounds = this.dynamicSceneChanges.update(this.objects);
+    if (changedBounds) this.notifyDynamicObjectsMoved(changedBounds.isEmpty() ? undefined : changedBounds);
 
     const liveProbeIds = new Set<number>();
     for (const entity of scene.entities.values()) {
