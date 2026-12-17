@@ -3,7 +3,7 @@ import { InstancedMeshComponent, LODComponent } from '../components/RenderCompon
 import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
-import type { GPUDeviceWithEncoder, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
+import type { GPUDeviceWithEncoder, GPUVegetationFrameSettings, GPUVegetationRenderPassLike } from './WebGPUVegetationRenderPath';
 import { packVegetationInstancedMesh, WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
@@ -18,6 +18,13 @@ interface ManagedVegetationBatch {
 interface DrawVegetationBatch {
   batch: ManagedVegetationBatch;
   world: THREE.Matrix4;
+}
+
+export interface WebGPUVegetationLightingOptions {
+  direction?: THREE.Vector3;
+  color?: THREE.ColorRepresentation;
+  intensity?: number;
+  ambientColor?: THREE.ColorRepresentation;
 }
 
 const WEBGPU_CLIP_ADJUSTMENT = new THREE.Matrix4().set(
@@ -46,6 +53,11 @@ export class WebGPUVegetationRenderSystem {
   private readonly frustumPlanes = new Float32Array(24);
   private readonly entityWorldMatrices = new Map<number, THREE.Matrix4>();
   private readonly entityWorldActive = new Map<number, boolean>();
+  private readonly cameraPosition = new THREE.Vector3();
+  private readonly lightDirection = new THREE.Vector3(-0.4, 0.8, 0.3).normalize();
+  private readonly lightColor = new THREE.Color(1, 0.97, 0.9);
+  private readonly ambientColor = new THREE.Color(0.16, 0.18, 0.2);
+  private lightIntensity = 1;
 
   constructor(
     private readonly device: GPUDeviceWithEncoder,
@@ -54,6 +66,26 @@ export class WebGPUVegetationRenderSystem {
   ) {
     if (!colorFormat.trim() || !depthFormat.trim()) {
       throw new RangeError('WebGPU vegetation color and depth formats must be non-empty.');
+    }
+  }
+
+  /** Supplies the scene's key light and ambient fill used by the native foliage PBR shader. */
+  setLighting(options: WebGPUVegetationLightingOptions): void {
+    this.assertLive();
+    if (options.direction) {
+      if (!Number.isFinite(options.direction.x + options.direction.y + options.direction.z) ||
+          options.direction.lengthSq() < 1e-10) {
+        throw new RangeError('Vegetation directional light must be finite and non-zero.');
+      }
+      this.lightDirection.copy(options.direction).normalize();
+    }
+    if (options.color !== undefined) this.lightColor.set(options.color);
+    if (options.ambientColor !== undefined) this.ambientColor.set(options.ambientColor);
+    if (options.intensity !== undefined) {
+      if (!Number.isFinite(options.intensity) || options.intensity < 0 || options.intensity > 100_000) {
+        throw new RangeError('Vegetation light intensity must be finite and non-negative.');
+      }
+      this.lightIntensity = options.intensity;
     }
   }
 
@@ -241,6 +273,7 @@ export class WebGPUVegetationRenderSystem {
         world,
         batch.mesh.count,
         timeSeconds,
+        frameSettings,
       );
     }
 
