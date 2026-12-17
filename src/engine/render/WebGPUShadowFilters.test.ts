@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
-import { configureWebGPUSpotLightShadow, PCSSShadowFilter } from './WebGPUShadowFilters';
+import { configureWebGPUSpotLightShadow, installPCSSOnCascadeShadows, PCSSShadowFilter } from './WebGPUShadowFilters';
 
 describe('WebGPUShadowFilters', () => {
   it('configures cast-shadow spotlights with bounded PCSS parameters', () => {
@@ -21,6 +21,19 @@ describe('WebGPUShadowFilters', () => {
     const mapSize = light.shadow.mapSize.clone();
     expect(configureWebGPUSpotLightShadow(light)).toBe(false);
     expect(light.shadow.mapSize.toArray()).toEqual(mapSize.toArray());
+  });
+
+  it('installs PCSS after CSM has cloned its cascade shadow objects', () => {
+    const csm = {
+      lights: [] as Array<{ shadow: { filterNode?: unknown } }>,
+      _init() {
+        this.lights = Array.from({ length: 4 }, () => ({ shadow: {} }));
+      },
+    };
+    installPCSSOnCascadeShadows(csm);
+    csm._init();
+    expect(csm.lights).toHaveLength(4);
+    for (const cascade of csm.lights) expect(cascade.shadow.filterNode).toBe(PCSSShadowFilter);
   });
 
   it('uses a finite fallback distance for unbounded spotlights', () => {
