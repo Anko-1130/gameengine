@@ -50,7 +50,6 @@ import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
 import {
   screenCoordinate,
-  cameraPosition,
   Fn,
 } from 'three/tsl';
 import type { VolumetricFogSettings } from './VolumetricFogPass';
@@ -344,7 +343,7 @@ export class WebGPUEngineRenderer {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
-      const directional = this.fogLightColor.mul(phase).mul(0.75).mul(this.csm.r);
+      const directional = this.fogLightColor.mul(phase).mul(0.75).mul((this.csm as any).r);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -583,12 +582,14 @@ export class WebGPUEngineRenderer {
     const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
+    const sceneNormalPacked = this.scenePass.getTextureNode('normal');
+    const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const giAo = this.giPass.getAONode();
     const rawGIColor = this.giPass.getGINode();
     // Edge-aware spatial denoising uses scene depth and normals. The final TRAA
     // below then accumulates the denoised GI with velocity reprojection,
     // disocclusion rejection and neighborhood variance clipping.
-    const giColor = denoise(rawGIColor, sceneDepth, sceneNormal, this.camera);
+    const giColor: any = denoise(rawGIColor, sceneDepth, sceneNormal, this.camera);
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
@@ -744,7 +745,7 @@ export class WebGPUEngineRenderer {
    */
   private attachCalibratedAtmosphereLut(): void {
     const lut = this.atmosphereScatteringLut;
-    const sourceColorNode = this.sky.material.colorNode;
+    const sourceColorNode: any = this.sky.material.colorNode;
     if (!sourceColorNode) return;
     const viewCoordinate = positionWorld.sub(cameraPosition).normalize().y
       .clamp(-1, 1).add(1).mul((lut.width - 1) * 0.5);
@@ -785,7 +786,7 @@ export class WebGPUEngineRenderer {
       sourceColorNode,
       vec4(scatteringRadiance, sourceColorNode.a),
       float(0.22),
-    );
+    ) as any;
     this.sky.material.needsUpdate = true;
   }
 
