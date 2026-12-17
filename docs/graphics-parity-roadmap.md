@@ -2,7 +2,7 @@
 
 This roadmap uses Unity HDRP as a comparison target, not as an engine dependency. Aether remains an independent renderer.
 
-Status: PR #37 has been merged and provides the native WebGPU ECS/vegetation bridge and shared single-submit frame graph. PR #40 adds a Three.js r187 WebGPURenderer path with TSL effects and editor backend selection. The WebGL2 renderer remains the reference/fallback path for effects and materials that are not yet ported. Neither backend has been hardware image/performance validated in this repository.
+Status: PR #37 (native WebGPU ECS/vegetation bridge and shared single-submit frame graph), PR #40 (Three.js r187 WebGPURenderer/TSL editor path), and PR #43 (local reflection probes with GGX PMREM blending and box projection) are merged. The WebGL2 renderer remains the reference/compatibility path for effects and materials not yet ported. Hardware image/performance validation is intentionally tracked separately from implementation completion.
 
 ## Implemented graphics baseline (WebGL2)
 
@@ -33,12 +33,12 @@ Implemented in this path:
 
 | Area | WebGPU status | Remaining work |
 | --- | --- | --- |
-| GI | SSGI plus runtime SH probe-volume interpolation/capture and environment irradiance capture are integrated | GPU image parity and capture validation, persistent WebGPU bake import/export UI, dynamic invalidation/re-capture policy, world-space higher-order transport |
-| Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, dithering and downsampled blur | CSM/PCSS shadow sampling, local-light shadow atlas, dedicated temporal depth history/reprojection, volumetric cloud/lighting coupling, GPU validation |
-| Reflections | SSR and global HDR environment are integrated | Local reflection probes, PMREM probe blending/box projection, temporal specular filtering |
-| Atmosphere | SkyMesh Rayleigh/Mie sky and clouds are integrated | Port the existing LUT-based atmosphere and its calibrated parameters; validate cloud/shadow coupling and horizon/sun transitions |
-| Foliage | TSL wind deformation and approximate thickness-based transmission; shadow deformation follows the same bend | Motion-vector parity for wind, full thickness-map/BSSRDF response, per-light scattering parity, GPU LOD/occlusion/compaction integration |
-| Shadows | Four-cascade CSM is integrated | PCSS/contact-hardening parity, spot-light shadow atlas, volumetric shadow sampling, temporal validation |
+| GI | SSGI plus runtime SH probe-volume interpolation/capture and environment irradiance capture are integrated | Persistent WebGPU bake import/export UI, dynamic invalidation/re-capture policy, world-space higher-order transport |
+| Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, dithering and downsampled blur | CSM/PCSS shadow sampling, local-light shadow atlas, dedicated temporal depth history/reprojection, volumetric cloud/lighting coupling |
+| Reflections | SSR/global HDR and local probes with GGX PMREM blending and box projection are integrated | Temporal specular filtering; rotated oriented boxes are not supported by the current world-axis-aligned projection |
+| Atmosphere | SkyMesh Rayleigh/Mie sky and procedural clouds are integrated | Port the calibrated WebGL atmosphere LUT and matching cloud/shadow coupling and horizon/sun transitions |
+| Foliage | TSL wind deformation and approximate thickness-based transmission; shadow deformation follows the same bend | Wind motion-vector parity, full thickness-map/BSSRDF response, per-light scattering parity, connect GPU compaction/indirect draw to the production Three.js scene path |
+| Shadows | Four practical CSM cascades with cross-fade are integrated | PCSS/contact-hardening, spot-light shadow atlas, volumetric shadow sampling |
 | Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
 | GPU architecture | PR #37's standalone native WebGPU vegetation/frame-graph path is merged; PR #40 uses Three.js WebGPU render pipeline | Unify GPU compaction/indirect drawing with the Three.js scene path; resource lifetime, device-loss recovery, and cross-backend parity |
 | Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |

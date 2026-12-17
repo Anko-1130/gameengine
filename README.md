@@ -1,6 +1,6 @@
 # Aether Engine
 
-Aether is a browser-first 3D editor and runtime built around Three.js r187, WebGL2, and modular ES modules. The current editor, renderer, GI systems, and simulation integration are retained; the runtime modules in this change provide a separate data-oriented foundation that can be adopted incrementally.
+Aether is a browser-first 3D editor and runtime built around Three.js r187, with a WebGL2 compatibility renderer and a native WebGPU renderer using TSL. The current editor, renderer, GI systems, and simulation integration are retained; the runtime modules in this change provide a separate data-oriented foundation that can be adopted incrementally.
 
 ## Run
 
@@ -38,9 +38,9 @@ npm run build
 
 ## Graphics integration
 
-The pre-existing src/engine/render/Renderer.ts remains the primary application renderer. It already owns the production scene integration for the deferred G-buffer, deferred lighting, temporal SSGI, SSR, GTAO, environment irradiance, GI probe volumes, reflection probes, cascaded shadows, adaptive resolution, and the foliage material pipeline. The added RenderPipeline is an independent reusable renderer wrapper; use extension hooks to connect project-specific passes rather than maintaining two active renderers for the same canvas.
+The production graphics implementation has two renderer paths. src/engine/render/Renderer.ts is the WebGL2 reference/compatibility path and owns deferred G-buffer/PBR lighting, temporal SSGI, SSR, GTAO, GI probe volumes, GGX reflection probes, cascaded shadows, the calibrated atmosphere LUT, temporal volumetric fog, and the full foliage material pipeline. src/engine/render/WebGPUEngineRenderer.ts is the native Three.js r187 WebGPU/TSL path and provides its own scene MRT, SSGI, GTAO, SSR, TAA, bloom, four-cascade CSM, SH irradiance probes, local GGX reflection probes with box projection, SkyMesh atmosphere/clouds, height-aware volume ray marching, and TSL foliage deformation.
 
-The browser application currently uses Three.js WebGL2. The added ES module APIs are designed to be backend-separable, but this repository does not yet ship a native WebGPU backend or a true volumetric fog implementation. FogExp2 remains an inexpensive scene-fog option.
+The two paths are not feature-identical. WebGL2 remains the compatibility/reference renderer for effects that have not been ported to WebGPU. WebGPU reports unsupported capabilities explicitly; custom GLSL effects and unsupported foliage material features must not be silently treated as equivalent. See docs/graphics-parity-roadmap.md for the current gap list and docs/webgl-webgpu-parity.md for the feature-by-feature comparison. The reusable src/graphics/RenderPipeline.js is a separate module and is not a second renderer for the editor canvas.
 
 ## Performance and correctness boundaries
 
@@ -58,4 +58,4 @@ The original editor and renderer remain under src/engine and src/ui. New reusabl
 
 ## Browser support
 
-Use a current Chromium, Firefox, or Safari release with WebGL2. Gamepad and touch APIs depend on device/browser permission and event support. Memory usage in the profiler is shown only in browsers that expose performance.memory.
+Use a current browser with WebGL2 for the compatibility path. The native WebGPU path additionally requires browser and operating-system WebGPU support; the editor must retain WebGL2 fallback when WebGPU is unavailable or a scene requires unsupported custom effects. Gamepad and touch APIs depend on device/browser permission and event support. Memory usage in the profiler is shown only in browsers that expose performance.memory.
