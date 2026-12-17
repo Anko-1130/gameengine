@@ -813,6 +813,7 @@ export class WebGPUVegetationRenderPath {
   private readonly renderGroup: unknown;
   private readonly indexFormat: 'uint16' | 'uint32';
   private readonly indexCount: number;
+  private readonly ownedTextures: GPUTextureLike[] = [];
   private disposed = false;
 
   constructor(
@@ -836,7 +837,8 @@ export class WebGPUVegetationRenderPath {
       throw new RangeError('Vegetation instance and bounds buffers do not match allocated capacity.');
     }
     if (data.indices.length < 1 || data.vertices.length < 6 || data.vertices.length % 8 !== 0 ||
-        data.deformation.length !== 20 || data.material.baseColor.length !== 4) {
+        data.deformation.length !== 20 || data.material.baseColor.length !== 4 ||
+        data.material.mapUvTransform.length !== 8 || data.material.alphaUvTransform.length !== 8) {
       throw new RangeError('Vegetation mesh, material, or deformation data is empty or malformed.');
     }
     if (data.indexFormat !== (data.indices instanceof Uint32Array ? 'uint32' : 'uint16')) {
@@ -863,7 +865,7 @@ export class WebGPUVegetationRenderPath {
     }
     if (maxBufferSize !== undefined && Math.max(
       instanceStorageBytes, boundsStorageBytes, visibleStorageBytes,
-      data.vertices.byteLength, data.indices.byteLength, 256, 96, 80, 32, 20, 16,
+      data.vertices.byteLength, data.indices.byteLength, 256, 112, 96, 80, 20, 16,
     ) > maxBufferSize) {
       throw new RangeError('Vegetation instance capacity exceeds this WebGPU device buffer-size limit.');
     }
@@ -881,7 +883,7 @@ export class WebGPUVegetationRenderPath {
     this.indirectBuffer = allocateBuffer({ label: 'AETHER indexed indirect arguments', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
     this.paramsBuffer = allocateBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.frameBuffer = allocateBuffer({ label: 'AETHER vegetation frame and lighting constants', size: 256, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.materialBuffer = allocateBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.materialBuffer = allocateBuffer({ label: 'AETHER vegetation material constants', size: 112, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.deformationBuffer = allocateBuffer({ label: 'AETHER vegetation wind and foliage constants', size: 80, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.instanceBuffer = allocateBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
     this.vertexBuffer = allocateBuffer({ label: 'AETHER vegetation vertex buffer', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
@@ -897,6 +899,12 @@ export class WebGPUVegetationRenderPath {
       data.material.metalness,
       data.material.unlit ? 1 : 0,
       data.material.doubleSided ? 1 : (data.material.backSided ? 2 : 0),
+      data.material.alphaTest,
+      data.material.map ? 1 : 0,
+      data.material.alphaMap ? 1 : 0,
+      0,
+      ...data.material.mapUvTransform,
+      ...data.material.alphaUvTransform,
     ]));
     device.queue.writeBuffer(this.deformationBuffer, 0, data.deformation);
 
@@ -919,7 +927,25 @@ export class WebGPUVegetationRenderPath {
       ],
     });
 
-    const renderModule = device.createShaderModule({ label: 'AETHER vegetation indirect render WGSL', code: createRenderWGSL() });
+    const textureEntries: Array<{ binding: number; resource: unknown }> = [];
+    let nextTextureBinding = 5;
+    if (data.material.map) {
+      const resource = createVegetationTextureResource(device, data.material.map, 'AETHER vegetation base-color map');
+      this.ownedTextures.push(resource.texture);
+      textureEntries.push({ binding: nextTextureBinding++, resource: resource.texture.createView() });
+      textureEntries.push({ binding: nextTextureBinding++, resource: resource.sampler });
+    }
+    if (data.material.alphaMap) {
+      const resource = createVegetationTextureResource(device, data.material.alphaMap, 'AETHER vegetation alpha map');
+      this.ownedTextures.push(resource.texture);
+      textureEntries.push({ binding: nextTextureBinding++, resource: resource.texture.createView() });
+      textureEntries.push({ binding: nextTextureBinding++, resource: resource.sampler });
+    }
+
+    const renderModule = device.createShaderModule({
+      label: 'AETHER vegetation indirect render WGSL',
+      code: createRenderWGSL(data.material),
+    });
     this.renderPipeline = device.createRenderPipeline({
       label: 'AETHER compacted vegetation graphics pipeline',
       layout: 'auto',
@@ -927,10 +953,11 @@ export class WebGPUVegetationRenderPath {
         module: renderModule,
         entryPoint: 'vsMain',
         buffers: [{
-          arrayStride: 24,
+          arrayStride: 32,
           attributes: [
             { shaderLocation: 0, offset: 0, format: 'float32x3' },
             { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            { shaderLocation: 2, offset: 24, format: 'float32x2' },
           ],
         }],
       },
@@ -955,9 +982,14 @@ export class WebGPUVegetationRenderPath {
         { binding: 2, resource: { buffer: this.frameBuffer } },
         { binding: 3, resource: { buffer: this.materialBuffer } },
         { binding: 4, resource: { buffer: this.deformationBuffer } },
+        ...textureEntries,
       ],
     });
     } catch (error) {
+      for (const texture of this.ownedTextures) {
+        try { texture.destroy(); } catch { /* Preserve the original initialization failure. */ }
+      }
+      this.ownedTextures.length = 0;
       for (const buffer of allocatedBuffers) {
         try { buffer.destroy(); } catch { /* Preserve the original initialization failure. */ }
       }
@@ -1119,6 +1151,8 @@ export class WebGPUVegetationRenderPath {
       this.paramsBuffer, this.frameBuffer, this.materialBuffer, this.deformationBuffer, this.instanceBuffer,
       this.vertexBuffer, this.indexBuffer,
     ]) buffer.destroy();
+    for (const texture of this.ownedTextures) texture.destroy();
+    this.ownedTextures.length = 0;
   }
 
   private assertLive(): void {
