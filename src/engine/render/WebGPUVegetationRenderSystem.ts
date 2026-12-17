@@ -60,6 +60,7 @@ export class WebGPUVegetationRenderSystem {
   /** Register or update direct batches and every vegetation mesh inside LOD hierarchies. */
   sync(scene: Scene, camera?: THREE.Camera): void {
     this.assertLive();
+    camera?.updateMatrixWorld(true);
     const liveDirectIds = new Set<number>();
     const liveLodIds = new Set<string>();
 
@@ -95,7 +96,7 @@ export class WebGPUVegetationRenderSystem {
       const lodComponent = entity.get(LODComponent);
       if (!lodComponent) continue;
       if (camera) {
-        lodComponent.lod.updateMatrixWorld(true);
+        lodComponent.lod.updateWorldMatrix(true, true);
         lodComponent.lod.update(camera);
       }
       lodComponent.lod.traverse(object => {
@@ -180,8 +181,8 @@ export class WebGPUVegetationRenderSystem {
     timeSeconds = performance.now() * 0.001,
   ): number {
     this.assertLive();
-    this.sync(scene, camera);
     camera.updateMatrixWorld(true);
+    this.sync(scene, camera);
 
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.viewProjection.premultiply(WEBGPU_CLIP_ADJUSTMENT);
@@ -211,7 +212,7 @@ export class WebGPUVegetationRenderSystem {
       const lodComponent = entity.get(LODComponent);
       if (!lodComponent || !this.isWorldActive(entity, scene)) continue;
       const entityWorld = entityWorldFor(entity);
-      lodComponent.lod.updateMatrixWorld(true);
+      lodComponent.lod.updateWorldMatrix(true, true);
       lodComponent.lod.traverse(object => {
         const mesh = object as THREE.InstancedMesh;
         if (!mesh.isInstancedMesh || mesh.count <= 0 || !mesh.userData.aetherVegetationBudget) return;
@@ -290,6 +291,8 @@ export class WebGPUVegetationRenderSystem {
       if (node.matrixAutoUpdate) node.updateMatrix();
       result.premultiply(node.matrix);
     }
+    if (root.matrixAutoUpdate) root.updateMatrix();
+    result.premultiply(root.matrix);
     return result;
   }
 
