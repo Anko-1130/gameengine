@@ -551,6 +551,9 @@ export class WebGPUVegetationRenderPath {
   ) {
     this.capacity = data.capacity;
     this.activeInstanceCount = data.instanceCount;
+    if (!colorFormat.trim() || !depthFormat.trim()) {
+      throw new RangeError('Vegetation color and depth formats must be non-empty.');
+    }
     if (!Number.isSafeInteger(this.capacity) || this.capacity < 1 || this.capacity > 1_000_000 ||
         !Number.isSafeInteger(this.activeInstanceCount) ||
         this.activeInstanceCount < 0 || this.activeInstanceCount > this.capacity) {
@@ -586,7 +589,10 @@ export class WebGPUVegetationRenderPath {
         Math.max(instanceStorageBytes, boundsStorageBytes, visibleStorageBytes) > maxStorageBindingSize) {
       throw new RangeError('Vegetation instance capacity exceeds this WebGPU device storage-binding limit.');
     }
-    if (maxBufferSize !== undefined && Math.max(instanceStorageBytes, boundsStorageBytes, visibleStorageBytes) > maxBufferSize) {
+    if (maxBufferSize !== undefined && Math.max(
+      instanceStorageBytes, boundsStorageBytes, visibleStorageBytes,
+      data.vertices.byteLength, data.indices.byteLength, 192, 96, 80, 32, 20, 16,
+    ) > maxBufferSize) {
       throw new RangeError('Vegetation instance capacity exceeds this WebGPU device buffer-size limit.');
     }
 
