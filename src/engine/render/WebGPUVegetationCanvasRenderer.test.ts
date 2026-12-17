@@ -77,11 +77,12 @@ describe('WebGPUVegetationCanvasRenderer', () => {
     expect(fake.calls.textureCreates).toBe(1);
 
     const scene = new Scene();
-    const camera = new THREE.PerspectiveCamera(60, 640 / 360, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
     camera.position.set(0, 0, 5);
     camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     expect(renderer.render(scene, camera, 1)).toBe(0);
+    expect(camera.aspect).toBeCloseTo(640 / 360);
     expect(fake.calls.renderPasses).toBe(1);
     expect(fake.calls.submits).toBe(1);
 
@@ -102,6 +103,15 @@ describe('WebGPUVegetationCanvasRenderer', () => {
     (fake.canvas.getContext as unknown as ReturnType<typeof vi.fn>).mockReturnValue(null);
     await expect(WebGPUVegetationCanvasRenderer.create(fake.canvas, { gpu: fake.gpu }))
       .rejects.toThrow(/fresh canvas that has not acquired WebGL/);
+    expect(fake.calls.deviceDestroyed).toBe(1);
+  });
+
+  it('rejects canvas dimensions above the adapter texture limit', async () => {
+    const fake = makeHost();
+    fake.device.limits = { maxTextureDimension2D: 512 };
+    await expect(WebGPUVegetationCanvasRenderer.create(fake.canvas, { gpu: fake.gpu }))
+      .rejects.toThrow(/exceed the device texture limit/);
+    expect(fake.calls.unconfigure).toBe(1);
     expect(fake.calls.deviceDestroyed).toBe(1);
   });
 
