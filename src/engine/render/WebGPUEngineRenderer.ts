@@ -146,10 +146,10 @@ export class WebGPUEngineRenderer {
   private readonly fogDensity = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.density * 100);
   private readonly fogBaseHeight = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.baseHeight);
   private readonly fogHeightFalloff = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.heightFalloff);
-  private fogPhaseIntensity = (() => {
+  private readonly fogPhaseIntensity = uniform((() => {
     const g = DEFAULT_VOLUMETRIC_FOG_SETTINGS.anisotropy;
     return (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g, 1.5));
-  })();
+  })());
   private readonly fogLightDirection = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightDirection.clone());
   private readonly fogLightColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightColor));
   private readonly fogAmbientColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.color));
@@ -274,8 +274,11 @@ export class WebGPUEngineRenderer {
         .mul(this.fogHeightFalloff).negate().clamp(-8, 8).exp();
       return vec3(this.fogDensity.mul(heightDensity));
     });
-    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(() => {
-      const directional = this.fogLightColor.mul(this.fogPhaseIntensity).mul(0.75);
+    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(({ positionRay }: { positionRay: any }) => {
+      const rayDirection = positionRay.sub(cameraPosition).normalize();
+      const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
+      const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
+      const directional = this.fogLightColor.mul(phase).mul(0.75);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -779,7 +782,7 @@ export class WebGPUEngineRenderer {
     this.fogBaseHeight.value = next.baseHeight;
     this.fogHeightFalloff.value = next.heightFalloff;
     const g = next.anisotropy;
-    this.fogPhaseIntensity = (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g, 1.5));
+    this.fogPhaseIntensity.value = (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g, 1.5));
     this.fogLightDirection.value.copy(next.lightDirection);
     this.fogLightColor.value.set(next.lightColor);
     this.fogAmbientColor.value.set(next.color);
