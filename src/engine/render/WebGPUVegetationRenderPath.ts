@@ -640,7 +640,7 @@ export class WebGPUVegetationRenderPath {
     this.visibleBuffer = allocateBuffer({ label: 'AETHER compacted visible source IDs', size: this.capacity * 4, usage: BUFFER.STORAGE });
     this.indirectBuffer = allocateBuffer({ label: 'AETHER indexed indirect arguments', size: 20, usage: BUFFER.STORAGE | BUFFER.INDIRECT | BUFFER.COPY_DST });
     this.paramsBuffer = allocateBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
-    this.frameBuffer = allocateBuffer({ label: 'AETHER vegetation frame matrices', size: 192, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.frameBuffer = allocateBuffer({ label: 'AETHER vegetation frame and lighting constants', size: 256, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.materialBuffer = allocateBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.deformationBuffer = allocateBuffer({ label: 'AETHER vegetation wind and foliage constants', size: 80, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.instanceBuffer = allocateBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
