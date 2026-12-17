@@ -218,6 +218,22 @@ export default function App() {
       };
       configureRenderer(renderer);
 
+      const installWebGLContextRecovery = (active: EngineRenderer) => {
+        active.setContextHandlers(
+          () => {
+            if (cancelled || rendererRef.current !== active) return;
+            recovering = true;
+            notify('WebGL context lost; waiting for browser restoration');
+          },
+          () => {
+            if (cancelled || rendererRef.current !== active) return;
+            active.sync(engine.scene);
+            recovering = false;
+            notify('WebGL context restored; render targets and scene state rebuilt');
+          },
+        );
+      };
+
       const installDeviceLossRecovery = (active: WebGPUEngineRenderer) => {
         active.setDeviceLostHandler(() => {
           if (cancelled || recovering || rendererRef.current !== active) return;
@@ -283,6 +299,7 @@ export default function App() {
               fallback.sync(engine.scene);
               if (giVolume && !giVolume.isDisposed) fallback.setGIProbeVolume(giVolume, false);
               configureRenderer(fallback);
+              installWebGLContextRecovery(fallback);
               if (environmentSnapshot) {
                 await fallback.setEnvironmentTexture(environmentSnapshot.clone(), showEnvironmentAsBackground);
                 fallback.world.environmentIntensity = environmentIntensity;
@@ -301,6 +318,8 @@ export default function App() {
       if (renderer instanceof WebGPUEngineRenderer) {
         installDeviceLossRecovery(renderer);
         await renderer.prepareGpuDrivenScene();
+      } else if (renderer instanceof EngineRenderer) {
+        installWebGLContextRecovery(renderer);
       }
 
       let lastUiUpdate = 0;
