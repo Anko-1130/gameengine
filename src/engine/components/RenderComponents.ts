@@ -140,7 +140,6 @@ export class InstancedMeshComponent {
       throw new RangeError('Instance count must be within capacity.');
     }
     this.mesh.count = count;
-    this.matrixDirty = true;
   }
 
   commit(): void {
@@ -158,7 +157,7 @@ export class InstancedMeshComponent {
       this.mesh.instanceColor.needsUpdate = true;
     }
     if (this.webgpuVegetationPaths.size > 0) {
-      if (hasInstanceChanges || (activeCountChanged && this.mesh.count > this.lastGpuSyncedActiveCount)) {
+      if (hasInstanceChanges) {
         const packed = packVegetationInstancedMesh(this.mesh);
         for (const path of this.webgpuVegetationPaths) {
           path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
