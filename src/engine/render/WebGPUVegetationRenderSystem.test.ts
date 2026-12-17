@@ -91,7 +91,7 @@ describe('WebGPUVegetationRenderSystem', () => {
     expect(fake.calls.submits).toBe(1);
 
     const objectMatrices = fake.writes
-      .filter(write => write.label === 'AETHER vegetation frame matrices')
+      .filter(write => write.label === 'AETHER vegetation frame and lighting constants')
       .map(write => (write.values as Float32Array)[28])
       .sort((a, b) => a - b);
     expect(objectMatrices).toEqual([-2, 11]);
