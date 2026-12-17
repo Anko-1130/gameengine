@@ -96,6 +96,49 @@ describe('WebGPUSceneCanvasRenderer', () => {
     terrainGeometryMaterial.dispose();
   });
 
+  it('bridges instanced ECS batches and nested Object3D transforms', async () => {
+    const fake = makeHost();
+    const renderer = await WebGPUSceneCanvasRenderer.create(fake.canvas, { gpu: fake.gpu });
+    const scene = new Scene();
+
+    const instancedEntity = scene.createEntity('Instanced props');
+    instancedEntity.add(new Transform()).position.x = -3;
+    const instancedGeometry = new THREE.PlaneGeometry(1, 1);
+    const instancedMaterial = new THREE.MeshBasicMaterial({ color: '#9a8866' });
+    const instances = new InstancedMeshComponent(instancedGeometry, instancedMaterial, 3, 2);
+    instances.setMatrixAt(0, new THREE.Matrix4());
+    instances.setMatrixAt(1, new THREE.Matrix4().makeTranslation(2, 0, 0));
+    instancedEntity.add(instances);
+
+    const objectEntity = scene.createEntity('Static object hierarchy');
+    objectEntity.add(new Transform()).position.x = 4;
+    const root = new THREE.Group();
+    root.position.y = 1;
+    const childGeometry = new THREE.PlaneGeometry(1, 1);
+    const childMaterial = new THREE.MeshStandardMaterial({ color: '#6688aa', roughness: 0.8 });
+    const child = new THREE.Mesh(childGeometry, childMaterial);
+    child.position.x = 2;
+    root.add(child);
+    objectEntity.add(new Object3DComponent(root));
+
+    const camera = new THREE.PerspectiveCamera(60, 640 / 360, 0.1, 100);
+    camera.position.set(0, 8, 20);
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+
+    const draws = renderer.render(scene, camera, 2);
+    expect(draws).toBeGreaterThanOrEqual(2);
+    expect(fake.calls.indirectDraws).toBeGreaterThanOrEqual(2);
+    expect([...renderer.unsupportedReasons.values()]).toHaveLength(0);
+
+    renderer.dispose();
+    scene.dispose();
+    instancedGeometry.dispose();
+    instancedMaterial.dispose();
+    childGeometry.dispose();
+    childMaterial.dispose();
+  });
+
   it('keeps unsupported transparent materials visible as diagnostics rather than crashing the frame', async () => {
     const fake = makeHost();
     const renderer = await WebGPUSceneCanvasRenderer.create(fake.canvas, { gpu: fake.gpu });
