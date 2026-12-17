@@ -49,11 +49,13 @@ describe('GIProbeVolume', () => {
       volume.setProbe(index, probe, { visibility: 0.4, bentNormal: new THREE.Vector3(1, 0, 0) });
     }
     expect(volume.isComplete).toBe(true);
+    const initialRevision = volume.getProbeRevision(0);
     const cleared = volume.clearProbes(new THREE.Box3(
       new THREE.Vector3(-0.1, -0.1, -0.1),
       new THREE.Vector3(0.1, 0.1, 0.1),
     ));
     expect(cleared).toBeGreaterThan(0);
+    expect(volume.getProbeRevision(0)).toBeGreaterThan(initialRevision);
     expect(volume.readyProbeCount).toBe(volume.probeCount - cleared);
     const firstProbe = volume.probePositions.findIndex(position => position.toArray().every(value => value === 0));
     expect(volume.hasProbe(firstProbe)).toBe(false);
