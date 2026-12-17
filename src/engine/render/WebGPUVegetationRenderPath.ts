@@ -747,8 +747,9 @@ export class WebGPUVegetationRenderPath {
     objectWorldMatrix: THREE.Matrix4,
     instanceCount = this.activeInstanceCount,
     loadOp: 'load' | 'clear' = 'load',
+    timeSeconds = 0,
   ): void {
-    this.encodeCompaction(encoder, frustumPlanes, viewProjection, objectWorldMatrix, instanceCount);
+    this.encodeCompaction(encoder, frustumPlanes, viewProjection, objectWorldMatrix, instanceCount, timeSeconds);
     const render = encoder.beginRenderPass({
       colorAttachments: [{
         view: colorView,
