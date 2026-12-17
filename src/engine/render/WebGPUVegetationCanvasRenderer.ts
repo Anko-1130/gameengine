@@ -64,6 +64,7 @@ export class WebGPUVegetationCanvasRenderer {
   private width = 0;
   private height = 0;
   private disposed = false;
+  private deviceLossMessage: string | null = null;
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -77,6 +78,9 @@ export class WebGPUVegetationCanvasRenderer {
     this.colorFormat = colorFormat;
     this.depthFormat = depthFormat;
     this.system = new WebGPUVegetationRenderSystem(device, colorFormat, depthFormat);
+    device.lost?.then(info => {
+      if (!this.disposed) this.deviceLossMessage = info.message || info.reason || 'Unknown device loss';
+    });
     this.resize(canvas.width, canvas.height);
   }
 
@@ -123,6 +127,10 @@ export class WebGPUVegetationCanvasRenderer {
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
       throw new RangeError('WebGPU vegetation canvas dimensions must be positive integers.');
     }
+    const maxDimension = this.device.limits?.maxTextureDimension2D;
+    if (maxDimension !== undefined && (width > maxDimension || height > maxDimension)) {
+      throw new RangeError('WebGPU vegetation canvas dimensions exceed the device texture limit.');
+    }
     if (width === this.width && height === this.height) return;
 
     const nextDepth = this.device.createTexture({
@@ -140,6 +148,13 @@ export class WebGPUVegetationCanvasRenderer {
 
   render(scene: Scene, camera: THREE.Camera, timeSeconds = performance.now() * 0.001): number {
     this.assertLive();
+    if (camera instanceof THREE.PerspectiveCamera && this.height > 0) {
+      const aspect = this.width / this.height;
+      if (Math.abs(camera.aspect - aspect) > 1e-6) {
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+      }
+    }
     if (this.canvas.width > 0 && this.canvas.height > 0 &&
         (this.canvas.width !== this.width || this.canvas.height !== this.height)) {
       this.resize(this.canvas.width, this.canvas.height);
@@ -161,5 +176,6 @@ export class WebGPUVegetationCanvasRenderer {
 
   private assertLive(): void {
     if (this.disposed) throw new Error('WebGPU vegetation canvas renderer has been disposed.');
+    if (this.deviceLossMessage) throw new Error('WebGPU device was lost: ' + this.deviceLossMessage);
   }
 }
