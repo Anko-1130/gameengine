@@ -47,7 +47,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] WebGPU SkyMesh atmosphere/cloud baseline.
 - [x] Depth-clipped height fog ray march and TSL wind deformation.
 - [ ] Calibrated atmosphere LUT parity and cloud/sun/horizon coupling.
-- [ ] Volumetric temporal history and shadow/local-light injection.
+- [ ] Dedicated volumetric temporal history/rejection; directional and local-light shadow injection is now connected.
 - [ ] Foliage motion vectors, thickness-map transmission and per-light scattering parity.
 
 ### E. Pipeline, editor and GPU integration
