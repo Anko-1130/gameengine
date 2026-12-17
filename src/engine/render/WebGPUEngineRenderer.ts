@@ -21,6 +21,9 @@ import {
   texture,
   mix,
   step,
+  floor,
+  min,
+  max,
   output,
   packNormalToRGB,
   pass,
@@ -707,32 +710,186 @@ export class WebGPUEngineRenderer {
       const attenuation = directionalLobe.add(wrapped.mul(0.25))
         .mul(foliage.transmissionStrength)
         .mul(absorption);
-      material.emissiveNode = transmission.mul(attenuation);
+      material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation);
     }
 
+    this.initializeNodeMaterial(material, source);
     material.name = source.name ? source.name + ' [AETHER WebGPU Foliage]' : 'AETHER WebGPU Foliage';
     material.userData.aetherNativeVegetation = true;
     cache.set(source, material);
     return material;
   }
 
+  private initializeNodeMaterial(
+    material: MeshStandardNodeMaterial,
+    source: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+  ): void {
+    const emission = uniform(source.emissive.clone().multiplyScalar(source.emissiveIntensity));
+    material.userData.aetherBaseEmissionUniform = emission;
+    material.userData.aetherBaseEmissionNode = emission;
+    if (material.userData.aetherFoliageEmissiveNode) {
+      material.userData.aetherBaseEmissionNode = add(
+        emission,
+        material.userData.aetherFoliageEmissiveNode,
+      );
+    }
+    this.attachProbeVolumeLighting(material);
+  }
+
+  private attachProbeVolumeLighting(material: THREE.Material): void {
+    if (!(material instanceof MeshStandardNodeMaterial)) return;
+    const baseEmission = material.userData.aetherBaseEmissionNode as any;
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) {
+      material.emissiveNode = baseEmission ?? null;
+      material.needsUpdate = true;
+      return;
+    }
+    const probeIrradiance = this.buildGIProbeIrradianceNode(volume);
+    const diffuseFill = probeIrradiance
+      .mul(diffuseColor.rgb)
+      .mul(float(1).sub(metalness))
+      .mul(0.31830988618 * 0.35);
+    material.emissiveNode = baseEmission ? add(baseEmission, diffuseFill) : diffuseFill;
+    material.needsUpdate = true;
+  }
+
+  /**
+   * Per-pixel L2 SH probe interpolation. The two DataTextures intentionally
+   * match GIProbeVolume's stable nine-coefficient and two-texel probe layout.
+   * Eight-cell trilinear interpolation is weighted by visibility and bent
+   * normals, so missing probes and wall-adjacent probes do not leak light.
+   */
+  private buildGIProbeIrradianceNode(volume: GIProbeVolume): any {
+    const sh = texture(volume.shTexture);
+    const occlusion = texture(volume.occlusionTexture);
+    const boundsMin = uniform(volume.bounds.min.clone());
+    const boundsMax = uniform(volume.bounds.max.clone());
+    const resolution = uniform(volume.resolution.clone());
+    const extent = boundsMax.sub(boundsMin);
+    const safeExtent = max(extent, vec3(0.0001));
+    const normalized = positionWorld.sub(boundsMin).div(safeExtent);
+    const inside = step(0, normalized.x).mul(step(normalized.x, 1))
+      .mul(step(0, normalized.y)).mul(step(normalized.y, 1))
+      .mul(step(0, normalized.z)).mul(step(normalized.z, 1));
+    const grid = normalized.mul(resolution.sub(1));
+    const baseCell = min(floor(grid), resolution.sub(2)).max(vec3(0));
+    const fraction = grid.sub(baseCell).clamp(0, 1);
+
+    const evaluateSH = (normal: any, probeIndex: any): any => {
+      const row = probeIndex.add(0.5).div(volume.probeCount);
+      const coefficients: any[] = [];
+      for (let coefficient = 0; coefficient < 9; coefficient++) {
+        coefficients.push(sh.sample(vec2((coefficient + 0.5) / 9, row)).rgb);
+      }
+      const x = normal.x;
+      const y = normal.y;
+      const z = normal.z;
+      let result = coefficients[0].mul(0.886227);
+      result = result.add(coefficients[1].mul(y).mul(2 * 0.511664));
+      result = result.add(coefficients[2].mul(z).mul(2 * 0.511664));
+      result = result.add(coefficients[3].mul(x).mul(2 * 0.511664));
+      result = result.add(coefficients[4].mul(x.mul(y)).mul(2 * 0.429043));
+      result = result.add(coefficients[5].mul(y.mul(z)).mul(2 * 0.429043));
+      result = result.add(coefficients[6].mul(z.mul(z).mul(0.743125).sub(0.247708)));
+      result = result.add(coefficients[7].mul(x.mul(z)).mul(2 * 0.429043));
+      result = result.add(coefficients[8].mul(x.mul(x).sub(y.mul(y))).mul(0.429043));
+      return max(result, vec3(0));
+    };
+
+    let irradiance = vec3(0);
+    let weightSum = float(0);
+    for (let z = 0; z <= 1; z++) {
+      for (let y = 0; y <= 1; y++) {
+        for (let x = 0; x <= 1; x++) {
+          const corner = baseCell.add(vec3(x, y, z));
+          const wx = x === 1 ? fraction.x : float(1).sub(fraction.x);
+          const wy = y === 1 ? fraction.y : float(1).sub(fraction.y);
+          const wz = z === 1 ? fraction.z : float(1).sub(fraction.z);
+          const trilinear = wx.mul(wy).mul(wz);
+          const probeIndex = corner.x.add(
+            resolution.x.mul(corner.y.add(resolution.y.mul(corner.z))),
+          );
+          const row = probeIndex.add(0.5).div(volume.probeCount);
+          const visibilityData = occlusion.sample(vec2(0.25, row));
+          const availabilityData = occlusion.sample(vec2(0.75, row));
+          const bentNormal = visibilityData.rgb.mul(2).sub(1).normalize();
+          const probePosition = boundsMin.add(corner.div(resolution.sub(1)).mul(extent));
+          const toSurface = positionWorld.sub(probePosition).add(vec3(0.00001)).normalize();
+          const bentStrength = availabilityData.r;
+          const directionalVisibility = mix(
+            float(1),
+            max(bentNormal.dot(toSurface), float(0.05)),
+            float(volume.leakReduction).mul(bentStrength),
+          );
+          const scalarVisibility = mix(float(1), visibilityData.a, volume.leakReduction);
+          const valid = step(0.5, availabilityData.a);
+          const weight = trilinear.mul(directionalVisibility).mul(scalarVisibility).mul(valid);
+          irradiance = irradiance.add(evaluateSH(normalWorld.normalize(), probeIndex).mul(weight));
+          weightSum = weightSum.add(weight);
+        }
+      }
+    }
+    return irradiance.div(max(weightSum, float(0.0001)))
+      .mul(inside)
+      .mul(0.31830988618);
+  }
+
   private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
     let material = cache.get(source);
     if (material) {
+      const nodeMaterial = material as MeshStandardNodeMaterial & {
+        positionNode?: any;
+        castShadowPositionNode?: any;
+        normalNode?: any;
+        emissiveNode?: any;
+        userData: Record<string, any>;
+      };
+      const preservedNodes = {
+        positionNode: nodeMaterial.positionNode,
+        castShadowPositionNode: nodeMaterial.castShadowPositionNode,
+        normalNode: nodeMaterial.normalNode,
+        emissiveNode: nodeMaterial.emissiveNode,
+      };
+      const preservedData = { ...nodeMaterial.userData };
       material.copy(source);
+      Object.assign(nodeMaterial, preservedNodes);
+      nodeMaterial.userData = { ...nodeMaterial.userData, ...preservedData };
       const hasCustomShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
         source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
       if (hasCustomShader) {
         material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
         material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
       }
+      if (nodeMaterial.userData.aetherBaseEmissionUniform && 'emissive' in source) {
+        const pbrSource = source as THREE.MeshStandardMaterial;
+        nodeMaterial.userData.aetherBaseEmissionUniform.value
+          .copy(pbrSource.emissive)
+          .multiplyScalar(pbrSource.emissiveIntensity);
+      }
+      this.attachProbeVolumeLighting(material);
       return material;
     }
-    material = source.clone();
-    const customShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+
+    const hasCustomShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
       source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
-    if (customShader) {
+    if (hasCustomShader) {
       this.unsupported.set(source.uuid, 'Custom onBeforeCompile GLSL was not ported to TSL; standard PBR properties are retained.');
+    }
+    if (source instanceof THREE.MeshPhysicalMaterial) {
+      const node = new MeshPhysicalNodeMaterial();
+      node.copy(source);
+      material = node;
+      this.initializeNodeMaterial(node, source);
+    } else if (source instanceof THREE.MeshStandardMaterial) {
+      const node = new MeshStandardNodeMaterial();
+      node.copy(source);
+      material = node;
+      this.initializeNodeMaterial(node, source);
+    } else {
+      material = source.clone();
+    }
+    if (hasCustomShader) {
       material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
       material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
     }
