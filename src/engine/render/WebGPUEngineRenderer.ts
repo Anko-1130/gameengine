@@ -472,7 +472,7 @@ export class WebGPUEngineRenderer {
       this.windTime.value = this.elapsedSeconds;
     }
     this.sunDirection.value.copy(this.sun.position).normalize();
-    this.fogLightDirection.value.copy(this.sun.position).normalize();
+    this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
     this.controls.update();
     if (this.volumetricFogEnabled) {
       this.volumeMesh.position.copy(this.camera.position);
@@ -771,6 +771,9 @@ export class WebGPUEngineRenderer {
     this.assertLive();
     if (!settings || typeof settings !== 'object') return;
     const partial = settings as Partial<VolumetricFogSettings>;
+    if (partial.lightDirection !== undefined && !(partial.lightDirection instanceof THREE.Vector3)) {
+      throw new TypeError('Volumetric fog lightDirection must be a THREE.Vector3.');
+    }
     const next = validateVolumetricFogSettings({
       ...this.fogSettings,
       ...partial,
