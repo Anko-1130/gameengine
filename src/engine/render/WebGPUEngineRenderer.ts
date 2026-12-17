@@ -300,7 +300,7 @@ export class WebGPUEngineRenderer {
     this.renderer.shadowMap.enabled = true;
     // Three.js r187 WebGPU ShadowNode supports Basic, PCF and VSM filters;
     // PCFSoftShadowMap has no WebGPU filter implementation and would fail shader setup.
-    // PCF also drives native per-light SpotLight shadow nodes and the CSM cascades.
+    // The custom PCSS filter node below overrides the supported PCF base for CSM/SpotLight.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Route eligible opaque meshes and instanced batches through Three.js r187's
     // GPU meshlet culling, compaction and indirect-draw pipeline. Unsupported
