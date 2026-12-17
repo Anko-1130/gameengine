@@ -850,7 +850,7 @@ export class WebGPUEngineRenderer {
 
     for (const [id, entry] of this.reflectionProbes) {
       if (live.has(id)) continue;
-      if (!preserveSceneResources) entry.probe.dispose();
+      entry.probe.dispose();
       this.reflectionProbePMREMs.get(id)?.dispose();
       this.reflectionProbePMREMs.delete(id);
       this.dirtyReflectionProbeIds.delete(id);
@@ -1551,7 +1551,9 @@ export class WebGPUEngineRenderer {
     this.pipeline.dispose();
     this.giCaptureScheduler.dispose();
     this.environmentIrradiance.dispose();
-    for (const { probe } of this.reflectionProbes.values()) probe.dispose();
+    for (const { probe } of this.reflectionProbes.values()) {
+      if (!preserveSceneResources) probe.dispose();
+    }
     this.reflectionProbes.clear();
     for (const target of this.reflectionProbePMREMs.values()) target.dispose();
     this.reflectionProbePMREMs.clear();
