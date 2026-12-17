@@ -104,7 +104,6 @@ export class WebGPUEngineRenderer {
   private readonly objects = new Map<number, THREE.Group>();
   private readonly records = new Map<number, RenderableRecord>();
   private readonly unsupported = new Map<string, string>();
-  private readonly materialPairs = new Map<THREE.Material, THREE.Material>();
   private selectedId: number | null = null;
   private selectedTransform?: Transform;
   private quality: RenderQuality = 'high';
@@ -120,7 +119,6 @@ export class WebGPUEngineRenderer {
   private frameIndex = 0;
   private disposed = false;
   private readonly environmentTextures = new Set<THREE.Texture>();
-  private lastSceneSync = 0;
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -176,6 +174,13 @@ export class WebGPUEngineRenderer {
 
     this.sky = new SkyMesh();
     this.sky.scale.setScalar(450000);
+    this.sky.rayleigh.value = 2.4;
+    this.sky.turbidity.value = 8;
+    this.sky.mieCoefficient.value = 0.004;
+    this.sky.mieDirectionalG.value = 0.78;
+    this.sky.cloudCoverage.value = 0.36;
+    this.sky.cloudDensity.value = 0.42;
+    this.sky.cloudElevation.value = 0.48;
     this.world.add(this.sky);
     this.updateSkySun(35, 25);
 
@@ -353,14 +358,14 @@ export class WebGPUEngineRenderer {
     this.renderer.setSize(cssWidth, cssHeight, false);
     this.camera.aspect = cssWidth / cssHeight;
     this.camera.updateProjectionMatrix();
-    this.csm.updateFrustums();
+    if (this.csm.camera) this.csm.updateFrustums();
   }
 
-  render(deltaSeconds = 0): void {
+  render(_deltaSeconds = 0): void {
     this.assertLive();
     this.controls.update();
     this.camera.updateMatrixWorld(true);
-    this.csm.updateFrustums();
+    if (this.csm.camera) this.csm.updateFrustums();
     this.pipeline.render();
     this.frameIndex++;
   }
@@ -490,7 +495,6 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
-    this.lastSceneSync = performance.now();
   }
 
   private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
@@ -616,6 +620,8 @@ export class WebGPUEngineRenderer {
     this.transformControls.dispose();
     this.controls.dispose();
     this.pipeline.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
     this.giPass.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
