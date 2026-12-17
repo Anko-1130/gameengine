@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 interface GPUBufferLike { destroy(): void; }
 interface GPUTextureLike {
-  createView(): unknown;
+  createView(descriptor?: { baseMipLevel?: number; mipLevelCount?: number }): unknown;
   destroy(): void;
 }
 interface GPUQueueLike {
@@ -26,6 +26,8 @@ interface GPUDeviceLike {
   createBuffer(descriptor: { label?: string; size: number; usage: number }): GPUBufferLike;
   createTexture?(descriptor: { label?: string; size: { width: number; height: number; depthOrArrayLayers?: number }; format: string; usage: number; mipLevelCount?: number }): GPUTextureLike;
   createSampler?(descriptor: any): unknown;
+  createCommandEncoder?(): GPUCommandEncoderLike;
+  queue: GPUQueueLike & { submit?(commands: unknown[]): void };
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
   createRenderPipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
@@ -251,7 +253,7 @@ function textureAddressMode(wrap: THREE.Wrapping): 'clamp-to-edge' | 'repeat' | 
   return 'clamp-to-edge';
 }
 
-function textureFilter(filter: THREE.MinificationTextureFilter | THREE.MagnificationTextureFilter): 'nearest' | 'linear' {
+function textureFilter(filter: number): 'nearest' | 'linear' {
   return filter === THREE.NearestFilter ||
     filter === THREE.NearestMipmapNearestFilter ||
     filter === THREE.NearestMipmapLinearFilter
@@ -259,7 +261,100 @@ function textureFilter(filter: THREE.MinificationTextureFilter | THREE.Magnifica
     : 'linear';
 }
 
-/** Uploads a single-level RGBA8 image or DataTexture and builds its sampler. */
+function textureUsesMipmaps(filter: number): boolean {
+  return filter !== THREE.NearestFilter && filter !== THREE.LinearFilter;
+}
+
+function createMipMapWGSL(srgb: boolean): string {
+  const convertToLinear = srgb
+    ? `fn srgbToLinearChannel(c: f32) -> f32 {
+  return select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
+}
+fn linearToSrgbChannel(c: f32) -> f32 {
+  return select(c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055, c > 0.0031308);
+}
+fn toLinear(pixel: vec4<f32>) -> vec4<f32> {
+  return vec4<f32>(srgbToLinearChannel(pixel.r), srgbToLinearChannel(pixel.g),
+    srgbToLinearChannel(pixel.b), pixel.a);
+}
+fn toEncoded(pixel: vec4<f32>) -> vec4<f32> {
+  return vec4<f32>(linearToSrgbChannel(pixel.r), linearToSrgbChannel(pixel.g),
+    linearToSrgbChannel(pixel.b), pixel.a);
+}`
+    : `fn toLinear(pixel: vec4<f32>) -> vec4<f32> { return pixel; }
+fn toEncoded(pixel: vec4<f32>) -> vec4<f32> { return pixel; }`;
+  return `
+@group(0) @binding(0) var sourceMip: texture_2d<f32>;
+@group(0) @binding(1) var destinationMip: texture_storage_2d<rgba8unorm, write>;
+${convertToLinear}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let destinationSize = textureDimensions(destinationMip);
+  if (gid.x >= destinationSize.x || gid.y >= destinationSize.y) { return; }
+  let sourceSize = textureDimensions(sourceMip);
+  let begin = (gid.xy * sourceSize) / destinationSize;
+  let end = ((gid.xy + vec2<u32>(1u)) * sourceSize + destinationSize - vec2<u32>(1u)) / destinationSize;
+  var sum = vec4<f32>(0.0);
+  var sampleCount = 0u;
+  for (var y = begin.y; y < end.y; y += 1u) {
+    for (var x = begin.x; x < end.x; x += 1u) {
+      let pixel = textureLoad(sourceMip, vec2<i32>(i32(x), i32(y)), 0);
+      sum += toLinear(pixel);
+      sampleCount += 1u;
+    }
+  }
+  let average = sum / f32(max(sampleCount, 1u));
+  textureStore(destinationMip, vec2<i32>(gid.xy), toEncoded(average));
+}
+`;
+}
+
+function generateVegetationMipmaps(
+  device: GPUDeviceLike,
+  texture: GPUTextureLike,
+  width: number,
+  height: number,
+  mipLevelCount: number,
+  srgb: boolean,
+): void {
+  if (mipLevelCount <= 1) return;
+  if (!device.createShaderModule || !device.createComputePipeline ||
+      !device.createBindGroup || !device.createCommandEncoder || !device.queue.submit) {
+    throw new Error('This WebGPU device does not expose the compute operations required for texture mip generation.');
+  }
+  const module = device.createShaderModule({
+    label: 'AETHER vegetation texture mip generation WGSL',
+    code: createMipMapWGSL(srgb),
+  });
+  const pipeline = device.createComputePipeline({
+    label: 'AETHER vegetation texture mip generation pipeline',
+    layout: 'auto',
+    compute: { module, entryPoint: 'main' },
+  });
+  const encoder = device.createCommandEncoder();
+  for (let level = 1; level < mipLevelCount; level++) {
+    const sourceView = texture.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
+    const destinationView = texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
+    const bindGroup = device.createBindGroup({
+      label: 'AETHER vegetation texture mip level ' + level,
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: sourceView },
+        { binding: 1, resource: destinationView },
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    const levelWidth = Math.max(1, width >> level);
+    const levelHeight = Math.max(1, height >> level);
+    pass.dispatchWorkgroups(Math.ceil(levelWidth / 8), Math.ceil(levelHeight / 8));
+    pass.end();
+  }
+  device.queue.submit([encoder.finish()]);
+}
+
+/** Uploads image-backed or unsigned-byte RGBA textures and generates mips in linear-light space. */
 function createVegetationTextureResource(
   device: GPUDeviceLike,
   source: THREE.Texture,
@@ -284,12 +379,14 @@ function createVegetationTextureResource(
   }
 
   const srgb = source.colorSpace === THREE.SRGBColorSpace;
+  const mipmapEnabled = source.generateMipmaps && textureUsesMipmaps(source.minFilter);
+  const mipLevelCount = mipmapEnabled ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1;
   const texture = device.createTexture({
     label,
     size: { width, height, depthOrArrayLayers: 1 },
-    format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
-    usage: 6,
-    mipLevelCount: 1,
+    format: 'rgba8unorm',
+    usage: 14,
+    mipLevelCount,
   });
 
   try {
@@ -299,6 +396,9 @@ function createVegetationTextureResource(
         throw new Error('Native vegetation DataTextures currently require unsigned-byte RGBA pixels.');
       }
       const pixels = image.data as Uint8Array | Uint8ClampedArray;
+      if (pixels.byteLength !== width * height * 4) {
+        throw new Error('Vegetation DataTexture data length does not match its RGBA dimensions.');
+      }
       const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
       const padded = new Uint8Array(bytesPerRow * height);
       for (let y = 0; y < height; y++) {
@@ -331,16 +431,19 @@ function createVegetationTextureResource(
       );
     }
 
+    generateVegetationMipmaps(device, texture, width, height, mipLevelCount, srgb);
+    const mipmapFilter = source.minFilter === THREE.NearestMipmapNearestFilter ||
+      source.minFilter === THREE.LinearMipmapNearestFilter
+      ? 'nearest'
+      : 'linear';
     const sampler = device.createSampler({
       addressModeU: textureAddressMode(source.wrapS),
       addressModeV: textureAddressMode(source.wrapT),
       magFilter: textureFilter(source.magFilter),
       minFilter: textureFilter(source.minFilter),
-      // This upload currently creates one mip level; clamp LOD to avoid sampling
-      // nonexistent mips even when the source Three.js texture requests mipmaps.
-      mipmapFilter: 'nearest',
+      mipmapFilter,
       lodMinClamp: 0,
-      lodMaxClamp: 0,
+      lodMaxClamp: mipLevelCount - 1,
     });
     return { texture, sampler };
   } catch (error) {
@@ -348,6 +451,7 @@ function createVegetationTextureResource(
     throw error;
   }
 }
+
 
 function conservativeMaxScale(matrix: THREE.Matrix4): number {
   const e = matrix.elements;
