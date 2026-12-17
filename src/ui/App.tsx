@@ -234,6 +234,53 @@ export default function App() {
         }
       };
       engine.start(frame);
+      if (renderer instanceof WebGPUEngineRenderer) {
+        let recoveringDevice = false;
+        const attachDeviceRecovery = (active: WebGPUEngineRenderer): void => {
+          active.setDeviceLostHandler(message => {
+            if (recoveringDevice || cancelled) return;
+            recoveringDevice = true;
+            const shouldResume = engine.isRunning;
+            engine.stop();
+            notify('WebGPU device lost; attempting to recreate the graphics device');
+            void (async () => {
+              try {
+                await active.disposeAsync();
+                if (cancelled) return;
+                const recovered = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES.high);
+                if (cancelled) {
+                  await recovered.disposeAsync();
+                  return;
+                }
+                recovered.world.add(grid);
+                recovered.sync(engine.scene);
+                recovered.setQuality(quality);
+                recovered.setTransformMode(toolMode);
+                recovered.setBloomEnabled(bloom);
+                recovered.setSSREnabled(ssr);
+                recovered.setGTAOEnabled(gtao);
+                recovered.setVolumetricFogEnabled(volumetricFog);
+                recovered.setEnvironmentGIEnabled(environmentGI);
+                recovered.setDeferredGBufferEnabled(deferredGBuffer);
+                recovered.setAdaptiveResolution(adaptiveResolution, 60);
+                if (giVolume) recovered.setGIProbeVolume(giVolume, true);
+                renderer = recovered;
+                rendererForCleanup = recovered;
+                rendererRef.current = recovered;
+                attachDeviceRecovery(recovered);
+                notify('WebGPU graphics device recovered; scene state restored');
+                if (shouldResume) engine.start(frame);
+              } catch (error) {
+                console.error('WebGPU device recovery failed', error);
+                notify('WebGPU recovery failed; rendering stopped to protect scene state');
+              } finally {
+                recoveringDevice = false;
+              }
+            })();
+          });
+        };
+        attachDeviceRecovery(renderer);
+      }
       refreshHierarchy();
       setSelectedId(hero.id);
 
