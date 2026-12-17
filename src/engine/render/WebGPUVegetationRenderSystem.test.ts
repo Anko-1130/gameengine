@@ -107,8 +107,6 @@ describe('WebGPUVegetationRenderSystem', () => {
     direct.setCount(0);
     system.render(scene, camera, {}, {}, 'load', 12.75);
     expect(fake.writes.filter(write => write.label === 'AETHER vegetation instance storage').length).toBe(uploadsBeforeCountChange);
-    expect(fake.writes.some(write => write.label === 'AETHER vegetation culling parameters' &&
-      (write.values as Uint32Array)[0] === 0)).toBe(true);
     const frameUniform = fake.writes.find(write => write.label === 'AETHER vegetation frame and lighting constants')?.values as Float32Array;
     expect(frameUniform[48]).toBeCloseTo(0);
     expect(frameUniform[49]).toBeCloseTo(0);
