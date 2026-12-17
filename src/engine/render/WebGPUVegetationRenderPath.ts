@@ -48,6 +48,20 @@ export interface WebGPUVegetationMaterialData {
   backSided: boolean;
 }
 
+export interface WebGPUVegetationNativeMetadata {
+  supported?: boolean;
+  wind?: { amplitude: number; frequency: number; speed: number; gust: number; baseY: number; topY: number } | null;
+  foliage?: {
+    transmissionStrength: number;
+    transmissionColor: number[];
+    thickness: number;
+    transmissionWrap: number;
+    absorptionColor: number[];
+    scatteringPower: number;
+    thicknessMapUnsupported?: boolean;
+  } | null;
+}
+
 export interface WebGPUVegetationBatchData {
   vertices: Float32Array;
   indices: Uint16Array | Uint32Array;
@@ -58,6 +72,8 @@ export interface WebGPUVegetationBatchData {
   capacity: number;
   instanceCount: number;
   material: WebGPUVegetationMaterialData;
+  /** 20 floats of wind and foliage parameters, updated once per frame for wind time. */
+  deformation: Float32Array;
 }
 
 const UNSUPPORTED_TEXTURE_SLOTS = [
@@ -66,12 +82,18 @@ const UNSUPPORTED_TEXTURE_SLOTS = [
 ] as const;
 
 function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialData {
+  const nativeMetadata = mesh.userData.aetherNativeVegetation as WebGPUVegetationNativeMetadata | undefined;
   const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
   if (!material || (Array.isArray(mesh.material) && mesh.material.some(candidate => candidate !== material))) {
     throw new Error('Native WebGPU vegetation currently requires one shared material for the entire batch.');
   }
-  if (material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
-    throw new Error('Custom onBeforeCompile shaders must be ported to WGSL before using the native WebGPU vegetation path.');
+  const hasCustomShader = material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+    material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
+  if (hasCustomShader && nativeMetadata?.supported !== true) {
+    throw new Error('Custom onBeforeCompile shaders must be explicitly described by native WGSL vegetation metadata.');
+  }
+  if (nativeMetadata?.supported === false || nativeMetadata?.foliage?.thicknessMapUnsupported) {
+    throw new Error('This vegetation batch uses custom material features that are not yet represented in WGSL.');
   }
   if (material.transparent || material.opacity !== 1 || material.alphaTest > 0) {
     throw new Error('Transparent and alpha-tested vegetation materials are not supported by this native pipeline yet.');
@@ -104,6 +126,25 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
 }
 
 /** Conservative upper bound for the largest singular value of a 3x3 matrix. */
+function extractDeformation(mesh: THREE.InstancedMesh): Float32Array {
+  const metadata = mesh.userData.aetherNativeVegetation as WebGPUVegetationNativeMetadata | undefined;
+  if (metadata?.supported === false) {
+    throw new Error('Vegetation material metadata marks this batch as incompatible with native WGSL.');
+  }
+  const wind = metadata?.wind;
+  const foliage = metadata?.foliage;
+  const transmission = foliage?.transmissionColor ?? [0, 0, 0];
+  const absorption = foliage?.absorptionColor ?? [0, 0, 0];
+  return new Float32Array([
+    0, wind?.amplitude ?? 0, wind?.frequency ?? 0, wind?.speed ?? 0,
+    wind?.gust ?? 0, wind?.baseY ?? 0, wind?.topY ?? 1, wind ? 1 : 0,
+    foliage?.transmissionStrength ?? 0, transmission[0], transmission[1], transmission[2],
+    foliage?.thickness ?? 0, foliage?.transmissionWrap ?? 0,
+    absorption[0], absorption[1], absorption[2], foliage?.scatteringPower ?? 1.5,
+    foliage ? 1 : 0, 0,
+  ]);
+}
+
 function conservativeMaxScale(matrix: THREE.Matrix4): number {
   const e = matrix.elements;
   const c0 = new THREE.Vector3(e[0], e[1], e[2]);
@@ -234,6 +275,7 @@ export function packVegetationInstancedMesh(mesh: THREE.InstancedMesh): WebGPUVe
       capacity,
       instanceCount,
       material,
+      deformation: extractDeformation(mesh),
     };
   } finally {
     geometry.dispose();
@@ -354,10 +396,18 @@ struct MaterialData {
   baseColor: vec4<f32>,
   parameters: vec4<f32>,
 };
+struct DeformationData {
+  wind0: vec4<f32>,
+  wind1: vec4<f32>,
+  foliage0: vec4<f32>,
+  foliage1: vec4<f32>,
+  foliage2: vec4<f32>,
+};
 @group(0) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(1) var<storage, read> visible: array<u32>;
 @group(0) @binding(2) var<uniform> frame: FrameData;
 @group(0) @binding(3) var<uniform> material: MaterialData;
+@group(0) @binding(4) var<uniform> deformation: DeformationData;
 struct VertexInput {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
@@ -371,13 +421,48 @@ struct VertexOutput {
 fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> VertexOutput {
   let sourceId = visible[compactedId];
   let instance = instances[sourceId];
-  let worldPosition = frame.objectModel * instance.model * vec4<f32>(input.position, 1.0);
+  var localPosition = input.position;
+  var localNormal = input.normal;
+  if (deformation.wind1.w > 0.5) {
+    let origin = (frame.objectModel * instance.model * vec4<f32>(0.0, 0.0, 0.0, 1.0)).xyz;
+    let amplitude = deformation.wind0.y;
+    let frequency = deformation.wind0.z;
+    let speed = deformation.wind0.w;
+    let phase = deformation.wind0.x * speed +
+      dot(origin.xz, vec2<f32>(frequency, frequency * 0.73));
+    let heightT = clamp(
+      (input.position.y - deformation.wind1.y) /
+      max(deformation.wind1.z - deformation.wind1.y, 0.001), 0.0, 1.0
+    );
+    let height = heightT * heightT * (3.0 - 2.0 * heightT);
+    let heightDerivative = 6.0 * heightT * (1.0 - heightT) /
+      max(deformation.wind1.z - deformation.wind1.y, 0.001);
+    let wavePhase = phase + input.position.y * 0.45;
+    let wave = sin(wavePhase) * amplitude;
+    let waveDerivative = cos(wavePhase) * 0.45 * amplitude;
+    let detailPhase = phase * 1.37 + input.position.y * 1.13 +
+      dot(input.position.xz, vec2<f32>(0.17, -0.13));
+    let detail = sin(detailPhase) * amplitude * 0.22;
+    let detailDerivative = cos(detailPhase) * 1.13 * amplitude * 0.22;
+    let gustWave = sin(deformation.wind0.x * speed * 0.31 +
+      dot(origin.xz, vec2<f32>(0.031, -0.047))) * amplitude * deformation.wind1.x;
+    let combined = wave + detail + gustWave;
+    let slopeX = (waveDerivative + detailDerivative) * height +
+      combined * heightDerivative;
+    let slopeZ = (waveDerivative * 0.38 + detailDerivative * 0.62) * height +
+      (wave * 0.38 + detail * 0.62 + gustWave * 0.25) * heightDerivative;
+    localPosition.x += combined * height;
+    localPosition.z += (wave * 0.38 + detail * 0.62 + gustWave * 0.25) * height;
+    localNormal.x -= slopeX * localNormal.y;
+    localNormal.z -= slopeZ * localNormal.y;
+  }
+  let worldPosition = frame.objectModel * instance.model * vec4<f32>(localPosition, 1.0);
   let instanceNormal = mat3x3<f32>(instance.normal0.xyz, instance.normal1.xyz, instance.normal2.xyz);
   let worldNormal = mat3x3<f32>(
     frame.objectNormal[0].xyz,
     frame.objectNormal[1].xyz,
     frame.objectNormal[2].xyz
-  ) * instanceNormal * input.normal;
+  ) * instanceNormal * localNormal;
   var output: VertexOutput;
   output.position = frame.viewProjection * worldPosition;
   output.normal = normalize(worldNormal);
@@ -402,7 +487,22 @@ fn fsMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let f0 = mix(vec3<f32>(0.04), base, metalness);
   let specular = f0 * pow(ndoth, specularPower) * (1.0 - roughness * 0.65);
   let diffuse = base * (1.0 - metalness);
-  let lighting = diffuse * (0.16 + ndotl * 0.84) + specular * ndotl;
+  var lighting = diffuse * (0.16 + ndotl * 0.84) + specular * ndotl;
+  if (deformation.foliage2.z > 0.5) {
+    let thickness = clamp(deformation.foliage1.x, 0.0, 1.0);
+    let absorption = deformation.foliage1.zwz;
+    let scatterProfile = exp(-absorption * thickness * 4.0);
+    let backFaceNdotL = max(dot(-n, lightDirection), 0.0);
+    let wrapped = clamp(
+      (backFaceNdotL + deformation.foliage1.y) /
+      (1.0 + deformation.foliage1.y), 0.0, 1.0
+    );
+    let directionalLobe = pow(backFaceNdotL, max(deformation.foliage2.y, 0.25));
+    let transmittance = (directionalLobe + wrapped * 0.25) * exp(-thickness * 2.0);
+    let transmissionColor = deformation.foliage0.yzw;
+    lighting += base * transmissionColor * scatterProfile *
+      deformation.foliage0.x * transmittance;
+  }
   return vec4<f32>(lighting, material.baseColor.a);
 }
 `;
@@ -423,6 +523,7 @@ export class WebGPUVegetationRenderPath {
   private readonly paramsBuffer: GPUBufferLike;
   private readonly frameBuffer: GPUBufferLike;
   private readonly materialBuffer: GPUBufferLike;
+  private readonly deformationBuffer: GPUBufferLike;
   private readonly instanceBuffer: GPUBufferLike;
   private readonly vertexBuffer: GPUBufferLike;
   private readonly indexBuffer: GPUBufferLike;
@@ -464,6 +565,7 @@ export class WebGPUVegetationRenderPath {
     this.paramsBuffer = device.createBuffer({ label: 'AETHER vegetation culling parameters', size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.frameBuffer = device.createBuffer({ label: 'AETHER vegetation frame matrices', size: 192, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.materialBuffer = device.createBuffer({ label: 'AETHER vegetation material constants', size: 32, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.deformationBuffer = device.createBuffer({ label: 'AETHER vegetation wind and foliage constants', size: 80, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     this.instanceBuffer = device.createBuffer({ label: 'AETHER vegetation instance storage', size: this.capacity * INSTANCE_FLOATS * 4, usage: BUFFER.STORAGE | BUFFER.COPY_DST });
     this.vertexBuffer = device.createBuffer({ label: 'AETHER vegetation vertex buffer', size: data.vertices.byteLength, usage: BUFFER.VERTEX | BUFFER.COPY_DST });
     this.indexBuffer = device.createBuffer({ label: 'AETHER vegetation index buffer', size: data.indices.byteLength, usage: BUFFER.INDEX | BUFFER.COPY_DST });
@@ -586,7 +688,7 @@ export class WebGPUVegetationRenderPath {
     if (instanceCount > this.activeInstanceCount) {
       throw new RangeError('Draw count cannot exceed the number of uploaded active instances.');
     }
-    const viewProjectionElements = viewProjection.elements;
+    if (!Number.isFinite(timeSeconds) || timeSeconds < 0) {\n      throw new RangeError('Vegetation wind time must be a finite non-negative value.');\n    }\n    this.device.queue.writeBuffer(this.deformationBuffer, 0, new Float32Array([timeSeconds]));\n    const viewProjectionElements = viewProjection.elements;
     const objectElements = objectWorldMatrix.elements;
     if (![...viewProjectionElements, ...objectElements].every(Number.isFinite)) {
       throw new RangeError('Frame matrices must contain finite values.');
@@ -661,7 +763,7 @@ export class WebGPUVegetationRenderPath {
     this.disposed = true;
     for (const buffer of [
       this.boundsBuffer, this.frustumBuffer, this.visibleBuffer, this.indirectBuffer,
-      this.paramsBuffer, this.frameBuffer, this.materialBuffer, this.instanceBuffer,
+      this.paramsBuffer, this.frameBuffer, this.materialBuffer, this.deformationBuffer, this.instanceBuffer,
       this.vertexBuffer, this.indexBuffer,
     ]) buffer.destroy();
   }
