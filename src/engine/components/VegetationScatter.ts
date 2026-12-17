@@ -184,7 +184,7 @@ export class VegetationScatter {
       const topY = Math.max(baseY + 0.001, bounds?.max.y ?? 1);
       windBaseY = baseY;
       windTopY = topY;
-      const maxDisplacement = windAmplitude * (1 + windGust);
+      const maxDisplacement = windAmplitude * (1.22 + windGust);
       if (bounds) {
         bounds.expandByVector(new THREE.Vector3(maxDisplacement, 0, maxDisplacement));
         activeGeometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
