@@ -7,7 +7,11 @@ function makeDevice() {
     createCommandEncoder: vi.fn((descriptor?: { label?: string }) => {
       calls.encoders++;
       calls.labels.push(descriptor?.label ?? '');
-      return { finish: () => { calls.finishes++; return { frame: calls.finishes }; } };
+      return {
+        beginComputePass: () => ({ setPipeline: vi.fn(), setBindGroup: vi.fn(), dispatchWorkgroups: vi.fn(), end: vi.fn() }),
+        beginRenderPass: () => ({ setPipeline: vi.fn(), setBindGroup: vi.fn(), setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), drawIndexedIndirect: vi.fn(), end: vi.fn() }),
+        finish: () => { calls.finishes++; return { frame: calls.finishes }; },
+      };
     }),
     queue: { submit: vi.fn(() => { calls.submits++; }) },
   };
