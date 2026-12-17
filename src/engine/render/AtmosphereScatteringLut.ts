@@ -65,11 +65,11 @@ export class AtmosphereScatteringLut {
   private disposed = false;
 
   constructor(options: AtmosphereScatteringLutOptions = {}) {
-    this.width = options.width ?? 64;
-    this.height = options.height ?? 24;
-    this.sunSlices = options.sunSlices ?? 12;
-    const viewSteps = options.viewSteps ?? 16;
-    const sunSteps = options.sunSteps ?? 12;
+    this.width = options.width ?? 96;
+    this.height = options.height ?? 32;
+    this.sunSlices = options.sunSlices ?? 16;
+    const viewSteps = options.viewSteps ?? 24;
+    const sunSteps = options.sunSteps ?? 16;
     if (!Number.isInteger(this.width) || this.width < 16 || this.width > 256 ||
         !Number.isInteger(this.height) || this.height < 8 || this.height > 96 ||
         !Number.isInteger(this.sunSlices) || this.sunSlices < 4 || this.sunSlices > 32 ||

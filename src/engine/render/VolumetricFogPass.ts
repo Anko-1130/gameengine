@@ -429,9 +429,18 @@ export class VolumetricFogPass extends Pass {
         sunDirection.lengthSq() < 1e-8) {
       throw new RangeError('Atmospheric volumetric light direction must be finite and non-zero.');
     }
-    this.material.uniforms.uFogColor.value.copy(skyColor);
-    this.material.uniforms.uLightColor.value.copy(sunColor);
-    this.material.uniforms.uLightDirection.value.copy(sunDirection).normalize();
+    const previousSky = this.material.uniforms.uFogColor.value as THREE.Color;
+    const previousSun = this.material.uniforms.uLightColor.value as THREE.Color;
+    const previousDirection = this.material.uniforms.uLightDirection.value as THREE.Vector3;
+    const skyDelta = Math.max(Math.abs(previousSky.r - skyColor.r), Math.abs(previousSky.g - skyColor.g), Math.abs(previousSky.b - skyColor.b));
+    const sunDelta = Math.max(Math.abs(previousSun.r - sunColor.r), Math.abs(previousSun.g - sunColor.g), Math.abs(previousSun.b - sunColor.b));
+    const directionDot = previousDirection.lengthSq() > 1e-8
+      ? previousDirection.dot(sunDirection) / (previousDirection.length() * sunDirection.length())
+      : -1;
+    if (skyDelta > 0.025 || sunDelta > 0.04 || directionDot < 0.9998) this.invalidateHistory();
+    previousSky.copy(skyColor);
+    previousSun.copy(sunColor);
+    previousDirection.copy(sunDirection).normalize();
     if (this.settings.color instanceof THREE.Color) this.settings.color.copy(skyColor);
     else this.settings.color = skyColor.clone();
     if (this.settings.lightColor instanceof THREE.Color) this.settings.lightColor.copy(sunColor);
@@ -502,6 +511,9 @@ export class VolumetricFogPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+      throw new RangeError('Volumetric fog target dimensions must be finite and non-negative.');
+    }
     const nextWidth = Math.max(1, Math.floor(width));
     const nextHeight = Math.max(1, Math.floor(height));
     this.material.uniforms.uResolution.value.set(nextWidth, nextHeight);
@@ -515,7 +527,11 @@ export class VolumetricFogPass extends Pass {
         depthBuffer: false, stencilBuffer: false,
       });
       target.textures[0].name = name + ' Fog Radiance';
+      target.textures[0].minFilter = THREE.LinearFilter;
+      target.textures[0].magFilter = THREE.LinearFilter;
       target.textures[1].name = name + ' Previous View Depth';
+      target.textures[1].minFilter = THREE.NearestFilter;
+      target.textures[1].magFilter = THREE.NearestFilter;
       target.textures.forEach(texture => { texture.colorSpace = THREE.NoColorSpace; });
       return target;
     };

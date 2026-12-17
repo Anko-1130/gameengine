@@ -72,6 +72,8 @@ describe('VegetationScatter foliage shading', () => {
     expect(shader.vertexShader).toContain('objectNormal.x -= aetherWindNormalSlopeX');
     expect(shader.vertexShader).toContain('vAetherFoliageUv = uv');
     expect(shader.fragmentShader).toContain('aetherFoliageBackLighting');
+    expect(shader.fragmentShader).toContain('aetherFoliageSurfaceThicknessForLighting = aetherFoliageSurfaceThickness()');
+    expect(shader.fragmentShader).toContain('aetherFoliageScatterProfileForLighting');
 
     const shadowMaterial = batch.mesh.customDepthMaterial;
     expect(shadowMaterial).toBeDefined();
