@@ -1,47 +1,55 @@
 # Aether Graphics Parity Roadmap
 
-This roadmap uses Unity HDRP as a comparison target, not as an engine dependency. Aether remains an independent Three.js/WebGL2 renderer.
+This roadmap uses Unity HDRP as a comparison target, not as an engine dependency. Aether remains an independent renderer.
 
-Status: `main` includes the quality and integration changes merged in PR #38. These changes improve the WebGL renderer; they do not establish full HDRP parity or complete WebGPU parity.
+Status: PR #37 has been merged and provides the native WebGPU ECS/vegetation bridge and shared single-submit frame graph. PR #40 adds a Three.js r187 WebGPURenderer path with TSL effects and editor backend selection. The WebGL2 renderer remains the reference/fallback path for effects and materials that are not yet ported. Neither backend has been hardware image/performance validated in this repository.
 
-## Implemented graphics baseline
+## Implemented graphics baseline (WebGL2)
 
 - Hybrid deferred G-buffer and deferred PBR lighting.
 - Temporal screen-space diffuse GI with reprojection, depth/normal rejection, variance clipping, spatial denoising, and a second diffuse bounce. This remains a two-bounce screen-space approximation, not a world-space multi-bounce solver.
 - Screen-space reflections, GTAO, runtime GI probe volumes, and local reflection probes. Reflection probes use GGX-prefiltered PMREM mip levels selected from perceptual roughness; the deferred path currently selects up to two local probes.
 - Cascaded directional shadows and screen-space volumetric fog with height density, Henyey-Greenstein scattering, local point/spot contribution, available directional shadow sampling, depth-reprojected temporal history, previous-view depth rejection, and neighborhood clipping.
-- Rayleigh/Mie atmosphere LUT and cloud field. The scattering LUT now has a higher default resolution and integrates a representative relative azimuth; the sky shader corrects the phase term using the actual view-to-sun angle. Multiple scattering remains a bounded approximation, not a full spectral multi-scattering solution.
-- Instanced vegetation with GPU frustum culling, wind deformation, thickness-map foliage transmission/SSS, and per-fragment reuse of the thickness/profile calculation across direct-light types.
+- Rayleigh/Mie atmosphere LUT and cloud field. Multiple scattering remains a bounded approximation, not a full spectral multi-scattering solution.
+- Instanced vegetation with GPU frustum culling, wind deformation, thickness-map foliage transmission/SSS, and per-fragment reuse of thickness/profile calculations across direct-light types.
 - Height-field terrain LOD, adaptive render scale, and GPU timer-query benchmarking where supported.
 
-## Remaining gaps
+## Native WebGPU renderer (PR #40)
 
-| Area | Current status | Remaining work |
+The new renderer uses Three.js r187 `WebGPURenderer`, TSL node materials, and `RenderPipeline`. It is preferred by the editor when WebGPU is available and the scene's custom effects have a supported TSL conversion. WebGL2 remains the automatic compatibility path when WebGPU is unavailable or a scene contains unsupported foliage features.
+
+Implemented in this path:
+- Scene MRT outputs for color, diffuse, packed normals, metal/roughness, and motion vectors.
+- Screen-space GI, GTAO, SSR, temporal reprojection AA, and bloom in a single TSL pipeline.
+- Four practical CSM cascades with cross-fade, using a 2K per-cascade upper bound to keep depth-buffer memory controlled (mobile profile can use 1K).
+- Rayleigh/Mie SkyMesh atmosphere with procedural clouds and HDR environment loading.
+- Instanced foliage deformation in TSL, with the same deformation expression used for the shadow position. Thickness/absorption-based leaf transmission is approximated through a directional emissive lobe. This is not a full BSSRDF port.
+- Adaptive render-scale control and explicit capability reporting for unsupported effects.
+
+## Remaining WebGPU parity gaps
+
+| Area | WebGPU status | Remaining work |
 | --- | --- | --- |
-| GI | Runtime probes, irradiance volumes, denoised two-bounce SSGI | World-space/baked higher-order transport, object motion-vector reprojection, probe relocation/streaming, robust leak-resistant visibility, and stable large-scene coverage |
-| Volumetrics | Screen-space ray march with depth-reprojected temporal accumulation | Froxel/volume integration, per-local-light volumetric shadows, moving-object motion-vector rejection, and broader GPU validation |
-| Reflections | SSR plus roughness-aware local PMREM probes (up to two selected probes) | More robust oriented box projection and spatial blending, temporal specular filtering, larger probe sets, and ray-traced reflections where supported |
-| Atmosphere | Rayleigh/Mie scattering LUT, angular phase correction, procedural cloud field | Higher-order spectral multiple scattering, richer angular LUT parameterization, volumetric cloud/light integration, and validated horizon/sun transitions |
-| Foliage | Wind deformation and thickness-aware transmission/SSS in the deferred lighting path | GPU-driven occlusion/LOD at scale, motion-vector parity across backends, and image-based validation across leaf materials and lighting conditions |
-| Shadows | Cascaded shadow maps and directional volumetric visibility | Stable cascade transitions, contact-hardening quality, local-light shadow atlas, and temporal shadow validation |
-| Terrain | Height-field mesh LOD | Chunk streaming, crack-free clipmap/quadtree LOD, virtual texturing, authoring tools, and tighter vegetation integration |
-| GPU architecture | WebGL2 is the primary integrated renderer; a standalone native WebGPU vegetation path exists | Full WebGPU scene-renderer integration for GI, shadows, reflections, atmosphere, volumetrics, post-processing, resource lifecycle, and editor/backend switching |
-| Materials | Three.js PBR extension and deferred material buffer | Full material feature parity, robust texture streaming, layered materials, and production shader validation |
+| GI | SSGI screen-space approximation is integrated | Spatial probe-volume sampling/capture and baked SH integration; dynamic capture/streaming; world-space higher-order transport |
+| Volumetrics | Not ported; enabling the volumetric pass currently reports unsupported | TSL/froxel volume path, height density, local-light scattering, volumetric shadowing, temporal history and depth rejection |
+| Reflections | SSR and global HDR environment are integrated | Local reflection probes, PMREM probe blending/box projection, temporal specular filtering |
+| Atmosphere | SkyMesh Rayleigh/Mie sky and clouds are integrated | Port the existing LUT-based atmosphere and its calibrated parameters; validate cloud/shadow coupling and horizon/sun transitions |
+| Foliage | TSL wind deformation and approximate thickness-based transmission; shadow deformation follows the same bend | Motion-vector parity for wind, full thickness-map/BSSRDF response, per-light scattering parity, GPU LOD/occlusion/compaction integration |
+| Shadows | Four-cascade CSM is integrated | PCSS/contact-hardening parity, spot-light shadow atlas, volumetric shadow sampling, temporal validation |
+| Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
+| GPU architecture | PR #37's standalone native WebGPU vegetation/frame-graph path is merged; PR #40 uses Three.js WebGPU render pipeline | Unify GPU compaction/indirect drawing with the Three.js scene path; resource lifetime, device-loss recovery, and cross-backend parity |
+| Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |
 
-## WebGPU integration boundary
+## Compatibility and preservation rules
 
-The main branch does not yet expose a single native WebGPU scene renderer with the five graphics systems above. The open draft PR #37 adds an ECS scene bridge and shared frame graph, but explicitly reports GI, CSM/PCSS, reflection probes, volumetrics, and post-processing as unsupported. It must not be treated as completed backend parity. The WebGL renderer remains the complete path for these effects.
-
-## Priority order
-
-1. Complete a single WebGPU scene-rendering path and integrate the five graphics systems through its frame graph, preserving the WebGL fallback.
-2. Improve correctness around moving geometry: object motion vectors for GI and volumetric history, plus stable probe visibility and leak rejection.
-3. Extend world-space radiance transport and volumetric shadowing beyond current screen-space approximations.
-4. Validate foliage, atmosphere, reflections, and shadows with deterministic image captures and measured frame-time budgets.
+- Keep the WebGL2 renderer available until all scenes and custom materials have equivalent WebGPU paths.
+- Never silently remove a custom shader hook: report the unsupported feature and use the compatibility renderer instead.
+- Treat screen-space GI as an approximation, not world-space radiance transport.
+- Do not advertise a feature as integrated merely because a class, capability flag, or standalone demo exists.
 
 ## Measurement rules
 
-- A feature is not considered HDRP-equivalent merely because an API or shader exists.
 - Separate implemented, integrated, and hardware-validated status.
-- CI build/tests verify code behavior; they do not prove GPU image quality or frame-time parity.
-- WebGL2 does not expose general compute shaders, storage buffers, indirect drawing, or hardware ray tracing. These require another backend or platform-specific APIs.
+- CI build/tests verify source and unit behavior; they do not prove GPU image quality or frame-time parity.
+- Require deterministic image captures, camera/scene test cases, GPU/adapter details, and measured frame-time budgets before claiming visual or performance gains.
+- WebGPU support and performance vary by browser, OS, adapter, and driver. Verify actual hardware behavior before setting a single renderer as an unconditional default.
