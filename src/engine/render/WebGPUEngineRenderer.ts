@@ -416,7 +416,7 @@ export class WebGPUEngineRenderer {
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
       // VolumetricLightingModel updates shadowPositionWorld for each ray sample;
       // reusing the CSM node applies the same PCSS visibility to in-scattering.
-      const directional = this.fogLightColor.mul(phase).mul(0.75).mul(this.csm);
+      const directional = this.fogLightColor.mul(phase).mul(0.75).mul(this.csm as any);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -476,7 +476,7 @@ export class WebGPUEngineRenderer {
     // Diffuse GI uses velocity reprojection, depth/normal confidence and YCoCg
     // variance clipping. Specular SSR additionally reprojects the reflected hit point.
     this.giTemporal = temporalReproject(
-      this.giDenoise, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
+      this.giDenoise as any, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
       { mode: 'diffuse', accumulate: true },
     );
     this.giTemporal.maxFrames.value = 32;
@@ -621,8 +621,8 @@ export class WebGPUEngineRenderer {
     if (!cssWidth || !cssHeight) return;
     this.renderer.setSize(cssWidth, cssHeight, false);
     const temporalSize = this.renderer.getDrawingBufferSize(this.temporalSize);
-    this.giTemporal.setSize(temporalSize.x, temporalSize.y);
-    this.ssrTemporal.setSize(temporalSize.x, temporalSize.y);
+    (this.giTemporal as any).setSize(temporalSize.x, temporalSize.y);
+    (this.ssrTemporal as any).setSize(temporalSize.x, temporalSize.y);
     this.camera.aspect = cssWidth / cssHeight;
     this.camera.updateProjectionMatrix();
     if (this.csm.camera) this.csm.updateFrustums();
@@ -669,7 +669,7 @@ export class WebGPUEngineRenderer {
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const giAo = this.giPass.getAONode();
-    const giColor = this.giTemporal.getTextureNode().sample(screenUV).rgb;
+    const giColor = (this.giTemporal as any).getTextureNode().sample(screenUV).rgb;
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
@@ -683,7 +683,7 @@ export class WebGPUEngineRenderer {
         ? vec4(sceneColor.rgb.mul(gtao), sceneColor.a)
         : sceneColor;
     const reflected = this.ssrEnabled
-      ? vec4(base.rgb.add(this.ssrTemporal.getTextureNode().sample(screenUV).rgb), base.a)
+      ? vec4(base.rgb.add((this.ssrTemporal as any).getTextureNode().sample(screenUV).rgb), base.a)
       : base;
     const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
     return this.bloomEnabled ? bloom(temporal, bloomStrength, 0.45, 0.88) : temporal;
