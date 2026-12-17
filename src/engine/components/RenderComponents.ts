@@ -35,6 +35,7 @@ export class InstancedMeshComponent {
   private disposed = false;
   private readonly ownedGeometries = new Set<THREE.BufferGeometry>();
   private readonly ownedMaterials = new Set<THREE.Material>();
+  private readonly webgpuVegetationPaths = new Set<WebGPUVegetationRenderPath>();
 
   constructor(
     geometry: THREE.BufferGeometry,
@@ -66,12 +67,14 @@ export class InstancedMeshComponent {
     depthFormat = 'depth24plus',
   ): WebGPUVegetationRenderPath {
     this.commit();
-    return new WebGPUVegetationRenderPath(
+    const path = new WebGPUVegetationRenderPath(
       device,
       packVegetationInstancedMesh(this.mesh),
       colorFormat,
       depthFormat,
     );
+    this.webgpuVegetationPaths.add(path);
+    return path;
   }
 
   ownGeometry(geometry: THREE.BufferGeometry): this {
@@ -87,6 +90,8 @@ export class InstancedMeshComponent {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const path of this.webgpuVegetationPaths) path.dispose();
+    this.webgpuVegetationPaths.clear();
     for (const geometry of this.ownedGeometries) geometry.dispose();
     for (const material of this.ownedMaterials) material.dispose();
     this.ownedGeometries.clear();
@@ -128,16 +133,23 @@ export class InstancedMeshComponent {
   }
 
   commit(): void {
+    const hasInstanceChanges = this.matrixDirty || this.colorDirty;
     if (this.matrixDirty) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.computeBoundingBox();
       this.mesh.computeBoundingSphere();
-      this.matrixDirty = false;
     }
     if (this.colorDirty && this.mesh.instanceColor) {
       this.mesh.instanceColor.needsUpdate = true;
-      this.colorDirty = false;
     }
+    if (hasInstanceChanges && this.webgpuVegetationPaths.size > 0) {
+      const packed = packVegetationInstancedMesh(this.mesh);
+      for (const path of this.webgpuVegetationPaths) {
+        path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+      }
+    }
+    this.matrixDirty = false;
+    this.colorDirty = false;
   }
 
   private assertIndex(index: number): void {
