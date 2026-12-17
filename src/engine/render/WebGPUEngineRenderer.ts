@@ -302,6 +302,16 @@ export class WebGPUEngineRenderer {
     this.sun.shadow.normalBias = 0.015;
     (this.sun.shadow as THREE.DirectionalLight['shadow'] & { filterNode?: unknown }).filterNode = PCSSShadowFilter;
     this.csm = new CSMShadowNode(this.sun, { cascades: 4, maxFar: 180, mode: 'practical', lightMargin: 80 });
+    // CSM clones LightShadow instances during its lazy _init(); LightShadow.copy()
+    // does not copy the custom filterNode, so install PCSS on each cascade after
+    // the clones are created and before Three.js builds the shadow shader nodes.
+    const initializeCascades = (this.csm as any)._init.bind(this.csm);
+    (this.csm as any)._init = (builder: any): void => {
+      initializeCascades(builder);
+      for (const cascadeLight of this.csm.lights) {
+        (cascadeLight.shadow as THREE.DirectionalLight['shadow'] & { filterNode?: unknown }).filterNode = PCSSShadowFilter;
+      }
+    };
     this.csm.fade = true;
     this.sun.shadow.shadowNode = this.csm;
     this.world.add(this.sun, this.sun.target);
