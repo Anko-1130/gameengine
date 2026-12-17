@@ -36,6 +36,7 @@ export default function App() {
   const [bloom, setBloom] = useState(true);
   const [ssr, setSsr] = useState(true);
   const [gtao, setGtao] = useState(true);
+  const [volumetricFog, setVolumetricFog] = useState(false);
   const [environmentGI, setEnvironmentGI] = useState(true);
   const [deferredGBuffer, setDeferredGBuffer] = useState(true);
   const [adaptiveResolution, setAdaptiveResolution] = useState(false);
@@ -205,6 +206,7 @@ export default function App() {
       renderer.setBloomEnabled(bloom);
       renderer.setSSREnabled(ssr);
       renderer.setGTAOEnabled(gtao);
+      renderer.setVolumetricFogEnabled(volumetricFog);
       renderer.setEnvironmentGIEnabled(environmentGI);
       renderer.setDeferredGBufferEnabled(deferredGBuffer);
       renderer.setAdaptiveResolution(adaptiveResolution, 60);
@@ -326,6 +328,14 @@ export default function App() {
   useEffect(() => { rendererRef.current?.setBloomEnabled(bloom); }, [bloom]);
   useEffect(() => { rendererRef.current?.setSSREnabled(ssr); }, [ssr]);
   useEffect(() => { rendererRef.current?.setGTAOEnabled(gtao); }, [gtao]);
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (!renderer.setVolumetricFogEnabled(volumetricFog) && volumetricFog) {
+      setVolumetricFog(false);
+      notify('Volumetric fog is not supported by the active renderer');
+    }
+  }, [volumetricFog]);
   useEffect(() => { rendererRef.current?.setEnvironmentGIEnabled(environmentGI); }, [environmentGI]);
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -496,6 +506,7 @@ export default function App() {
           <label className="bloom-control"><input type="checkbox" checked={bloom} onChange={e => setBloom(e.target.checked)} /> BLOOM</label>
           <label className="bloom-control"><input type="checkbox" checked={ssr} onChange={e => setSsr(e.target.checked)} /> SSR</label>
           <label className="bloom-control"><input type="checkbox" checked={gtao} onChange={e => setGtao(e.target.checked)} /> GTAO</label>
+          <label className="bloom-control"><input type="checkbox" checked={volumetricFog} onChange={e => setVolumetricFog(e.target.checked)} /> VOLUMETRICS</label>
           <label className="bloom-control"><input type="checkbox" checked={environmentGI} onChange={e => setEnvironmentGI(e.target.checked)} /> GI</label>
           <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> DEFERRED</label>
           <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
