@@ -224,6 +224,10 @@ export default function App() {
           recovering = true;
           notify('WebGPU device lost; rebuilding renderer resources');
           void (async () => {
+            const environmentSnapshot = active.world.environment?.clone() ?? null;
+            const environmentIntensity = active.world.environmentIntensity;
+            const showEnvironmentAsBackground = active.world.environment !== null &&
+              active.world.background === active.world.environment;
             active.dispose(true);
             let recovered: WebGPUEngineRenderer | null = null;
             try {
@@ -244,6 +248,10 @@ export default function App() {
               recovered.sync(engine.scene);
               if (giVolume && !giVolume.isDisposed) recovered.setGIProbeVolume(giVolume, false);
               configureRenderer(recovered);
+              if (environmentSnapshot) {
+                await recovered.setEnvironmentTexture(environmentSnapshot.clone(), showEnvironmentAsBackground);
+                recovered.world.environmentIntensity = environmentIntensity;
+              }
               installDeviceLossRecovery(recovered);
               recovered.selectEntity(engine.scene.entities.get(hero.id));
               await recovered.prepareGpuDrivenScene();
@@ -275,10 +283,17 @@ export default function App() {
               fallback.sync(engine.scene);
               if (giVolume && !giVolume.isDisposed) fallback.setGIProbeVolume(giVolume, false);
               configureRenderer(fallback);
+              if (environmentSnapshot) {
+                const fallbackEnvironment = environmentSnapshot.clone();
+                fallback.world.environment = fallbackEnvironment;
+                fallback.world.environmentIntensity = environmentIntensity;
+                if (showEnvironmentAsBackground) fallback.world.background = fallbackEnvironment;
+              }
               fallback.selectEntity(engine.scene.entities.get(hero.id));
               resizeHandler?.();
               notify('WebGPU recovery failed; WebGL2 compatibility renderer restored');
             } finally {
+              environmentSnapshot?.dispose();
               recovering = false;
             }
           })();
