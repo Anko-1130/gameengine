@@ -23,6 +23,7 @@ Implemented in this path:
 - Screen-space GI, GTAO, SSR, temporal reprojection AA, and bloom in a single TSL pipeline.
 - Four practical CSM cascades with cross-fade, using a 2K per-cascade upper bound to keep depth-buffer memory controlled (mobile profile can use 1K).
 - Runtime SH irradiance probe volumes: 9-coefficient L2 SH, 8-corner trilinear interpolation, availability masks, scalar visibility, bent-normal leak reduction, automatic one-capture-per-frame population, asynchronous cubemap readback, and environment/local probe capture. The editor automatically creates and populates a probe volume when this backend reports support.
+- Local specular reflection probes: backend-native cubemap targets, budgeted round-robin capture, common GGX PMREM prefiltering, up to two local probe blends with global environment fallback, spherical influence weighting and box-projected reflection directions.
 - Height-aware volumetric fog using a depth-clipped VolumeNodeMaterial ray march, Bayer dithering, a downsampled/blurred volume pass, and adjustable density, base height, falloff, anisotropy and sample count. The editor exposes a VOLUMETRICS toggle.
 - Rayleigh/Mie SkyMesh atmosphere with procedural clouds and HDR environment loading.
 - Instanced foliage deformation in TSL, with the same deformation expression used for the shadow position. Thickness/absorption-based leaf transmission is approximated through a directional emissive lobe. This is not a full BSSRDF port.

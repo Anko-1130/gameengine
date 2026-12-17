@@ -858,6 +858,7 @@ export class EngineRenderer {
         this.reflectionProbePMREMs.delete(entity.id);
         this.dirtyReflectionProbeIds.delete(entity.id);
       }
+      probe.setBackend('webgl');
       this.reflectionProbes.set(entity.id, { probe, owner });
       owner.updateWorldMatrix(true, false);
       probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
