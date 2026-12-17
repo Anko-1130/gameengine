@@ -6,6 +6,7 @@ interface GPUTextureLike {
   destroy(): void;
 }
 interface GPUQueueLike {
+  submit?(commands: unknown[]): void;
   writeBuffer(buffer: GPUBufferLike, offset: number, data: ArrayBufferView): void;
   writeTexture?(
     destination: { texture: GPUTextureLike },
@@ -27,8 +28,7 @@ interface GPUDeviceLike {
   createTexture?(descriptor: { label?: string; size: { width: number; height: number; depthOrArrayLayers?: number }; format: string; usage: number; mipLevelCount?: number }): GPUTextureLike;
   createSampler?(descriptor: any): unknown;
   createCommandEncoder?(): GPUCommandEncoderLike;
-  queue: GPUQueueLike & { submit?(commands: unknown[]): void };
-  createShaderModule(descriptor: { label?: string; code: string }): unknown;
+    createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
   createRenderPipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
   createBindGroup(descriptor: any): unknown;
