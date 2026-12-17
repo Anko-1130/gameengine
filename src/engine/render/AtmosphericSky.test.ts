@@ -18,8 +18,12 @@ describe('AtmosphericSky', () => {
     expect(shader).toContain('miePhase');
     expect(shader).toContain('sunDisk');
     expect(shader).toContain('sampleAtmosphereLut');
-    expect(shader).toContain('multipleScattering');
-    expect(shader).toContain('cloudFbm');
+    expect(shader).toContain('sampleAtmosphereScattering');
+    expect(shader).toContain('precomputedScattering');
+    expect(shader).toContain('sampleCloudDensity');
+    expect(shader).toContain('cloudTransmittance');
+    expect(instance.mesh.material.uniforms.uAtmosphereScatteringLut.value).toBeDefined();
+    expect(instance.mesh.material.uniforms.uCloudDensityAtlas.value).toBeDefined();
     expect(instance.mesh.material.uniforms.uAtmosphereLut.value).toBeDefined();
     expect(shader).toContain('#include <tonemapping_fragment>');
     expect(shader).toContain('#include <colorspace_fragment>');

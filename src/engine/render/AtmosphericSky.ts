@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { AtmosphereLut } from './AtmosphereLut';
+import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
+import { VolumetricCloudField } from './VolumetricCloudField';
 
 export interface AtmosphereLightingState {
   daylight: number;
@@ -27,6 +29,8 @@ export class AtmosphericSky {
 
   private readonly cameraOffset = new THREE.Vector3();
   private readonly atmosphereLut = new AtmosphereLut();
+  private readonly scatteringLut = new AtmosphereScatteringLut();
+  private readonly cloudField = new VolumetricCloudField();
 
   constructor(radius = 900) {
     if (!Number.isFinite(radius) || radius < 100) {
@@ -41,10 +45,16 @@ export class AtmosphericSky {
         uExposure: { value: 1.0 },
         uAtmosphereLut: { value: this.atmosphereLut.texture },
         uAtmosphereLutSize: { value: new THREE.Vector2(this.atmosphereLut.width, this.atmosphereLut.height) },
+        uAtmosphereScatteringLut: { value: this.scatteringLut.texture },
+        uAtmosphereScatteringLutSize: { value: new THREE.Vector3(this.scatteringLut.width, this.scatteringLut.height, this.scatteringLut.sunSlices) },
         uCloudTime: { value: 0 },
         uCloudCoverage: { value: 0.52 },
         uCloudDensity: { value: 0.68 },
         uCloudSpeed: { value: 0.004 },
+        uCloudDensityAtlas: { value: this.cloudField.densityTexture },
+        uCloudAtlasSize: { value: this.cloudField.atlasSize },
+        uCloudVolumeSize: { value: this.cloudField.volumeSize },
+        uCloudAtlasTiles: { value: new THREE.Vector2(this.cloudField.atlasColumns, Math.ceil(this.cloudField.volumeSize.z / this.cloudField.atlasColumns)) },
       },
       vertexShader: `
 varying vec3 vWorldDirection;
@@ -61,10 +71,16 @@ uniform float uMieStrength;
 uniform float uExposure;
 uniform sampler2D uAtmosphereLut;
 uniform vec2 uAtmosphereLutSize;
+uniform sampler2D uAtmosphereScatteringLut;
+uniform vec3 uAtmosphereScatteringLutSize;
 uniform float uCloudTime;
 uniform float uCloudCoverage;
 uniform float uCloudDensity;
 uniform float uCloudSpeed;
+uniform sampler2D uCloudDensityAtlas;
+uniform vec2 uCloudAtlasSize;
+uniform vec3 uCloudVolumeSize;
+uniform vec2 uCloudAtlasTiles;
 varying vec3 vWorldDirection;
 
 const float PI = 3.141592653589793;
@@ -85,6 +101,62 @@ vec4 sampleAtmosphereLut(float cosine, float altitude) {
   vec4 a = mix(texture2D(uAtmosphereLut, uv00), texture2D(uAtmosphereLut, uv10), f.x);
   vec4 b = mix(texture2D(uAtmosphereLut, uv01), texture2D(uAtmosphereLut, uv11), f.x);
   return mix(a, b, f.y);
+}
+vec4 sampleAtmosphereScatteringSlice(float viewCosine, float altitude, float sliceIndex) {
+  vec2 dimensions = uAtmosphereScatteringLutSize.xy;
+  vec2 pixel = vec2(clamp(viewCosine * 0.5 + 0.5, 0.0, 1.0),
+    clamp(altitude, 0.0, 1.0)) * (dimensions - 1.0);
+  vec2 base = floor(pixel);
+  vec2 f = fract(pixel);
+  float rowBase = sliceIndex * dimensions.y;
+  vec2 uv00 = vec2(base.x + 0.5, rowBase + base.y + 0.5) /
+    vec2(dimensions.x, dimensions.y * uAtmosphereScatteringLutSize.z);
+  vec2 uv10 = uv00 + vec2(1.0 / dimensions.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, 1.0 / (dimensions.y * uAtmosphereScatteringLutSize.z));
+  vec2 uv11 = uv01 + vec2(1.0 / dimensions.x, 0.0);
+  vec4 a = mix(texture2D(uAtmosphereScatteringLut, uv00),
+    texture2D(uAtmosphereScatteringLut, uv10), f.x);
+  vec4 b = mix(texture2D(uAtmosphereScatteringLut, uv01),
+    texture2D(uAtmosphereScatteringLut, uv11), f.x);
+  return mix(a, b, f.y);
+}
+vec4 sampleAtmosphereScattering(float viewCosine, float altitude, float sunCosine) {
+  float slicePosition = clamp(sunCosine * 0.5 + 0.5, 0.0, 1.0) *
+    (uAtmosphereScatteringLutSize.z - 1.0);
+  float lowerSlice = floor(slicePosition);
+  float upperSlice = min(lowerSlice + 1.0, uAtmosphereScatteringLutSize.z - 1.0);
+  return mix(
+    sampleAtmosphereScatteringSlice(viewCosine, altitude, lowerSlice),
+    sampleAtmosphereScatteringSlice(viewCosine, altitude, upperSlice),
+    fract(slicePosition)
+  );
+}
+float cloudSliceDensity(vec3 p, float sliceIndex) {
+  vec2 volumePixel = clamp(p.xy, vec2(0.0), vec2(1.0)) * (uCloudVolumeSize.xy - 1.0);
+  vec2 base = floor(volumePixel);
+  vec2 f = fract(volumePixel);
+  float tileX = mod(sliceIndex, uCloudAtlasTiles.x);
+  float tileY = floor(sliceIndex / uCloudAtlasTiles.x);
+  vec2 tileOrigin = vec2(tileX * uCloudVolumeSize.x, tileY * uCloudVolumeSize.y);
+  vec2 invAtlas = 1.0 / uCloudAtlasSize;
+  vec2 uv00 = (tileOrigin + base + vec2(0.5)) * invAtlas;
+  vec2 uv10 = uv00 + vec2(invAtlas.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, invAtlas.y);
+  vec2 uv11 = uv01 + vec2(invAtlas.x, 0.0);
+  float a = mix(texture2D(uCloudDensityAtlas, uv00).r,
+    texture2D(uCloudDensityAtlas, uv10).r, f.x);
+  float b = mix(texture2D(uCloudDensityAtlas, uv01).r,
+    texture2D(uCloudDensityAtlas, uv11).r, f.x);
+  return mix(a, b, f.y);
+}
+float sampleCloudDensity(vec3 p) {
+  p.xz = fract(p.xz);
+  p.y = clamp(p.y, 0.0, 1.0);
+  float slicePosition = p.z * (uCloudVolumeSize.z - 1.0);
+  float lowerSlice = floor(slicePosition);
+  float upperSlice = min(lowerSlice + 1.0, uCloudVolumeSize.z - 1.0);
+  return mix(cloudSliceDensity(p, lowerSlice), cloudSliceDensity(p, upperSlice),
+    fract(slicePosition));
 }
 float cloudHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float cloudNoise(vec2 p) {
@@ -120,14 +192,9 @@ void main() {
   vec3 transmittance = viewLut.rgb;
   vec3 sunTransmittance = sunLut.rgb;
 
-  float phaseR = rayleighPhase(mu);
-  float phaseM = miePhase(mu);
-  vec3 rayleigh = (1.0 - transmittance) * sunTransmittance *
-    vec3(0.34, 0.58, 1.0) * phaseR * uRayleighStrength * 190.0;
-  vec3 mie = (1.0 - transmittance) * sunTransmittance *
-    vec3(1.0, 0.72, 0.48) * phaseM * uMieStrength * 3.2;
-  vec3 multipleScattering = vec3(0.34, 0.58, 1.0) *
-    (viewLut.a + sunLut.a * 0.5) * daylight * 0.42;
+  vec4 precomputedScattering = sampleAtmosphereScattering(
+    viewDirection.y, 0.025, elevation
+  );
 
   vec3 zenithColor = mix(vec3(0.006, 0.012, 0.035), vec3(0.035, 0.16, 0.43), daylight);
   vec3 horizonColor = mix(vec3(0.018, 0.022, 0.045), vec3(0.72, 0.79, 0.88), daylight);
@@ -137,7 +204,7 @@ void main() {
   float sunset = (1.0 - smoothstep(-0.08, 0.24, elevation)) *
     smoothstep(-0.28, -0.02, elevation);
   vec3 sunsetTint = vec3(1.0, 0.34, 0.12);
-  vec3 inScattering = (rayleigh + mie) * uSunIntensity;
+  vec3 inScattering = (precomputedScattering.rgb + vec3(precomputedScattering.a * 0.12)) * uSunIntensity;
   inScattering = mix(inScattering, inScattering * sunsetTint, sunset * 0.72);
 
   float sunDisk = smoothstep(cos(0.0093), cos(0.00465), mu);
@@ -151,20 +218,32 @@ void main() {
   // night sky instead of clamping to a flat daytime gradient.
   vec3 nightFloor = vec3(0.0025, 0.004, 0.012) *
     (0.35 + 0.65 * (1.0 - abs(viewDirection.y)));
-  vec3 skyRadiance = baseSky + inScattering + diskRadiance + multipleScattering;
-  vec2 cloudUv = viewDirection.xz / max(viewDirection.y + 0.2, 0.2);
-  cloudUv = cloudUv * 0.038 + vec2(uCloudTime * uCloudSpeed, uCloudTime * uCloudSpeed * 0.31);
-  float cloudField = cloudFbm(cloudUv);
-  float cloudShape = smoothstep(uCloudCoverage, uCloudCoverage + 0.22,
-    cloudField * uCloudDensity + (1.0 - uCloudDensity) * 0.5);
-  float cloudHorizonFade = smoothstep(0.015, 0.12, viewDirection.y) *
-    (1.0 - smoothstep(0.48, 0.82, viewDirection.y));
-  float cloudAlpha = clamp(cloudShape * cloudHorizonFade, 0.0, 0.92);
+  vec3 skyRadiance = baseSky + inScattering + diskRadiance;
+  vec2 cloudProjection = viewDirection.xz / max(viewDirection.y + 0.16, 0.16);
+  vec3 cloudRay = normalize(vec3(viewDirection.x * 0.58,
+    max(viewDirection.y, 0.035), viewDirection.z * 0.58));
+  vec3 cloudStart = vec3(
+    fract(cloudProjection.x * 0.0018 + uCloudTime * uCloudSpeed * 0.17),
+    0.08,
+    fract(cloudProjection.y * 0.0018 + uCloudTime * uCloudSpeed * 0.11)
+  );
+  float cloudTransmittance = 1.0;
+  vec3 cloudRadiance = vec3(0.0);
   float cloudSilverLining = pow(max(mu, 0.0), 18.0) * 0.45;
-  vec3 cloudLighting = mix(vec3(0.19, 0.22, 0.27), sunColor,
+  vec3 cloudLighting = mix(vec3(0.16, 0.19, 0.24), sunColor,
     clamp(daylight * (0.48 + cloudSilverLining), 0.0, 0.88));
   cloudLighting *= 0.72 + sunTransmittance * 0.28;
-  skyRadiance = mix(skyRadiance, cloudLighting, cloudAlpha);
+  float cloudHorizonFade = smoothstep(0.008, 0.075, viewDirection.y);
+  for (int cloudStep = 0; cloudStep < 16; cloudStep++) {
+    float travel = (float(cloudStep) + 0.5) * 0.055;
+    vec3 cloudPosition = cloudStart + cloudRay * travel;
+    float density = sampleCloudDensity(cloudPosition) * uCloudDensity * cloudHorizonFade;
+    float extinction = density * 0.42;
+    float stepAlpha = 1.0 - exp(-extinction);
+    cloudRadiance += cloudTransmittance * stepAlpha * cloudLighting;
+    cloudTransmittance *= 1.0 - stepAlpha;
+  }
+  skyRadiance = skyRadiance * cloudTransmittance + cloudRadiance;
   skyRadiance = mix(nightFloor + skyRadiance * 0.12, skyRadiance, daylight);
   gl_FragColor = vec4(max(skyRadiance * uExposure, vec3(0.0)), 1.0);
   #include <tonemapping_fragment>
@@ -195,7 +274,9 @@ void main() {
     this.sunDirection.copy(sunDirection).normalize();
     this.mesh.material.uniforms.uSunDirection.value.copy(this.sunDirection);
 
-    this.mesh.material.uniforms.uCloudTime.value = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    const cloudTime = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    this.mesh.material.uniforms.uCloudTime.value = cloudTime;
+    this.cloudField.updateSunDirection(this.sunDirection, cloudTime);
     const elevation = this.sunDirection.y;
     const daylight = THREE.MathUtils.smoothstep(elevation, -0.12, 0.16);
     const dusk = (1 - THREE.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.32)) *
@@ -216,9 +297,19 @@ void main() {
     return this.state;
   }
 
+  get cloudShadowTexture(): THREE.Texture {
+    return this.cloudField.shadowTexture;
+  }
+
+  get cloudShadowWorldScale(): number {
+    return this.cloudField.worldScale;
+  }
+
   dispose(): void {
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
     this.atmosphereLut.dispose();
+    this.scatteringLut.dispose();
+    this.cloudField.dispose();
   }
 }

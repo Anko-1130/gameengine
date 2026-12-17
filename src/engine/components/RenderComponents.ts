@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { packVegetationInstancedMesh, WebGPUVegetationRenderPath, type GPUDeviceWithEncoder } from '../render/WebGPUVegetationRenderPath';
 
 export class MeshComponent {
   private disposed = false;
@@ -34,6 +35,10 @@ export class InstancedMeshComponent {
   private disposed = false;
   private readonly ownedGeometries = new Set<THREE.BufferGeometry>();
   private readonly ownedMaterials = new Set<THREE.Material>();
+  private readonly webgpuVegetationPaths = new Set<WebGPUVegetationRenderPath>();
+  private lastGpuSyncedActiveCount = -1;
+  private lastCommittedMatrixVersion: number;
+  private lastCommittedColorVersion = -1;
 
   constructor(
     geometry: THREE.BufferGeometry,
@@ -51,11 +56,40 @@ export class InstancedMeshComponent {
     this.mesh.count = initialCount;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = true;
+    this.lastCommittedMatrixVersion = this.mesh.instanceMatrix.version;
+    this.lastCommittedColorVersion = this.mesh.instanceColor?.version ?? -1;
   }
 
   createObject(): THREE.InstancedMesh {
     this.commit();
     return this.mesh;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /** Creates a native WebGPU draw path from this exact instance batch. */
+  createWebGPUVegetationPath(
+    device: GPUDeviceWithEncoder,
+    colorFormat: string,
+    depthFormat = 'depth24plus',
+  ): WebGPUVegetationRenderPath {
+    this.commit();
+    const path = new WebGPUVegetationRenderPath(
+      device,
+      packVegetationInstancedMesh(this.mesh),
+      colorFormat,
+      depthFormat,
+    );
+    this.webgpuVegetationPaths.add(path);
+    this.lastGpuSyncedActiveCount = this.mesh.count;
+    return path;
+  }
+
+  releaseWebGPUVegetationPath(path: WebGPUVegetationRenderPath): void {
+    if (!this.webgpuVegetationPaths.delete(path)) return;
+    path.dispose();
   }
 
   ownGeometry(geometry: THREE.BufferGeometry): this {
@@ -71,6 +105,8 @@ export class InstancedMeshComponent {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const path of this.webgpuVegetationPaths) path.dispose();
+    this.webgpuVegetationPaths.clear();
     for (const geometry of this.ownedGeometries) geometry.dispose();
     for (const material of this.ownedMaterials) material.dispose();
     this.ownedGeometries.clear();
@@ -108,20 +144,37 @@ export class InstancedMeshComponent {
       throw new RangeError('Instance count must be within capacity.');
     }
     this.mesh.count = count;
-    this.matrixDirty = true;
   }
 
   commit(): void {
+    const matrixVersionChanged = this.mesh.instanceMatrix.version !== this.lastCommittedMatrixVersion;
+    const colorVersion = this.mesh.instanceColor?.version ?? -1;
+    const colorVersionChanged = colorVersion !== this.lastCommittedColorVersion;
+    const hasInstanceChanges = this.matrixDirty || this.colorDirty || matrixVersionChanged || colorVersionChanged;
+    const activeCountChanged = this.mesh.count !== this.lastGpuSyncedActiveCount;
     if (this.matrixDirty) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.computeBoundingBox();
       this.mesh.computeBoundingSphere();
-      this.matrixDirty = false;
     }
     if (this.colorDirty && this.mesh.instanceColor) {
       this.mesh.instanceColor.needsUpdate = true;
-      this.colorDirty = false;
     }
+    if (this.webgpuVegetationPaths.size > 0) {
+      if (hasInstanceChanges) {
+        const packed = packVegetationInstancedMesh(this.mesh);
+        for (const path of this.webgpuVegetationPaths) {
+          path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+        }
+      } else if (activeCountChanged) {
+        for (const path of this.webgpuVegetationPaths) path.setActiveInstanceCount(this.mesh.count);
+      }
+      this.lastGpuSyncedActiveCount = this.mesh.count;
+    }
+    this.lastCommittedMatrixVersion = this.mesh.instanceMatrix.version;
+    this.lastCommittedColorVersion = this.mesh.instanceColor?.version ?? -1;
+    this.matrixDirty = false;
+    this.colorDirty = false;
   }
 
   private assertIndex(index: number): void {

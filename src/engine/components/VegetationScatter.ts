@@ -173,6 +173,8 @@ export class VegetationScatter {
     let activeGeometry = geometry;
     let windTimeUniform: { value: number } | undefined;
     let depthWindTimeUniform: { value: number } | undefined;
+    let windBaseY = 0;
+    let windTopY = 1;
     let depthMaterial: THREE.MeshDepthMaterial | undefined;
     if (wind) {
       activeGeometry = geometry.clone();
@@ -180,7 +182,9 @@ export class VegetationScatter {
       const bounds = activeGeometry.boundingBox;
       const baseY = bounds?.min.y ?? 0;
       const topY = Math.max(baseY + 0.001, bounds?.max.y ?? 1);
-      const maxDisplacement = windAmplitude * (1 + windGust);
+      windBaseY = baseY;
+      windTopY = topY;
+      const maxDisplacement = windAmplitude * (1.22 + windGust);
       if (bounds) {
         bounds.expandByVector(new THREE.Vector3(maxDisplacement, 0, maxDisplacement));
         activeGeometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
@@ -442,6 +446,19 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
         const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
         if (windTimeUniform) windTimeUniform.value = now;
         if (depthWindTimeUniform) depthWindTimeUniform.value = now;
+        if (wind) {
+          // The motion-vector pass consumes this exact deformation state and
+          // retains the previous frame's time independently of the color pass.
+          batch.mesh.userData.aetherWindMotion = {
+            time: now,
+            amplitude: windAmplitude,
+            frequency: windFrequency,
+            speed: windSpeed,
+            gust: windGust,
+            baseY: windBaseY,
+            topY: windTopY,
+          };
+        }
       };
       let updateGpuCull: ((camera: THREE.Camera) => void) | undefined;
       if (gpuCulling && depthMaterial) {
@@ -518,6 +535,31 @@ float aetherFoliageBackLighting(vec3 lightDirection, vec3 surfaceNormal) {
 
     batch.setCount(accepted);
     batch.mesh.userData.aetherVegetationBudget = { baseCount: accepted, appliedScale: 1 };
+    const sourceShaderIsNativeCompatible =
+      material.onBeforeCompile === THREE.Material.prototype.onBeforeCompile &&
+      material.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey;
+    const nativeTransmissionColor = new THREE.Color(foliage?.transmissionColor ?? '#b7e58a');
+    const nativeAbsorptionColor = new THREE.Color(foliage?.absorptionColor ?? '#6f9b50');
+    batch.mesh.userData.aetherNativeVegetation = {
+      supported: sourceShaderIsNativeCompatible && !foliage?.thicknessMap,
+      wind: wind ? {
+        amplitude: windAmplitude,
+        frequency: windFrequency,
+        speed: windSpeed,
+        gust: windGust,
+        baseY: windBaseY,
+        topY: windTopY,
+      } : null,
+      foliage: foliage ? {
+        transmissionStrength: foliage.transmissionStrength ?? 0.65,
+        transmissionColor: [nativeTransmissionColor.r, nativeTransmissionColor.g, nativeTransmissionColor.b],
+        thickness: foliage.thickness ?? 0.35,
+        transmissionWrap: foliage.transmissionWrap ?? 0.3,
+        absorptionColor: [nativeAbsorptionColor.r, nativeAbsorptionColor.g, nativeAbsorptionColor.b],
+        scatteringPower: foliage.scatteringPower ?? 1.5,
+        thicknessMapUnsupported: Boolean(foliage.thicknessMap),
+      } : null,
+    };
     batch.commit();
     return batch;
   }
