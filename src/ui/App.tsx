@@ -228,9 +228,9 @@ export default function App() {
             const environmentIntensity = active.world.environmentIntensity;
             const showEnvironmentAsBackground = active.world.environment !== null &&
               active.world.background === active.world.environment;
-            active.dispose(true);
             let recovered: WebGPUEngineRenderer | null = null;
             try {
+              active.dispose(true);
               const recoveryCanvas = canvasRef.current;
               if (!recoveryCanvas) throw new Error('The renderer canvas is unavailable.');
               for (const entity of engine.scene.entities.values()) {
