@@ -8,7 +8,7 @@ export interface WebGPUFrameDeviceLike {
 
 export interface WebGPUFrameContext {
   readonly device: WebGPUFrameDeviceLike;
-  readonly encoder: WebGPUCommandEncoderLike;
+  readonly encoder: GPUCommandEncoderLike;
   readonly frameIndex: number;
   readonly deltaSeconds: number;
   readonly width: number;
