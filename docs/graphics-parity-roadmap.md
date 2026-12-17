@@ -33,7 +33,7 @@ Implemented in this path:
 
 | Area | Integrated in PR #45 | Remaining implementation work |
 | --- | --- | --- |
-| Shadows | Four CSM cascades with PCSS, per-spotlight maps/projection matrices and Three.js native shadow-pass integration | Automated shader-level tests for blocker search, cascade edges and reversed depth; local fog lights still lack their own shadow injection |
+| Shadows | Four CSM cascades with PCSS installed after cascade cloning, per-spotlight maps/projection matrices and Three.js native shadow-pass integration | Automated shader-level tests for blocker search, cascade edges and reversed depth; local fog lights still lack their own shadow injection |
 | SSGI/GI | First bounce, reduced-resolution second diffuse bounce sampling first-bounce radiance, spatial denoise, independent GI history, SH probes, progressive capture, portable bake export/restore and bounded invalidation/recapture | More deterministic temporal rejection and probe capture/resource-lifetime tests; quality tuning against WebGL reference scenes |
 | Reflections | SSR has its own velocity-reprojected temporal resolve; local GGX PMREM probes and box projection, plus final beauty TRAA | Dedicated history/rejection for local-probe specular (currently resolved through beauty history); automated probe refresh/removal/disposal coverage |
 | Atmosphere | SkyMesh with calibrated Rayleigh/Mie LUT interpolation and native procedural clouds | Cloud transmittance currently modulates volumetric directional scattering only; opaque-surface cloud shadows and sun-disc/horizon exposure calibration remain |
