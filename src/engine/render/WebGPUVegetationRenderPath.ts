@@ -4,7 +4,8 @@ interface GPUBufferLike { destroy(): void; }
 interface GPUQueueLike { writeBuffer(buffer: GPUBufferLike, offset: number, data: ArrayBufferView): void; }
 interface GPUDeviceLike {
   queue: GPUQueueLike;
-  limits?: { maxBufferSize?: number; maxStorageBufferBindingSize?: number };
+  limits?: { maxBufferSize?: number; maxStorageBufferBindingSize?: number; maxTextureDimension2D?: number };
+  lost?: Promise<{ reason?: string; message: string }>; 
   createBuffer(descriptor: { label?: string; size: number; usage: number }): GPUBufferLike;
   createShaderModule(descriptor: { label?: string; code: string }): unknown;
   createComputePipeline(descriptor: any): { getBindGroupLayout(index: number): unknown };
