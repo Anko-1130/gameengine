@@ -40,6 +40,12 @@ describe('WebGPUIndirectVegetationBatch', () => {
     expect(batch.indirectArguments.array[0]).toBe(batch.mesh.geometry.index?.count);
     expect(batch.indirectArguments.array[1]).toBe(0);
     expect(computeCalls).toBe(1);
+    // The first visible frame must be completed before source transforms are
+    // copied into the previous-frame buffer used by Three.js velocity nodes.
+    batch.finishFrame(renderer);
+    expect(computeCalls).toBe(2);
+    batch.finishFrame(renderer);
+    expect(computeCalls).toBe(2);
     expect(source.geometry.indirect).toBeNull();
 
     batch.dispose();
