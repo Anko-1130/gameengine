@@ -40,7 +40,7 @@ Implemented in this path:
 | Foliage | TSL wind deformation drives both current shadow positions and previous-frame velocity positions; approximate thickness-based transmission | Full thickness-map/BSSRDF response and per-light scattering parity; double-sided foliage remains on the standard fallback rather than the meshlet path |
 | Shadows | Four practical CSM cascades with cross-fade, shared PCSS filtering for CSM/SpotLight shadow nodes, volumetric shadow injection and deterministic split/bias/filter tests | No remaining implementation blocker in the A shadow scope; visual parity is intentionally not claimed |
 | Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
-| GPU architecture | Standalone native WebGPU path, Three.js r187 MeshletDrawingPipeline on supported opaque scene/instanced batches, and WebGPU device-loss recovery with probe/HDR recreation plus WebGL2 fallback | Double-sided foliage meshlet compatibility, WebGL context-loss recovery, broader fallback coverage and cross-backend teardown parity |
+| GPU architecture | Standalone native WebGPU path, Three.js r187 MeshletDrawingPipeline on supported opaque scene/instanced batches, WebGPU device-loss recovery with probe/HDR recreation plus WebGL2 fallback, and WebGL context restoration | Double-sided foliage meshlet compatibility, broader fallback coverage and cross-backend teardown parity |
 | Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |
 
 ## Compatibility and preservation rules
