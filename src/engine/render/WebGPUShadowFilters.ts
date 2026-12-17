@@ -88,7 +88,7 @@ export function configureWebGPUSpotLightShadow(light: THREE.SpotLight): boolean 
 }
 
 export interface CascadedShadowFilterTarget {
-  lights: Array<{ shadow: THREE.LightShadow & { filterNode?: unknown } }>;
+  lights: Array<{ shadow: { filterNode?: unknown } }>;
   _init(builder: unknown): void;
 }
 
