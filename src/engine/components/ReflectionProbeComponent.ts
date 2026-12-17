@@ -81,7 +81,7 @@ export class ReflectionProbeComponent {
   private createRenderTarget(backend: ReflectionProbeBackend): THREE.WebGLCubeRenderTarget | CubeRenderTarget {
     const options = {
       format: THREE.RGBAFormat,
-      type: THREE.HalfFloatType,
+      type: backend === 'webgpu' ? THREE.HalfFloatType : THREE.UnsignedByteType,
       generateMipmaps: true,
       minFilter: THREE.LinearMipmapLinearFilter,
       magFilter: THREE.LinearFilter,
