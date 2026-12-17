@@ -24,6 +24,10 @@ export class WebGPUIndirectVegetationBatch {
   private readonly source: THREE.InstancedMesh;
   private readonly sourceMatrices: THREE.StorageInstancedBufferAttribute;
   private readonly compactedMatrices: THREE.StorageInstancedBufferAttribute;
+  private readonly previousSourceMatrices: THREE.StorageInstancedBufferAttribute;
+  private readonly previousCompactedMatrices: THREE.StorageInstancedBufferAttribute;
+  private readonly copyPreviousSourceNode: any;
+  private sourceMatricesChangedThisFrame = false;
   private readonly sourceColors: THREE.StorageInstancedBufferAttribute | null;
   private readonly compactedColors: THREE.StorageInstancedBufferAttribute | null;
   private readonly localBounds: THREE.StorageBufferAttribute;
@@ -82,8 +86,16 @@ export class WebGPUIndirectVegetationBatch {
 
     this.sourceMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
     this.compactedMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
+    this.previousSourceMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
+    this.previousCompactedMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
     this.sourceMatrices.array.set(source.instanceMatrix.array);
     this.sourceMatrices.needsUpdate = true;
+    this.previousSourceMatrices.array.set(source.instanceMatrix.array);
+    this.previousSourceMatrices.needsUpdate = true;
+    // Three.js r187 copies instanceMatrix.array into the previous-frame attribute
+    // on each object update. GPU compaction owns this buffer, so the copy is
+    // replaced with a GPU copy from the matching source instance instead.
+    this.previousCompactedMatrices.array.set = () => undefined;
 
     this.sourceColors = source.instanceColor
       ? new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 3), 3)
@@ -104,7 +116,9 @@ export class WebGPUIndirectVegetationBatch {
     this.indirectArguments.needsUpdate = true;
 
     const matricesNode = storage(this.sourceMatrices, 'mat4', this.capacity);
+    const previousMatricesNode = storage(this.previousSourceMatrices, 'mat4', this.capacity);
     const outputMatricesNode = storage(this.compactedMatrices, 'mat4', this.capacity);
+    const previousOutputMatricesNode = storage(this.previousCompactedMatrices, 'mat4', this.capacity);
     const boundsNode = storage(this.localBounds, 'vec4', this.capacity);
     const planesNode = storage(this.frustumPlanes, 'vec4', MAX_PLANES);
     this.argumentsNode = storage(this.indirectArguments, 'uint', 5).toAtomic();
@@ -125,6 +139,7 @@ export class WebGPUIndirectVegetationBatch {
         If(visible, () => {
           const outputIndex = atomicAdd(this.argumentsNode.element(1), uint(1));
           outputMatricesNode.element(outputIndex).assign(matricesNode.element(sourceIndex));
+          previousOutputMatricesNode.element(outputIndex).assign(previousMatricesNode.element(sourceIndex));
           if (colorsNode && outputColorsNode) {
             outputColorsNode.element(outputIndex).assign(colorsNode.element(sourceIndex));
           }
@@ -132,10 +147,16 @@ export class WebGPUIndirectVegetationBatch {
       });
     })().compute(this.capacity);
 
+    this.copyPreviousSourceNode = Fn(() => {
+      const sourceIndex = instanceIndex;
+      previousMatricesNode.element(sourceIndex).assign(matricesNode.element(sourceIndex));
+    })().compute(this.capacity);
+
     this.mesh = displaySource.clone();
     this.mesh.geometry = sourceGeometry;
     this.mesh.material = material;
     this.mesh.instanceMatrix = this.compactedMatrices as unknown as THREE.InstancedMesh['instanceMatrix'];
+    (this.compactedMatrices as any).clone = () => this.previousCompactedMatrices;
     this.mesh.instanceColor = this.compactedColors as unknown as THREE.InstancedMesh['instanceColor'];
     this.mesh.count = this.capacity;
     this.mesh.geometry.setIndirect(this.indirectArguments);
@@ -186,12 +207,24 @@ export class WebGPUIndirectVegetationBatch {
     renderer.compute(this.computeNode);
   }
 
+  /** Commits current per-instance transforms for next frame's velocity reprojection. */
+  finishFrame(renderer: ComputeRenderer): void {
+    this.assertLive();
+    if (!this.sourceMatricesChangedThisFrame) return;
+    renderer.compute(this.copyPreviousSourceNode);
+    this.sourceMatricesChangedThisFrame = false;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.mesh.dispatchEvent({ type: 'dispose' });
     this.computeNode.dispose?.();
+    this.copyPreviousSourceNode.dispose?.();
     this.sourceMatrices.dispose();
     this.compactedMatrices.dispose();
+    this.previousSourceMatrices.dispose();
+    this.previousCompactedMatrices.dispose();
     this.sourceColors?.dispose();
     this.compactedColors?.dispose();
     this.localBounds.dispose();
@@ -204,6 +237,7 @@ export class WebGPUIndirectVegetationBatch {
         this.source.count !== this.lastActiveCount) {
       this.sourceMatrices.array.set(this.source.instanceMatrix.array);
       this.sourceMatrices.needsUpdate = true;
+      this.sourceMatricesChangedThisFrame = true;
       this.updateBounds();
       this.lastMatrixVersion = this.source.instanceMatrix.version;
       this.lastActiveCount = this.source.count;
