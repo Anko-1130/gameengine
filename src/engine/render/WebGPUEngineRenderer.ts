@@ -273,13 +273,13 @@ export class WebGPUEngineRenderer {
         .mul(this.fogHeightFalloff).negate().clamp(-8, 8).exp();
       return vec3(this.fogDensity.mul(heightDensity));
     });
-    this.volumeMaterial.scatteringEmissiveNode = Fn(({ positionRay }) => {
+    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(({ positionRay }) => {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const cosineAngle = rayDirection.negate().dot(this.fogLightDirection).clamp(-1, 1);
       const g = this.fogAnisotropy;
       const gSquared = g.mul(g);
       const denominator = float(1).add(gSquared).sub(g.mul(cosineAngle).mul(2)).max(0.001).pow(1.5);
-      const phase = float(1).sub(gSquared).div(12.5663706144 * denominator);
+      const phase = float(1).sub(gSquared).div(denominator.mul(12.5663706144));
       const directional = this.fogLightColor.mul(phase).mul(0.75);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
@@ -473,11 +473,11 @@ export class WebGPUEngineRenderer {
     }
     this.sunDirection.value.copy(this.sun.position).normalize();
     this.fogLightDirection.value.copy(this.sun.position).normalize();
+    this.controls.update();
     if (this.volumetricFogEnabled) {
       this.volumeMesh.position.copy(this.camera.position);
       this.volumeMesh.updateMatrixWorld(true);
     }
-    this.controls.update();
     this.camera.updateMatrixWorld(true);
     if (this.csm.camera) this.csm.updateFrustums();
     this.pipeline.render();
