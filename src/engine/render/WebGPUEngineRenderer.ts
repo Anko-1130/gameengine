@@ -8,7 +8,6 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
   diffuseColor,
-  float,
   metalness,
   mrt,
   normalView,
@@ -36,7 +35,6 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
 import {
-  cameraPosition,
   screenCoordinate,
   Fn,
 } from 'three/tsl';
@@ -276,9 +274,7 @@ export class WebGPUEngineRenderer {
         .mul(this.fogHeightFalloff).negate().clamp(-8, 8).exp();
       return vec3(this.fogDensity.mul(heightDensity));
     });
-    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(({ positionRay }: { positionRay: any }) => {
-      const rayDirection = positionRay.sub(cameraPosition).normalize();
-      const cosineAngle = rayDirection.negate().dot(this.fogLightDirection).clamp(-1, 1);
+    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(() => {
       const directional = this.fogLightColor.mul(this.fogPhaseIntensity).mul(0.75);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
