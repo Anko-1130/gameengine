@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { InstancedMeshComponent } from '../components/RenderComponents';
+import { InstancedMeshComponent, LODComponent } from '../components/RenderComponents';
 import { Transform } from '../components/Transform';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
@@ -7,8 +7,17 @@ import type { GPUDeviceWithEncoder, GPUVegetationRenderPassLike } from './WebGPU
 import { WebGPUVegetationRenderPath } from './WebGPUVegetationRenderPath';
 
 interface ManagedVegetationBatch {
-  component: InstancedMeshComponent;
+  component?: InstancedMeshComponent;
+  mesh: THREE.InstancedMesh;
   path: WebGPUVegetationRenderPath;
+  lastMatrixVersion: number;
+  lastColorVersion: number;
+  lastActiveCount: number;
+}
+
+interface DrawVegetationBatch {
+  batch: ManagedVegetationBatch;
+  world: THREE.Matrix4;
 }
 
 const WEBGPU_CLIP_ADJUSTMENT = new THREE.Matrix4().set(
@@ -28,6 +37,8 @@ const WEBGPU_CLIP_ADJUSTMENT = new THREE.Matrix4().set(
  */
 export class WebGPUVegetationRenderSystem {
   private readonly batches = new Map<number, ManagedVegetationBatch>();
+  private readonly lodBatches = new Map<string, ManagedVegetationBatch>();
+  readonly unsupportedReasons = new Map<string, string>();
   private disposed = false;
   private readonly viewProjection = new THREE.Matrix4();
   private readonly projectionView = new THREE.Matrix4();
@@ -46,32 +57,101 @@ export class WebGPUVegetationRenderSystem {
     }
   }
 
-  /** Register new batches, update existing buffers, and release removed entities. */
-  sync(scene: Scene): void {
+  /** Register or update direct batches and every vegetation mesh inside LOD hierarchies. */
+  sync(scene: Scene, camera?: THREE.Camera): void {
     this.assertLive();
-    const liveIds = new Set<number>();
+    const liveDirectIds = new Set<number>();
+    const liveLodIds = new Set<string>();
+
     for (const entity of scene.entities.values()) {
       const component = entity.get(InstancedMeshComponent);
-      if (!component || !component.mesh.userData.aetherVegetationBudget) continue;
-      liveIds.add(entity.id);
-      const current = this.batches.get(entity.id);
-      if (current?.component === component) {
-        component.commit();
-        continue;
+      if (component?.mesh.userData.aetherVegetationBudget) {
+        liveDirectIds.add(entity.id);
+        const current = this.batches.get(entity.id);
+        if (current?.component === component) {
+          component.commit();
+        } else {
+          if (current?.component) current.component.releaseWebGPUVegetationPath(current.path);
+          try {
+            const path = component.createWebGPUVegetationPath(this.device, this.colorFormat, this.depthFormat);
+            this.batches.set(entity.id, {
+              component,
+              mesh: component.mesh,
+              path,
+              lastMatrixVersion: component.mesh.instanceMatrix.version,
+              lastColorVersion: component.mesh.instanceColor?.version ?? -1,
+              lastActiveCount: component.mesh.count,
+            });
+            this.unsupportedReasons.delete(String(entity.id));
+          } catch (error) {
+            this.unsupportedReasons.set(String(entity.id), error instanceof Error ? error.message : String(error));
+            this.batches.delete(entity.id);
+          }
+        }
       }
-      if (current) current.component.releaseWebGPUVegetationPath(current.path);
-      const path = component.createWebGPUVegetationPath(
-        this.device,
-        this.colorFormat,
-        this.depthFormat,
-      );
-      this.batches.set(entity.id, { component, path });
+
+      const lodComponent = entity.get(LODComponent);
+      if (!lodComponent) continue;
+      if (camera) {
+        lodComponent.lod.updateMatrixWorld(true);
+        lodComponent.lod.update(camera);
+      }
+      lodComponent.lod.traverse(object => {
+        const mesh = object as THREE.InstancedMesh;
+        if (!mesh.isInstancedMesh || !mesh.userData.aetherVegetationBudget) return;
+        const key = entity.id + ':' + mesh.uuid;
+        liveLodIds.add(key);
+        const current = this.lodBatches.get(key);
+        if (!current) {
+          try {
+            const path = new WebGPUVegetationRenderPath(
+              this.device,
+              packVegetationInstancedMesh(mesh),
+              this.colorFormat,
+              this.depthFormat,
+            );
+            this.lodBatches.set(key, {
+              mesh,
+              path,
+              lastMatrixVersion: mesh.instanceMatrix.version,
+              lastColorVersion: mesh.instanceColor?.version ?? -1,
+              lastActiveCount: mesh.count,
+            });
+            this.unsupportedReasons.delete(key);
+          } catch (error) {
+            this.unsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
+          }
+          return;
+        }
+        if (current.mesh !== mesh) {
+          current.path.dispose();
+          this.lodBatches.delete(key);
+          return;
+        }
+        const matrixVersion = mesh.instanceMatrix.version;
+        const colorVersion = mesh.instanceColor?.version ?? -1;
+        if (matrixVersion !== current.lastMatrixVersion || colorVersion !== current.lastColorVersion) {
+          const packed = packVegetationInstancedMesh(mesh);
+          current.path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+          current.lastMatrixVersion = matrixVersion;
+          current.lastColorVersion = colorVersion;
+          current.lastActiveCount = mesh.count;
+        } else if (mesh.count !== current.lastActiveCount) {
+          current.path.setActiveInstanceCount(mesh.count);
+          current.lastActiveCount = mesh.count;
+        }
+      });
     }
 
     for (const [entityId, batch] of this.batches) {
-      if (liveIds.has(entityId)) continue;
-      batch.component.releaseWebGPUVegetationPath(batch.path);
+      if (liveDirectIds.has(entityId)) continue;
+      batch.component?.releaseWebGPUVegetationPath(batch.path);
       this.batches.delete(entityId);
+    }
+    for (const [key, batch] of this.lodBatches) {
+      if (liveLodIds.has(key)) continue;
+      batch.path.dispose();
+      this.lodBatches.delete(key);
     }
   }
 
@@ -91,7 +171,7 @@ export class WebGPUVegetationRenderSystem {
     timeSeconds = performance.now() * 0.001,
   ): number {
     this.assertLive();
-    this.sync(scene);
+    this.sync(scene, camera);
     camera.updateMatrixWorld(true);
 
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -110,15 +190,35 @@ export class WebGPUVegetationRenderSystem {
 
     this.entityWorldMatrices.clear();
     this.entityWorldActive.clear();
-    const drawList: Array<{ batch: ManagedVegetationBatch; world: THREE.Matrix4 }> = [];
+    const drawList: DrawVegetationBatch[] = [];
+    const entityWorldFor = (entity: Entity): THREE.Matrix4 => this.resolveWorldMatrix(entity, scene).clone();
     for (const entity of scene.entities.values()) {
-      const batch = this.batches.get(entity.id);
-      if (!batch || batch.component.mesh.count <= 0 || !this.isWorldActive(entity, scene)) continue;
-      const world = this.resolveWorldMatrix(entity, scene).clone();
-      const mesh = batch.component.mesh;
-      if (mesh.matrixAutoUpdate) mesh.updateMatrix();
-      world.multiply(mesh.matrix);
-      drawList.push({ batch, world });
+      const direct = this.batches.get(entity.id);
+      if (direct && direct.mesh.count > 0 && this.isWorldActive(entity, scene)) {
+        if (direct.mesh.matrixAutoUpdate) direct.mesh.updateMatrix();
+        drawList.push({ batch: direct, world: entityWorldFor(entity).multiply(direct.mesh.matrix) });
+      }
+
+      const lodComponent = entity.get(LODComponent);
+      if (!lodComponent || !this.isWorldActive(entity, scene)) continue;
+      const entityWorld = entityWorldFor(entity);
+      lodComponent.lod.updateMatrixWorld(true);
+      lodComponent.lod.traverse(object => {
+        const mesh = object as THREE.InstancedMesh;
+        if (!mesh.isInstancedMesh || mesh.count <= 0 || !mesh.userData.aetherVegetationBudget) return;
+        let visible = true;
+        let parent: THREE.Object3D | null = mesh;
+        while (parent && parent !== lodComponent.lod) {
+          if (!parent.visible) { visible = false; break; }
+          parent = parent.parent;
+        }
+        if (!visible) return;
+        const key = entity.id + ':' + mesh.uuid;
+        const batch = this.lodBatches.get(key);
+        if (!batch) return;
+        const relative = this.getMatrixRelativeTo(mesh, lodComponent.lod);
+        drawList.push({ batch, world: entityWorld.multiply(relative) });
+      });
     }
     if (drawList.length === 0) return 0;
 
@@ -129,7 +229,7 @@ export class WebGPUVegetationRenderSystem {
         this.frustumPlanes,
         this.viewProjection,
         world,
-        batch.component.mesh.count,
+        batch.mesh.count,
         timeSeconds,
       );
     }
@@ -157,10 +257,31 @@ export class WebGPUVegetationRenderSystem {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const { component, path } of this.batches.values()) component.releaseWebGPUVegetationPath(path);
+    for (const { component, path } of this.batches.values()) component?.releaseWebGPUVegetationPath(path);
     this.batches.clear();
+    for (const { path } of this.lodBatches.values()) path.dispose();
+    this.lodBatches.clear();
+    this.unsupportedReasons.clear();
     this.entityWorldMatrices.clear();
     this.entityWorldActive.clear();
+  }
+
+  private getMatrixRelativeTo(object: THREE.Object3D, root: THREE.Object3D): THREE.Matrix4 {
+    const result = new THREE.Matrix4();
+    let current: THREE.Object3D | null = object;
+    const chain: THREE.Object3D[] = [];
+    while (current && current !== root) {
+      chain.push(current);
+      current = current.parent;
+    }
+    if (current !== root) {
+      throw new Error('LOD vegetation mesh is not a descendant of its owning LOD component.');
+    }
+    for (const node of chain) {
+      if (node.matrixAutoUpdate) node.updateMatrix();
+      result.premultiply(node.matrix);
+    }
+    return result;
   }
 
   private resolveWorldMatrix(entity: Entity, scene: Scene): THREE.Matrix4 {
