@@ -800,7 +800,7 @@ export class WebGPUVegetationRenderPath {
         !Number.isFinite(settings.lightColor.r + settings.lightColor.g + settings.lightColor.b) ||
         !Number.isFinite(settings.ambientColor.r + settings.ambientColor.g + settings.ambientColor.b) ||
         !Number.isFinite(settings.lightIntensity) || settings.lightIntensity < 0 ||
-        direction.lengthSq() < 1e-10) {
+        !Number.isFinite(direction.x + direction.y + direction.z) || direction.lengthSq() < 1e-10) {
       throw new RangeError('Vegetation camera and lighting settings must be finite and contain a non-zero light direction.');
     }
     direction.normalize();
