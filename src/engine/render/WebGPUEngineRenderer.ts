@@ -137,6 +137,7 @@ export class WebGPUEngineRenderer {
   private readonly csm: CSMShadowNode;
   private readonly pipeline: THREE.RenderPipeline;
   private readonly scenePass: ReturnType<typeof pass>;
+  private readonly sceneColorNode: any;
   private readonly volumetricPass: ReturnType<typeof pass>;
   private readonly volumeMaterial: VolumeNodeMaterial;
   private readonly volumeMesh: THREE.Mesh;
@@ -295,7 +296,8 @@ export class WebGPUEngineRenderer {
     this.volumetricPass.setLayers(volumeLayers);
     this.volumetricPass.setResolutionScale(0.35);
     this.volumetricFogNode = gaussianBlur(this.volumetricPass, this.volumeBlurStrength);
-    const sceneColor = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
+    this.sceneColorNode = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
+    const sceneColor = this.sceneColorNode;
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
@@ -489,7 +491,7 @@ export class WebGPUEngineRenderer {
   }
 
   private buildOutputNode(bloomStrength = 0.16): any {
-    const sceneColor = this.scenePass.getTextureNode('output');
+    const sceneColor = this.sceneColorNode;
     const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
