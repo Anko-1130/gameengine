@@ -72,6 +72,7 @@ import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
 import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
+import { VolumetricCloudField } from './VolumetricCloudField';
 import { configureWebGPUSpotLightShadow, PCSSShadowFilter } from './WebGPUShadowFilters';
 import { WebGPUIndirectVegetationBatch } from './WebGPUIndirectVegetationBatch';
 
@@ -178,6 +179,10 @@ export class WebGPUEngineRenderer {
 
   private readonly sky: SkyMesh;
   private readonly atmosphereScatteringLut = new AtmosphereScatteringLut({ width: 96, height: 32, sunSlices: 16 });
+  private readonly cloudShadowField = new VolumetricCloudField({
+    width: 32, height: 16, depth: 32, atlasColumns: 8, shadowResolution: 96, worldScale: 256,
+  });
+  private readonly cloudShadowStrength = uniform(0.68);
   private readonly atmosphereAltitude = uniform(0.025);
   private readonly sun: THREE.DirectionalLight;
   private readonly csm: CSMShadowNode;
@@ -372,7 +377,14 @@ export class WebGPUEngineRenderer {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
-      const directional = this.fogLightColor.mul(phase).mul(0.75).mul((this.csm as any).r);
+      const cloudUv = positionRay.xz.div(this.cloudShadowField.worldScale).add(0.5);
+      const cloudTransmittance = mix(
+        float(1),
+        texture(this.cloudShadowField.shadowTexture).sample(cloudUv).r,
+        this.cloudShadowStrength,
+      );
+      const directional = this.fogLightColor.mul(phase).mul(0.75)
+        .mul((this.csm as any).r).mul(cloudTransmittance);
       let localScattering: any = vec3(0);
       for (const light of this.fogLocalLights) {
         const toLight = light.position.sub(positionRay);
@@ -627,6 +639,7 @@ export class WebGPUEngineRenderer {
     this.updatePreviousFoliagePositions(previousWindTime);
     this.world.updateMatrixWorld(true);
     this.sunDirection.value.copy(this.sun.position).normalize();
+    this.cloudShadowField.updateSunDirection(this.sunDirection.value, this.elapsedSeconds);
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
     this.updateVolumetricLocalLights();
     this.controls.update();
@@ -1666,6 +1679,7 @@ export class WebGPUEngineRenderer {
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.atmosphereScatteringLut.dispose();
+    this.cloudShadowField.dispose();
     this.giPass.dispose();
     this.secondBouncePass.dispose();
     this.gtaoPass.dispose();
