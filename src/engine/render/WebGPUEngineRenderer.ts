@@ -16,6 +16,8 @@ import {
   normalLocal,
   normalWorld,
   positionLocal,
+  positionGeometry,
+  positionPrevious,
   positionWorld,
   uniform,
   texture,
@@ -284,6 +286,7 @@ export class WebGPUEngineRenderer {
   private dynamicProbeRefreshPending = false;
   private probeVolumeLightingNode: any | null = null;
   private readonly windTime = uniform(0);
+  private readonly previousWindTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
 
@@ -635,6 +638,7 @@ export class WebGPUEngineRenderer {
     this.assertLive();
     if (this.giProbeVolume?.isDisposed) this.setGIProbeVolume(null, false);
     if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
+      this.previousWindTime.value = this.windTime.value;
       this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
       this.windTime.value = this.elapsedSeconds;
     }
@@ -958,6 +962,7 @@ export class WebGPUEngineRenderer {
     const wind = metadata.wind;
     if (wind) {
       const p = positionLocal;
+      const pPrevious = positionGeometry;
       const heightT = p.y.sub(wind.baseY).div(Math.max(wind.topY - wind.baseY, 0.001)).clamp(0, 1);
       const height = heightT.mul(heightT).mul(float(3).sub(heightT.mul(2)));
       const phase = p.x.mul(wind.frequency)
@@ -978,7 +983,39 @@ export class WebGPUEngineRenderer {
       const bendX = primary.add(detail).add(gust);
       const bendZ = primary.mul(0.38).add(detail.mul(0.62)).add(gust.mul(0.25));
       const displacement = p.add(vec3(bendX.mul(height), 0, bendZ.mul(height)));
-      material.positionNode = displacement;
+
+      // VelocityNode consumes positionPrevious when the velocity MRT is built.
+      // Re-evaluate the same deformation with the previous frame's wind time.
+      const previousPhase = pPrevious.x.mul(wind.frequency)
+        .add(pPrevious.z.mul(wind.frequency * 0.73))
+        .add(this.previousWindTime.mul(wind.speed));
+      const previousPrimary = previousPhase.add(pPrevious.y.mul(0.45)).sin().mul(wind.amplitude);
+      const previousDetail = previousPhase.mul(1.37)
+        .add(pPrevious.y.mul(1.13))
+        .add(pPrevious.x.mul(0.17))
+        .sub(pPrevious.z.mul(0.13))
+        .sin()
+        .mul(wind.amplitude * 0.22);
+      const previousGust = this.previousWindTime.mul(wind.speed * 0.31)
+        .add(pPrevious.x.mul(0.031))
+        .sub(pPrevious.z.mul(0.047))
+        .sin()
+        .mul(wind.amplitude * wind.gust);
+      const previousBendX = previousPrimary.add(previousDetail).add(previousGust);
+      const previousBendZ = previousPrimary.mul(0.38)
+        .add(previousDetail.mul(0.62))
+        .add(previousGust.mul(0.25));
+      const previousHeightT = pPrevious.y.sub(wind.baseY)
+        .div(Math.max(wind.topY - wind.baseY, 0.001)).clamp(0, 1);
+      const previousHeight = previousHeightT.mul(previousHeightT)
+        .mul(float(3).sub(previousHeightT.mul(2)));
+      const previousDisplacement = pPrevious.add(vec3(
+        previousBendX.mul(previousHeight), 0, previousBendZ.mul(previousHeight),
+      ));
+      material.positionNode = Fn((builder: any) => {
+        if (builder.needsPreviousData()) positionPrevious.assign(previousDisplacement);
+        return displacement;
+      })();
       material.castShadowPositionNode = displacement;
 
       const heightDerivative = heightT.mul(float(1).sub(heightT)).mul(6 / Math.max(wind.topY - wind.baseY, 0.001));
