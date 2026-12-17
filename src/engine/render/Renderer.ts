@@ -117,6 +117,20 @@ export class EngineRenderer {
   private deferredSSGIEnabled = true;
   private readonly renderGraph: RenderGraph;
   private disposed = false;
+  private contextLost = false;
+  private contextLostHandler: (() => void) | null = null;
+  private contextRestoredHandler: (() => void) | null = null;
+  private readonly handleWebGLContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.contextLostHandler?.();
+  };
+  private readonly handleWebGLContextRestored = (): void => {
+    this.contextLost = false;
+    this.renderer.resetState();
+    this.resize();
+    this.contextRestoredHandler?.();
+  };
   private readonly frameProfiler = new FrameProfiler(600);
   private frameIndex = 0;
   private readonly renderGraphResources = new Map<string, unknown>();
@@ -153,6 +167,8 @@ export class EngineRenderer {
       powerPreference: 'high-performance',
       stencil: false,
     });
+    canvas.addEventListener('webglcontextlost', this.handleWebGLContextLost);
+    canvas.addEventListener('webglcontextrestored', this.handleWebGLContextRestored);
     this.capabilities = detectWebGL2Capabilities(this.renderer.getContext() as WebGL2RenderingContext);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = profile.toneMapping;
@@ -979,6 +995,15 @@ export class EngineRenderer {
     });
   }
 
+  setContextHandlers(onLost: (() => void) | null, onRestored: (() => void) | null): void {
+    this.contextLostHandler = onLost;
+    this.contextRestoredHandler = onRestored;
+  }
+
+  get isContextLost(): boolean {
+    return this.contextLost || this.renderer.getContext().isContextLost();
+  }
+
   get profilingMetrics(): ProfilerSnapshot {
     return this.frameProfiler.snapshot();
   }
@@ -995,6 +1020,10 @@ export class EngineRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.contextLostHandler = null;
+    this.contextRestoredHandler = null;
+    this.canvas.removeEventListener('webglcontextlost', this.handleWebGLContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleWebGLContextRestored);
     this.transformControls.detach();
     this.transformControls.dispose();
     this.controls.dispose();
