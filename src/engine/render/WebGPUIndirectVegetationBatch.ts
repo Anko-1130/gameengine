@@ -108,7 +108,7 @@ export class WebGPUIndirectVegetationBatch {
     const outputMatricesNode = storage(this.compactedMatrices, 'mat4', this.capacity);
     const boundsNode = storage(this.localBounds, 'vec4', this.capacity);
     const planesNode = storage(this.frustumPlanes, 'vec4', MAX_PLANES);
-    this.argumentsNode = storage(this.indirectArguments, 'uint', 5);
+    this.argumentsNode = storage(this.indirectArguments, 'uint', 5).toAtomic();
     const colorsNode = this.sourceColors ? storage(this.sourceColors, 'vec3', this.capacity) : null;
     const outputColorsNode = this.compactedColors ? storage(this.compactedColors, 'vec3', this.capacity) : null;
 
