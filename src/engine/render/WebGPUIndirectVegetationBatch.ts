@@ -30,7 +30,7 @@ export class WebGPUIndirectVegetationBatch {
   private readonly frustumPlanes: THREE.StorageBufferAttribute;
   private readonly worldMatrix = uniform(new THREE.Matrix4());
   private readonly worldScale = uniform(1);
-  private readonly activeCount = uniform(0);
+  private readonly activeCount = uniform(uint(0));
   private readonly argumentsNode: any;
   private readonly planeValues = new Float32Array(MAX_PLANES * 4);
   private readonly planeBuffer: THREE.Frustum;
@@ -80,13 +80,13 @@ export class WebGPUIndirectVegetationBatch {
       throw new Error('GPU indirect vegetation requires a valid indexed draw range.');
     }
 
-    this.sourceMatrices = new THREE.StorageInstancedBufferAttribute(this.capacity, 16);
+    this.sourceMatrices = new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 16), 16);
     this.compactedMatrices = new THREE.StorageInstancedBufferAttribute(this.capacity, 16);
     this.sourceMatrices.array.set(source.instanceMatrix.array);
     this.sourceMatrices.needsUpdate = true;
 
     this.sourceColors = source.instanceColor
-      ? new THREE.StorageInstancedBufferAttribute(this.capacity, 3)
+      ? new THREE.StorageInstancedBufferAttribute(new Float32Array(this.capacity * 3), 3)
       : null;
     this.compactedColors = source.instanceColor
       ? new THREE.StorageInstancedBufferAttribute(this.capacity, 3)
@@ -96,10 +96,10 @@ export class WebGPUIndirectVegetationBatch {
       this.sourceColors.needsUpdate = true;
     }
 
-    this.localBounds = new THREE.StorageBufferAttribute(this.capacity, 4);
-    this.frustumPlanes = new THREE.StorageBufferAttribute(MAX_PLANES, 4);
+    this.localBounds = new THREE.StorageBufferAttribute(new Float32Array(this.capacity * 4), 4);
+    this.frustumPlanes = new THREE.StorageBufferAttribute(new Float32Array(MAX_PLANES * 4), 4);
     this.computeBounds = new Float32Array(this.capacity * 4);
-    this.indirectArguments = new THREE.IndirectStorageBufferAttribute(1, 5);
+    this.indirectArguments = new THREE.IndirectStorageBufferAttribute(new Uint32Array(5), 5);
     this.indirectArguments.array.set([indexCount, 0, 0, 0, 0]);
     this.indirectArguments.needsUpdate = true;
 
@@ -120,7 +120,7 @@ export class WebGPUIndirectVegetationBatch {
         const visible = bool(true).toVar();
         for (let planeIndex = 0; planeIndex < MAX_PLANES; planeIndex++) {
           const plane = planesNode.element(planeIndex);
-          visible.andAssign(center.dot(plane.xyz).add(plane.w).greaterThan(radius.negate()));
+          visible.assign(visible.and(center.dot(plane.xyz).add(plane.w).greaterThan(radius.negate())));
         }
         If(visible, () => {
           const outputIndex = atomicAdd(this.argumentsNode.element(1), uint(1));
