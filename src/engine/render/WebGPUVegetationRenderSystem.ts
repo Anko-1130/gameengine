@@ -282,7 +282,7 @@ export class WebGPUVegetationRenderSystem {
     const entityWorldFor = (entity: Entity): THREE.Matrix4 => this.resolveWorldMatrix(entity, scene).clone();
     for (const entity of scene.entities.values()) {
       const direct = this.batches.get(entity.id);
-      if (direct && direct.mesh.count > 0 && this.isWorldActive(entity, scene)) {
+      if (direct && direct.mesh.visible && direct.mesh.count > 0 && this.isWorldActive(entity, scene)) {
         if (direct.mesh.matrixAutoUpdate) direct.mesh.updateMatrix();
         drawList.push({ batch: direct, world: entityWorldFor(entity).multiply(direct.mesh.matrix) });
       }
