@@ -13,6 +13,7 @@ import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
 import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import type { GIBakeAsset } from '../engine/render/GIBakeAsset';
 import { VegetationScatter } from '../engine/components/VegetationScatter';
 
 type Tab = 'scene' | 'game' | 'assets';
@@ -406,6 +407,37 @@ export default function App() {
     finally { URL.revokeObjectURL(url); }
   };
 
+  const exportGIBake = () => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    try {
+      const asset = renderer.exportGIBake();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(asset)], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'aether-gi-bake.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+      notify('GI probe bake exported');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'GI bake export failed');
+    }
+  };
+
+  const importGIBake = async (file?: File) => {
+    if (!file) return;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    try {
+      const asset = JSON.parse(await file.text()) as GIBakeAsset;
+      if (rendererRef.current !== renderer) return;
+      renderer.restoreGIBake(asset);
+      notify('GI probe bake restored');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'GI bake import failed');
+    }
+  };
+
   const setTransformValue = (field: TransformField, axis: Axis, value: number) => {
     if (!selectedTransform || !Number.isFinite(value)) return;
     if (field === 'position') selectedTransform.position[axis] = value;
@@ -511,6 +543,8 @@ export default function App() {
           <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> DEFERRED</label>
           <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
           <button className="tool" onClick={() => { const renderer = rendererRef.current; if (renderer) void renderer.captureDynamicGI().then(ok => notify(ok ? 'Dynamic scene GI probe refreshed' : 'Dynamic scene GI refresh skipped')); }}><Sun size={14} /> CAPTURE GI</button>
+          <label className="import-action"><Upload size={13} /> IMPORT GI BAKE<input type="file" accept=".json,application/json" onChange={e => void importGIBake(e.target.files?.[0])} /></label>
+          <button className="tool" onClick={exportGIBake}><Download size={13} /> EXPORT GI BAKE</button>
           <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
         </div>
       </nav>
