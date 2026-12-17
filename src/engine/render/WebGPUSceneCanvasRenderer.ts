@@ -382,8 +382,8 @@ export class WebGPUSceneCanvasRenderer {
       if (!key.startsWith(sourceId + ':')) continue;
       this.proxyScene.destroyEntity(slot.entity.id);
       this.slots.delete(key);
+      this.bridgeUnsupportedReasons.delete(key);
     }
-    this.bridgeUnsupportedReasons.delete(key);
   }
 
   private assertLive(): void {
