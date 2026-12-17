@@ -79,8 +79,16 @@ export class WebGPUVegetationRenderSystem {
       }
       this.lightDirection.copy(options.direction).normalize();
     }
-    if (options.color !== undefined) this.lightColor.set(options.color);
-    if (options.ambientColor !== undefined) this.ambientColor.set(options.ambientColor);
+    if (options.color !== undefined) {
+      const color = new THREE.Color(options.color);
+      if (!Number.isFinite(color.r + color.g + color.b)) throw new RangeError('Vegetation light color must be finite.');
+      this.lightColor.copy(color);
+    }
+    if (options.ambientColor !== undefined) {
+      const ambient = new THREE.Color(options.ambientColor);
+      if (!Number.isFinite(ambient.r + ambient.g + ambient.b)) throw new RangeError('Vegetation ambient color must be finite.');
+      this.ambientColor.copy(ambient);
+    }
     if (options.intensity !== undefined) {
       if (!Number.isFinite(options.intensity) || options.intensity < 0 || options.intensity > 100_000) {
         throw new RangeError('Vegetation light intensity must be finite and non-negative.');
