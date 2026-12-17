@@ -49,6 +49,9 @@ import {
   screenCoordinate,
   cameraPosition,
   Fn,
+  If,
+  reference,
+  renderGroup,
 } from 'three/tsl';
 import type { VolumetricFogSettings } from './VolumetricFogPass';
 import { DEFAULT_VOLUMETRIC_FOG_SETTINGS, validateVolumetricFogSettings } from './VolumetricFogPass';
@@ -69,6 +72,60 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
+
+const PCSS_BLOCKER_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [-0.942, -0.399], [-0.538, 0.742], [0.061, 0.945], [0.85, 0.53],
+  [0.66, -0.67], [-0.23, -0.89], [-0.73, -0.45], [0.24, 0.1],
+];
+const PCSS_FILTER_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, -1], [0.5, -0.866], [0.866, -0.5], [1, 0],
+  [0.866, 0.5], [0.5, 0.866], [0, 1], [-0.5, 0.866],
+  [-0.866, 0.5], [-1, 0], [-0.866, -0.5], [-0.5, -0.866],
+];
+
+/** Contact-hardening PCSS filter shared by CSM cascades and local SpotLight shadows. */
+const pcssShadowFilter = Fn(({ depthTexture, shadowCoord, shadow }: {
+  depthTexture: any;
+  shadowCoord: any;
+  shadow: any;
+}) => {
+  const mapSize = reference('mapSize', 'vec2', shadow).setGroup(renderGroup);
+  const lightRadius = reference('radius', 'float', shadow).setGroup(renderGroup);
+  const texelSize = vec2(1).div(mapSize);
+  const blockerRadius = texelSize.mul(4);
+  const blockerDepth = float(0).toVar();
+  const blockerCount = float(0).toVar();
+
+  for (const [x, y] of PCSS_BLOCKER_OFFSETS) {
+    const uv = shadowCoord.xy.add(vec2(x, y).mul(blockerRadius));
+    const sampleDepth = texture(depthTexture).sample(uv).r;
+    If(shadowCoord.z.greaterThan(sampleDepth), () => {
+      blockerDepth.addAssign(sampleDepth);
+      blockerCount.addAssign(1);
+    });
+  }
+
+  const visibility = float(1).toVar();
+  If(blockerCount.greaterThan(0), () => {
+    const averageBlocker = blockerDepth.div(blockerCount);
+    const penumbra = shadowCoord.z.sub(averageBlocker)
+      .div(max(averageBlocker, float(0.0001)))
+      .mul(lightRadius)
+      .mul(2.5)
+      .clamp(1, 12);
+    const filterRadius = texelSize.mul(penumbra);
+    const filteredVisibility = float(0).toVar();
+
+    for (const [x, y] of PCSS_FILTER_OFFSETS) {
+      const uv = shadowCoord.xy.add(vec2(x, y).mul(filterRadius));
+      filteredVisibility.addAssign(texture(depthTexture, uv).compare(shadowCoord.z));
+    }
+
+    visibility.assign(filteredVisibility.div(PCSS_FILTER_OFFSETS.length));
+  });
+
+  return visibility;
+});
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -285,6 +342,14 @@ export class WebGPUEngineRenderer {
     this.sun = new THREE.DirectionalLight(0xffe2c2, 3.0);
     this.sun.position.set(-8, 14, 7);
     this.sun.castShadow = true;
+    const sunShadow = this.sun.shadow as THREE.LightShadow & { filterNode?: unknown };
+    sunShadow.filterNode = pcssShadowFilter;
+    const cloneSunShadow = sunShadow.clone.bind(sunShadow);
+    sunShadow.clone = () => {
+      const clone = cloneSunShadow();
+      (clone as THREE.LightShadow & { filterNode?: unknown }).filterNode = pcssShadowFilter;
+      return clone;
+    };
     // Four cascades multiply depth-buffer cost. Cap each cascade at 2K;
     // mobile profiles still honor their lower 1K target.
     const cascadeShadowSize = Math.min(profile.shadowMapSize, 2048);
@@ -673,6 +738,11 @@ export class WebGPUEngineRenderer {
         this.world.add(object);
       }
     }
+
+    this.world.traverse(object => {
+      const light = object as THREE.SpotLight & { isSpotLight?: boolean; shadow: THREE.LightShadow & { filterNode?: unknown } };
+      if (light.isSpotLight && light.castShadow) light.shadow.filterNode = pcssShadowFilter;
+    });
 
     if (this.selectedId !== null) {
       const selected = this.objects.get(this.selectedId);
