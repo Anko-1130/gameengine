@@ -611,20 +611,37 @@ export class WebGPUEngineRenderer {
     // below then accumulates the denoised GI with velocity reprojection,
     // disocclusion rejection and neighborhood variance clipping.
     const giColor: any = denoise(rawGIColor, sceneDepth, sceneNormal, this.camera);
+    // Give indirect diffuse a dedicated history instead of relying solely on
+    // the final beauty accumulation. The separate TRAA buffer rejects
+    // disoccluded history using the same depth/velocity inputs.
+    const temporallyFilteredGI = traa(
+      vec4(giColor.rgb, sceneColor.a),
+      sceneDepth,
+      sceneVelocity,
+      this.camera,
+    );
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
     const base = this.deferredEnabled
       ? vec4(
           add(sceneColor.rgb.mul(combinedAo),
-            sceneDiffuse.rgb.mul(giColor.rgb)),
+            sceneDiffuse.rgb.mul(temporallyFilteredGI.rgb)),
           sceneColor.a,
         )
       : this.gtaoEnabled
         ? vec4(sceneColor.rgb.mul(gtao), sceneColor.a)
         : sceneColor;
-    const reflected = this.ssrEnabled
-      ? vec4(base.rgb.add(this.ssrPass.rgb), base.a)
+    const temporallyFilteredSpecular = this.ssrEnabled
+      ? traa(
+          vec4(this.ssrPass.rgb, base.a),
+          sceneDepth,
+          sceneVelocity,
+          this.camera,
+        )
+      : null;
+    const reflected = temporallyFilteredSpecular
+      ? vec4(base.rgb.add(temporallyFilteredSpecular.rgb), base.a)
       : base;
     const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
     return this.bloomEnabled ? bloom(temporal, bloomStrength, 0.45, 0.88) : temporal;
