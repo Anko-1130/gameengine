@@ -1301,14 +1301,20 @@ export class WebGPUEngineRenderer {
       hdr.dispose();
       return;
     }
-    hdr.mapping = THREE.EquirectangularReflectionMapping;
-    if (showAsBackground) this.world.background = hdr;
-    this.world.environment = hdr;
-    this.environmentTextures.add(hdr);
+    await this.setEnvironmentTexture(hdr, showAsBackground);
+  }
+
+  /** Rebinds a retained HDR texture after renderer/device recreation. */
+  async setEnvironmentTexture(texture: THREE.Texture, showAsBackground = false): Promise<void> {
+    this.assertLive();
+    texture.mapping = THREE.EquirectangularReflectionMapping;
+    if (showAsBackground) this.world.background = texture;
+    this.world.environment = texture;
+    this.environmentTextures.add(texture);
     this.rebuildLocalReflectionEnvironmentNode();
     this.world.environmentIntensity = this.environmentGIEnabled ? 1 : 0;
     try {
-      await this.environmentIrradiance.updateFromTexture(hdr);
+      await this.environmentIrradiance.updateFromTexture(texture);
     } catch (error) {
       this.unsupported.set('EnvironmentIrradiance', error instanceof Error ? error.message : 'Environment SH capture failed.');
     }
