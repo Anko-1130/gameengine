@@ -111,6 +111,7 @@ describe('WebGPUVegetationRenderPath', () => {
     expect(fake.bindGroups.at(-1)?.entries.map(entry => entry.binding)).toEqual([0, 1, 2, 3, 4]);
     expect(fake.shaderCodes.some(code => code.includes('workgroupBarrier') && code.includes('atomicCompareExchangeWeak'))).toBe(true);
     expect(fake.shaderCodes.some(code => code.includes('deformation.wind1.w') && code.includes('deformation.foliage2.z'))).toBe(true);
+    expect(fake.shaderCodes.some(code => code.includes('fresnelSchlick') && code.includes('distribution') && code.includes('frame.cameraPosition.xyz'))).toBe(true);
     path.dispose();
     path.dispose();
     mesh.geometry.dispose();
@@ -121,6 +122,14 @@ describe('WebGPUVegetationRenderPath', () => {
     const geometry = new THREE.BoxGeometry(1, 1, 1);
     const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial(), 2);
     expect(() => packVegetationInstancedMesh(mesh)).toThrow(/Grouped vegetation geometry/);
+    geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  });
+
+  it('rejects unsupported physical material features rather than silently flattening them', () => {
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshPhysicalMaterial({ clearcoat: 1 }), 2);
+    expect(() => packVegetationInstancedMesh(mesh)).toThrow(/Advanced physical-material lobes/);
     geometry.dispose();
     (mesh.material as THREE.Material).dispose();
   });
