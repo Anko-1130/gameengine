@@ -234,7 +234,7 @@ export class WebGPUSceneCanvasRenderer {
 
     const target = (slot.component as InstancedMeshComponent).mesh;
     if (sourceInstances) {
-      sourceInstances.updateMatrix();
+      if (sourceInstances.matrixAutoUpdate) sourceInstances.updateMatrix();
       target.count = sourceInstances.count;
       if (!this.sameArray(target.instanceMatrix.array, sourceInstances.instanceMatrix.array)) {
         target.instanceMatrix.array.set(sourceInstances.instanceMatrix.array);
