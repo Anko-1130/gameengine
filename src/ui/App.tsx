@@ -219,7 +219,7 @@ export default function App() {
       configureRenderer(renderer);
 
       const installDeviceLossRecovery = (active: WebGPUEngineRenderer) => {
-        active.setDeviceLostHandler(info => {
+        active.setDeviceLostHandler(() => {
           if (cancelled || recovering || rendererRef.current !== active) return;
           recovering = true;
           notify('WebGPU device lost; rebuilding renderer resources');
