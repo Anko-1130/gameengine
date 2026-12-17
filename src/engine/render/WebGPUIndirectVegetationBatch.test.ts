@@ -21,10 +21,9 @@ describe('WebGPUIndirectVegetationBatch', () => {
     scene.add(batch.mesh);
     scene.updateMatrixWorld(true);
 
-    let computeCalls = 0;
+    const computeNodes: unknown[] = [];
     const renderer = { compute: (node: unknown) => {
-      expect(node).toBe(batch.computeNode);
-      computeCalls++;
+      computeNodes.push(node);
     } };
 
     const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
@@ -39,13 +38,15 @@ describe('WebGPUIndirectVegetationBatch', () => {
     expect(batch.mesh.count).toBe(source.instanceMatrix.count);
     expect(batch.indirectArguments.array[0]).toBe(batch.mesh.geometry.index?.count);
     expect(batch.indirectArguments.array[1]).toBe(0);
-    expect(computeCalls).toBe(1);
+    expect(computeNodes).toHaveLength(1);
+    expect(computeNodes[0]).toBe(batch.computeNode);
     // The first visible frame must be completed before source transforms are
     // copied into the previous-frame buffer used by Three.js velocity nodes.
     batch.finishFrame(renderer);
-    expect(computeCalls).toBe(2);
+    expect(computeNodes).toHaveLength(2);
+    expect(computeNodes[1]).not.toBe(batch.computeNode);
     batch.finishFrame(renderer);
-    expect(computeCalls).toBe(2);
+    expect(computeNodes).toHaveLength(2);
     expect(source.geometry.indirect).toBeNull();
 
     batch.dispose();
