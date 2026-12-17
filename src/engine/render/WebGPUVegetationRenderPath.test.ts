@@ -85,7 +85,6 @@ describe('WebGPUVegetationRenderPath', () => {
         0, 1, 0, 100, 0, -1, 0, 100,
         0, 0, 1, 100, 0, 0, -1, 100,
       ]),
-      2,
       {},
       {},
       new THREE.Matrix4(),
