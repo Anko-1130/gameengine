@@ -37,6 +37,7 @@ import {
   velocity,
   reflectVector,
   pmremTexture,
+  uv,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
@@ -68,6 +69,7 @@ import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
+import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -106,14 +108,24 @@ interface NativeVegetationMetadata {
     transmissionWrap: number;
     absorptionColor: [number, number, number];
     scatteringPower: number;
+    thicknessMap: THREE.Texture | null;
     thicknessMapUnsupported: boolean;
   } | null;
+}
+
+interface WindMotionRecord {
+  geometry: THREE.BufferGeometry;
+  basePositions: Float32Array;
+  previousPositions: Float32Array;
+  wind: WebGPUFoliageWindSettings;
 }
 
 interface RenderableRecord {
   source: object;
   visualRoot: THREE.Group;
   materials: Map<THREE.Material, THREE.Material>;
+  ownedGeometries: Set<THREE.BufferGeometry>;
+  windMotion: WindMotionRecord[];
 }
 
 /**
@@ -504,10 +516,12 @@ export class WebGPUEngineRenderer {
   render(deltaSeconds = 0): void {
     this.assertLive();
     if (this.giProbeVolume?.isDisposed) this.setGIProbeVolume(null, false);
+    const previousWindTime = this.elapsedSeconds;
     if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
       this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
       this.windTime.value = this.elapsedSeconds;
     }
+    this.updatePreviousFoliagePositions(previousWindTime);
     this.sunDirection.value.copy(this.sun.position).normalize();
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
     this.controls.update();
@@ -570,7 +584,13 @@ export class WebGPUEngineRenderer {
         visualRoot.name = 'Renderable';
         object.add(visualRoot);
         this.objects.set(entity.id, object);
-        this.records.set(entity.id, { source: {}, visualRoot, materials: new Map() });
+        this.records.set(entity.id, {
+          source: {},
+          visualRoot,
+          materials: new Map(),
+          ownedGeometries: new Set(),
+          windMotion: [],
+        });
       }
 
       const transform = entity.get(Transform);
@@ -590,8 +610,7 @@ export class WebGPUEngineRenderer {
       const source = external ?? instanced ?? lod ?? terrain ?? mesh;
       const record = this.records.get(entity.id)!;
       if (source && record.source !== source) {
-        record.visualRoot.clear();
-        record.materials.clear();
+        this.releaseRenderableRecord(record);
         let visual: THREE.Object3D;
         if (external) visual = external.object;
         else if (instanced) visual = instanced.createObject();
@@ -609,6 +628,23 @@ export class WebGPUEngineRenderer {
           const vegetation = renderable instanceof THREE.InstancedMesh
             ? renderable.userData.aetherNativeVegetation as NativeVegetationMetadata | undefined
             : undefined;
+          if (vegetation?.supported && vegetation.wind) {
+            const sourceGeometry = renderable.geometry;
+            const positionAttribute = sourceGeometry.getAttribute('position');
+            const geometry = sourceGeometry.clone();
+            const basePositions = new Float32Array(positionAttribute.count * 3);
+            for (let vertex = 0; vertex < positionAttribute.count; vertex++) {
+              const offset = vertex * 3;
+              basePositions[offset] = positionAttribute.getX(vertex);
+              basePositions[offset + 1] = positionAttribute.getY(vertex);
+              basePositions[offset + 2] = positionAttribute.getZ(vertex);
+            }
+            const previousPositions = new Float32Array(basePositions.length);
+            geometry.setAttribute('positionPrevious', new THREE.BufferAttribute(previousPositions, 3));
+            renderable.geometry = geometry;
+            record.ownedGeometries.add(geometry);
+            record.windMotion.push({ geometry, basePositions, previousPositions, wind: vegetation.wind });
+          }
           const webgpuMaterials = sourceMaterials.map(material =>
             vegetation?.supported
               ? this.getBackendVegetationMaterial(material, vegetation, record.materials)
@@ -656,6 +692,30 @@ export class WebGPUEngineRenderer {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
     this.syncReflectionProbes(scene);
+  }
+
+  private updatePreviousFoliagePositions(timeSeconds: number): void {
+    for (const record of this.records.values()) {
+      for (const motion of record.windMotion) {
+        writePreviousFoliagePositions(
+          motion.basePositions,
+          3,
+          timeSeconds,
+          motion.wind,
+          motion.previousPositions,
+        );
+        motion.geometry.getAttribute('positionPrevious').needsUpdate = true;
+      }
+    }
+  }
+
+  private releaseRenderableRecord(record: RenderableRecord): void {
+    record.visualRoot.clear();
+    for (const material of record.materials.values()) material.dispose();
+    for (const geometry of record.ownedGeometries) geometry.dispose();
+    record.materials.clear();
+    record.ownedGeometries.clear();
+    record.windMotion.length = 0;
   }
 
   private syncReflectionProbes(scene: Scene): void {
@@ -812,8 +872,8 @@ export class WebGPUEngineRenderer {
       this.unsupported.set(source.uuid, 'Native WebGPU vegetation currently requires MeshStandardMaterial-compatible foliage.');
       return this.getBackendMaterial(source, cache);
     }
-    if (!metadata.supported || metadata.foliage?.thicknessMapUnsupported) {
-      this.unsupported.set(source.uuid, 'This foliage uses a thickness map or shader feature that is not yet supported by the TSL vegetation material.');
+    if (!metadata.supported) {
+      this.unsupported.set(source.uuid, 'This foliage uses custom GLSL features that are not yet represented by the native TSL material.');
       return this.getBackendMaterial(source, cache);
     }
 
@@ -860,7 +920,11 @@ export class WebGPUEngineRenderer {
     const foliage = metadata.foliage;
     if (foliage && foliage.transmissionStrength > 0) {
       const transmission = vec3(...foliage.transmissionColor);
-      const absorption = vec3(...foliage.absorptionColor).mul(-foliage.thickness * 4).exp();
+      const thicknessSample = foliage.thicknessMap
+        ? texture(foliage.thicknessMap).sample(uv()).r
+        : float(1);
+      const surfaceThickness = thicknessSample.mul(foliage.thickness).clamp(0, 1);
+      const absorption = vec3(...foliage.absorptionColor).mul(surfaceThickness.mul(-4)).exp();
       const backLighting = normalWorld.negate().normalize().dot(this.sunDirection).max(0);
       const wrapped = backLighting.add(foliage.transmissionWrap)
         .div(1 + foliage.transmissionWrap).clamp(0, 1);
@@ -1333,9 +1397,7 @@ export class WebGPUEngineRenderer {
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
-    for (const record of this.records.values()) {
-      for (const material of record.materials.values()) material.dispose();
-    }
+    for (const record of this.records.values()) this.releaseRenderableRecord(record);
     this.records.clear();
     this.objects.clear();
     for (const texture of this.environmentTextures) texture.dispose();
