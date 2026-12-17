@@ -14,14 +14,18 @@ import {
   packNormalToRGB,
   pass,
   roughness,
-  ssgi,
-  traa,
-  ssr,
-  bloom,
+  screenUV,
+  sample,
+  unpackRGBToNormal,
   vec2,
   vec4,
   velocity,
 } from 'three/tsl';
+import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { Entity } from '../core/Entity';
 import { Scene } from '../core/Scene';
 import { Transform } from '../components/Transform';
@@ -96,9 +100,7 @@ export class WebGPUEngineRenderer {
   private readonly scenePass: ReturnType<typeof pass>;
   private readonly giPass: ReturnType<typeof ssgi>;
   private readonly ssrPass: ReturnType<typeof ssr>;
-  private readonly bloomNode: ReturnType<typeof bloom>;
-  private readonly beautyNode: ReturnType<typeof vec4>;
-  private readonly velocityNode: ReturnType<typeof vec4>;
+  private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
   private readonly records = new Map<number, RenderableRecord>();
   private readonly unsupported = new Map<string, string>();
@@ -118,7 +120,6 @@ export class WebGPUEngineRenderer {
   private frameIndex = 0;
   private disposed = false;
   private readonly environmentTextures = new Set<THREE.Texture>();
-  private lastSkyCapture = 0;
   private lastSceneSync = 0;
 
   private constructor(
@@ -189,7 +190,8 @@ export class WebGPUEngineRenderer {
     const sceneColor = this.scenePass.getTextureNode('output');
     const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
-    const sceneNormal = this.scenePass.getTextureNode('normal');
+    const sceneNormalPacked = this.scenePass.getTextureNode('normal');
+    const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
 
@@ -200,6 +202,11 @@ export class WebGPUEngineRenderer {
     this.giPass.giIntensity.value = 8;
     this.giPass.aoIntensity.value = 1.05;
     this.giPass.useTemporalFiltering = true;
+
+    this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
+    this.gtaoPass.radius.value = 0.55;
+    this.gtaoPass.samples.value = 16;
+    this.gtaoPass.useTemporalFiltering = false;
 
     this.ssrPass = ssr(sceneColor, sceneDepth, sceneNormal, {
       metalnessNode: sceneMetalRough.r,
@@ -214,19 +221,8 @@ export class WebGPUEngineRenderer {
     this.ssrPass.thickness.value = 0.045;
     this.ssrPass.binaryRefine = true;
 
-    const giComposite = vec4(
-      add(sceneColor.rgb.mul(this.giPass.getAONode()),
-        sceneDiffuse.rgb.mul(this.giPass.getGINode().rgb)),
-      sceneColor.a,
-    );
-    const reflectedComposite = vec4(giComposite.rgb.add(this.ssrPass.rgb), giComposite.a);
-    const temporalComposite = traa(reflectedComposite, sceneDepth, sceneVelocity, this.camera);
-    this.bloomNode = bloom(temporalComposite, profile.bloomStrength, 0.45, 0.88);
-    this.beautyNode = giComposite;
-    this.velocityNode = sceneVelocity;
-
     this.pipeline = new THREE.RenderPipeline(this.renderer);
-    this.pipeline.outputNode = this.bloomNode;
+    this.pipeline.outputNode = this.buildOutputNode(profile.bloomStrength);
     this.resize();
   }
 
@@ -365,38 +361,40 @@ export class WebGPUEngineRenderer {
     this.controls.update();
     this.camera.updateMatrixWorld(true);
     this.csm.updateFrustums();
-    this.pipeline.outputNode = this.buildOutputNode();
     this.pipeline.render();
     this.frameIndex++;
   }
 
   private rebuildOutput(): void {
     if (this.disposed) return;
-    this.pipeline.outputNode = this.buildOutputNode();
+    this.pipeline.outputNode = this.buildOutputNode(this.quality === 'high' ? 0.16 : this.quality === 'balanced' ? 0.1 : 0.06);
     this.pipeline.needsUpdate = true;
   }
 
-  private buildOutputNode(): any {
+  private buildOutputNode(bloomStrength = 0.16): any {
     const sceneColor = this.scenePass.getTextureNode('output');
     const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
-    const sceneNormal = this.scenePass.getTextureNode('normal');
-    const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
+    const giAo = this.giPass.getAONode();
+    const giColor = this.giPass.getGINode();
+    const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
+    const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
     const base = this.deferredEnabled
       ? vec4(
-          add(sceneColor.rgb.mul(this.giPass.getAONode()),
-            sceneDiffuse.rgb.mul(this.giPass.getGINode().rgb)),
+          add(sceneColor.rgb.mul(combinedAo),
+            sceneDiffuse.rgb.mul(giColor.rgb)),
           sceneColor.a,
         )
-      : sceneColor;
+      : this.gtaoEnabled
+        ? vec4(sceneColor.rgb.mul(gtao), sceneColor.a)
+        : sceneColor;
     const reflected = this.ssrEnabled
       ? vec4(base.rgb.add(this.ssrPass.rgb), base.a)
       : base;
     const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
-    const withGtao = this.gtaoEnabled && !this.deferredEnabled ? temporal : temporal;
-    return this.bloomEnabled ? bloom(withGtao, this.quality === 'high' ? 0.16 : this.quality === 'balanced' ? 0.1 : 0.06, 0.45, 0.88) : withGtao;
+    return this.bloomEnabled ? bloom(temporal, bloomStrength, 0.45, 0.88) : temporal;
   }
 
   sync(scene: Scene): void {
@@ -489,12 +487,24 @@ export class WebGPUEngineRenderer {
         this.transformControls.detach();
       }
     }
+    for (const record of this.records.values()) {
+      for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
+    }
     this.lastSceneSync = performance.now();
   }
 
   private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
     let material = cache.get(source);
-    if (material) return material;
+    if (material) {
+      material.copy(source);
+      const hasCustomShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+        source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
+      if (hasCustomShader) {
+        material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+        material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
+      }
+      return material;
+    }
     material = source.clone();
     const customShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
       source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
@@ -558,6 +568,7 @@ export class WebGPUEngineRenderer {
 
   setGIProbeVolume(_volume: unknown, _captureMissing = true): void {
     this.assertLive();
+    this.unsupported.set('GIProbeVolume', 'Spatial probe-volume interpolation is not ported to TSL yet; screen-space multi-bounce approximation remains active.');
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
@@ -606,6 +617,7 @@ export class WebGPUEngineRenderer {
     this.controls.dispose();
     this.pipeline.dispose();
     this.giPass.dispose();
+    this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
     for (const record of this.records.values()) {
