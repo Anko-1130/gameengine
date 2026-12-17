@@ -34,6 +34,23 @@ describe('GIBakeAsset', () => {
     target.dispose();
   });
 
+  it('requires a recapture after any captured probe is invalidated', () => {
+    const volume = completeVolume();
+    expect(volume.isComplete).toBe(true);
+    expect(createGIBakeAsset(volume).version).toBe(1);
+    expect(volume.clearProbe(0)).toBe(true);
+    expect(volume.isComplete).toBe(false);
+    expect(() => createGIBakeAsset(volume)).toThrow(/every probe/);
+    const restored = new GIProbeVolume({ bounds, spacing: 2 });
+    for (let index = 0; index < restored.probeCount; index++) {
+      const probe = new THREE.LightProbe();
+      restored.setProbe(index, probe);
+    }
+    expect(restored.clearProbe(restored.probeCount - 1)).toBe(true);
+    restored.dispose();
+    volume.dispose();
+  });
+
   it('rejects incomplete, incompatible, and corrupted bake assets', () => {
     const incomplete = new GIProbeVolume({ bounds, spacing: 2 });
     expect(() => createGIBakeAsset(incomplete)).toThrow();
