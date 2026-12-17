@@ -39,6 +39,7 @@ import {
   pmremTexture,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -244,6 +245,7 @@ export class WebGPUEngineRenderer {
   });
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
+  private readonly giDenoise: ReturnType<typeof denoise>;
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
@@ -437,6 +439,13 @@ export class WebGPUEngineRenderer {
     this.giPass.giIntensity.value = 8;
     this.giPass.aoIntensity.value = 1.05;
     this.giPass.useTemporalFiltering = true;
+    // Edge-aware spatial denoising is applied before the final TRAA pass. TRAA
+    // then accumulates the denoised GI using scene depth and motion vectors.
+    this.giDenoise = denoise(this.giPass.getGINode(), sceneDepth, sceneNormal, this.camera);
+    this.giDenoise.radius.value = 2.5;
+    this.giDenoise.lumaPhi.value = 4;
+    this.giDenoise.depthPhi.value = 2;
+    this.giDenoise.normalPhi.value = 16;
 
     this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
     this.gtaoPass.radius.value = 0.55;
@@ -633,7 +642,7 @@ export class WebGPUEngineRenderer {
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
     const giAo = this.giPass.getAONode();
-    const giColor = this.giPass.getGINode();
+    const giColor = this.giDenoise;
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
@@ -1465,6 +1474,7 @@ export class WebGPUEngineRenderer {
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.giPass.dispose();
+    this.giDenoise.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
