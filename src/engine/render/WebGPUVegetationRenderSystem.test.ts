@@ -97,6 +97,12 @@ describe('WebGPUVegetationRenderSystem', () => {
     expect(objectMatrices).toEqual([-2, 11]);
     expect(fake.writes.some(write => write.label === 'AETHER vegetation wind and foliage constants' &&
       (write.values as Float32Array)[0] === 12.25)).toBe(true);
+    const frameUniform = fake.writes.find(write => write.label === 'AETHER vegetation frame and lighting constants')?.values as Float32Array;
+    expect(frameUniform[48]).toBeCloseTo(0);
+    expect(frameUniform[49]).toBeCloseTo(0);
+    expect(frameUniform[50]).toBeCloseTo(15);
+    expect(frameUniform[52]).toBeCloseTo(-0.4 / Math.sqrt(0.89));
+    expect(frameUniform[55]).toBeCloseTo(1);
 
     system.dispose();
     scene.dispose();
@@ -129,7 +135,7 @@ describe('WebGPUVegetationRenderSystem', () => {
     camera.updateProjectionMatrix();
 
     expect(system.render(scene, camera, {}, {}, 'clear', 2)).toBe(1);
-    const frame = fake.writes.find(write => write.label === 'AETHER vegetation frame matrices')?.values as Float32Array;
+    const frame = fake.writes.find(write => write.label === 'AETHER vegetation frame and lighting constants')?.values as Float32Array;
     expect(frame[28]).toBeCloseTo(5);
     expect(fake.calls.indirectDraws).toBe(1);
 
