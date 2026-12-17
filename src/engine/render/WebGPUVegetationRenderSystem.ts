@@ -110,7 +110,13 @@ export class WebGPUVegetationRenderSystem {
         liveDirectIds.add(entity.id);
         const current = this.batches.get(entity.id);
         if (current?.component === component) {
-          component.commit();
+          try {
+            component.commit();
+          } catch (error) {
+            component.releaseWebGPUVegetationPath(current.path);
+            this.batches.delete(entity.id);
+            this.unsupportedReasons.set(String(entity.id), error instanceof Error ? error.message : String(error));
+          }
         } else if (!current && this.unsupportedReasons.has(String(entity.id))) {
           continue;
         } else {
@@ -174,15 +180,21 @@ export class WebGPUVegetationRenderSystem {
         }
         const matrixVersion = mesh.instanceMatrix.version;
         const colorVersion = mesh.instanceColor?.version ?? -1;
-        if (matrixVersion !== current.lastMatrixVersion || colorVersion !== current.lastColorVersion) {
-          const packed = packVegetationInstancedMesh(mesh);
-          current.path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
-          current.lastMatrixVersion = matrixVersion;
-          current.lastColorVersion = colorVersion;
-          current.lastActiveCount = mesh.count;
-        } else if (mesh.count !== current.lastActiveCount) {
-          current.path.setActiveInstanceCount(mesh.count);
-          current.lastActiveCount = mesh.count;
+        try {
+          if (matrixVersion !== current.lastMatrixVersion || colorVersion !== current.lastColorVersion) {
+            const packed = packVegetationInstancedMesh(mesh);
+            current.path.updateInstances(packed.instances, packed.bounds, packed.instanceCount);
+            current.lastMatrixVersion = matrixVersion;
+            current.lastColorVersion = colorVersion;
+            current.lastActiveCount = mesh.count;
+          } else if (mesh.count !== current.lastActiveCount) {
+            current.path.setActiveInstanceCount(mesh.count);
+            current.lastActiveCount = mesh.count;
+          }
+        } catch (error) {
+          current.path.dispose();
+          this.lodBatches.delete(key);
+          this.unsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
         }
       });
     }
@@ -196,6 +208,12 @@ export class WebGPUVegetationRenderSystem {
       if (liveLodIds.has(key)) continue;
       batch.path.dispose();
       this.lodBatches.delete(key);
+    }
+    for (const key of this.unsupportedReasons.keys()) {
+      const entityId = Number(key);
+      if (Number.isSafeInteger(entityId) ? !liveDirectIds.has(entityId) : !liveLodIds.has(key)) {
+        this.unsupportedReasons.delete(key);
+      }
     }
   }
 
