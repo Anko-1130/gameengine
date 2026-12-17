@@ -242,7 +242,7 @@ export default function App() {
             recoveringDevice = true;
             const shouldResume = engine.isRunning;
             engine.stop();
-            notify('WebGPU device lost; attempting to recreate the graphics device');
+            notify('WebGPU device lost (' + message + '); attempting to recreate the graphics device');
             void (async () => {
               try {
                 await active.disposeAsync();
