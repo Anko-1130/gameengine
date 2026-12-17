@@ -110,7 +110,8 @@ function extractMaterial(mesh: THREE.InstancedMesh): WebGPUVegetationMaterialDat
   if (material.vertexColors) {
     throw new Error('Geometry vertex colors are not supported by this native vegetation pipeline; use instance colors instead.');
   }
-  if (material.wireframe || material.flatShading || material.alphaHash || material.alphaToCoverage ||
+  const renderFlags = material as THREE.MeshBasicMaterial & THREE.MeshStandardMaterial;
+  if (renderFlags.wireframe || renderFlags.flatShading || material.alphaHash || material.alphaToCoverage ||
       material.clippingPlanes?.length || material.clipIntersection || material.clipShadows ||
       material.polygonOffset || material.depthWrite === false || material.colorWrite === false ||
       material.stencilWrite) {
