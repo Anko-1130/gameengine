@@ -268,19 +268,19 @@ export class WebGPUEngineRenderer {
     this.volumeMaterial.steps = DEFAULT_VOLUMETRIC_FOG_SETTINGS.samples;
     this.volumeMaterial.offsetNode = bayer16(screenCoordinate);
     this.volumeMaterial.depthNode = sceneDepth.sample(screenUV);
-    this.volumeMaterial.scatteringNode = Fn(({ positionRay }) => {
+    this.volumeMaterial.scatteringNode = Fn(({ positionRay }: { positionRay: any }) => {
       const heightDensity = positionRay.y.sub(this.fogBaseHeight)
         .mul(this.fogHeightFalloff).negate().clamp(-8, 8).exp();
       return vec3(this.fogDensity.mul(heightDensity));
     });
-    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(({ positionRay }) => {
+    (this.volumeMaterial as VolumeNodeMaterial & { scatteringEmissiveNode: unknown }).scatteringEmissiveNode = Fn(({ positionRay }: { positionRay: any }) => {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const cosineAngle = rayDirection.negate().dot(this.fogLightDirection).clamp(-1, 1);
       const g = this.fogAnisotropy;
       const gSquared = g.mul(g);
       const denominator = float(1).add(gSquared).sub(g.mul(cosineAngle).mul(2)).max(0.001).pow(1.5);
-      const phase = float(1).sub(gSquared).div(denominator.mul(12.5663706144));
-      const directional = this.fogLightColor.mul(phase).mul(0.75);
+      const phase = float(1).sub(gSquared).div(float(12.5663706144).mul(denominator));
+      const directional = this.fogLightColor.mul(vec3(phase)).mul(0.75);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
