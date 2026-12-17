@@ -195,6 +195,9 @@ void main() {
   vec4 precomputedScattering = sampleAtmosphereScattering(
     viewDirection.y, 0.025, elevation
   );
+  // The compact LUT integrates at a representative relative azimuth. Correct
+  // its phase term per pixel using the exact view/sun angle and RGB Rayleigh
+  // coefficients, avoiding the baked-in azimuth approximation in the visible sky.
 
   vec3 zenithColor = mix(vec3(0.006, 0.012, 0.035), vec3(0.035, 0.16, 0.43), daylight);
   vec3 horizonColor = mix(vec3(0.018, 0.022, 0.045), vec3(0.72, 0.79, 0.88), daylight);
@@ -204,7 +207,17 @@ void main() {
   float sunset = (1.0 - smoothstep(-0.08, 0.24, elevation)) *
     smoothstep(-0.28, -0.02, elevation);
   vec3 sunsetTint = vec3(1.0, 0.34, 0.12);
-  vec3 inScattering = (precomputedScattering.rgb + vec3(precomputedScattering.a * 0.12)) * uSunIntensity;
+  float approximateNu = clamp(viewDirection.y * elevation +
+    0.5 * sqrt(max(1.0 - viewDirection.y * viewDirection.y, 0.0)) *
+    sqrt(max(1.0 - elevation * elevation, 0.0)), -1.0, 1.0);
+  vec3 betaRayleigh = vec3(5.8e-3, 13.5e-3, 33.1e-3);
+  const float betaMie = 21.0e-3;
+  vec3 actualPhase = betaRayleigh * rayleighPhase(mu) + vec3(betaMie * miePhase(mu));
+  vec3 lutPhase = betaRayleigh * rayleighPhase(approximateNu) +
+    vec3(betaMie * miePhase(approximateNu));
+  vec3 phaseCorrection = actualPhase / max(lutPhase, vec3(1e-7));
+  vec3 inScattering = (precomputedScattering.rgb * phaseCorrection +
+    vec3(precomputedScattering.a * 0.12)) * uSunIntensity;
   inScattering = mix(inScattering, inScattering * sunsetTint, sunset * 0.72);
 
   float sunDisk = smoothstep(cos(0.0093), cos(0.00465), mu);

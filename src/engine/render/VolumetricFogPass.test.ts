@@ -31,6 +31,16 @@ describe('volumetric fog settings', () => {
     );
     pass.setBudgetSamples(12);
     expect(pass.currentSampleCount).toBe(12);
+    expect(pass.hasValidHistory).toBe(false);
+    pass.setQuality('high');
+    expect(pass.currentSampleCount).toBe(48);
+    expect(pass.currentHistoryWeight).toBe(0.9);
+    pass.setQuality('balanced');
+    expect(pass.currentHistoryWeight).toBe(0.84);
+    pass.setHistoryWeight(0.8);
+    expect(pass.currentHistoryWeight).toBe(0.8);
+    expect(() => pass.setHistoryWeight(1)).toThrow(RangeError);
+    expect(() => pass.setQuality('ultra' as never)).toThrow(RangeError);
     expect(() => pass.setBudgetSamples(7)).toThrow(RangeError);
     pass.dispose();
   });

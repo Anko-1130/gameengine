@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
+import { AtmosphericSky } from './AtmosphericSky';
 
 describe('AtmosphereScatteringLut', () => {
   it('builds a packed 3D angular/altitude scattering atlas', () => {
@@ -15,6 +16,18 @@ describe('AtmosphereScatteringLut', () => {
       expect(data.some(value => value > 0)).toBe(true);
     } finally {
       lut.dispose();
+    }
+  });
+
+  it('corrects LUT phase approximation with the exact view-to-sun angle', () => {
+    const sky = new AtmosphericSky();
+    try {
+      const shader = sky.mesh.material.fragmentShader;
+      expect(shader).toContain('float approximateNu = clamp(viewDirection.y * elevation +');
+      expect(shader).toContain('vec3 actualPhase = betaRayleigh * rayleighPhase(mu)');
+      expect(shader).toContain('precomputedScattering.rgb * phaseCorrection');
+    } finally {
+      sky.dispose();
     }
   });
 

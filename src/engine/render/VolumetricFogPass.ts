@@ -231,6 +231,77 @@ void main() {
 }
 `;
 
+const temporalFragmentShader = `
+precision highp float;
+uniform sampler2D tCurrentFog;
+uniform sampler2D tHistoryFog;
+uniform sampler2D tHistoryDepth;
+uniform sampler2D tDepth;
+uniform mat4 uInverseProjection;
+uniform mat4 uCameraWorld;
+uniform mat4 uView;
+uniform mat4 uPreviousView;
+uniform mat4 uPreviousViewProjection;
+uniform float uMaxDistance;
+uniform float uHistoryWeight;
+uniform int uHistoryValid;
+in vec2 vUv;
+layout(location = 0) out vec4 outFog;
+layout(location = 1) out vec4 outDepth;
+vec3 reconstructViewPosition(vec2 uv, float depth) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 viewPosition = uInverseProjection * clip;
+  return viewPosition.xyz / max(abs(viewPosition.w), 0.000001);
+}
+void main() {
+  vec4 current = texture(tCurrentFog, vUv);
+  float depth = texture(tDepth, vUv).r;
+  vec3 viewPosition = reconstructViewPosition(vUv, min(depth, 0.9999));
+  vec3 worldPosition = (uCameraWorld * vec4(viewPosition, 1.0)).xyz;
+  float currentDepth = depth >= 0.999999 ? uMaxDistance : max(-viewPosition.z, 0.0);
+  if (depth >= 0.999999) {
+    vec3 cameraPosition = (uCameraWorld * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    vec3 worldRay = normalize(worldPosition - cameraPosition);
+    worldPosition = cameraPosition + worldRay * uMaxDistance;
+  }
+  vec4 previousViewPosition = uPreviousView * vec4(worldPosition, 1.0);
+  vec4 previousClip = uPreviousViewProjection * vec4(worldPosition, 1.0);
+  vec2 previousUv = previousClip.xy / max(abs(previousClip.w), 0.000001) * 0.5 + 0.5;
+  bool inside = previousClip.w > 0.0 && all(greaterThan(previousUv, vec2(0.001))) && all(lessThan(previousUv, vec2(0.999)));
+  float historyDepth = inside ? texture(tHistoryDepth, previousUv).r : 0.0;
+  float expectedPreviousDepth = depth >= 0.999999 ? uMaxDistance : max(-previousViewPosition.z, 0.0);
+  float tolerance = max(0.03, expectedPreviousDepth * 0.018);
+  bool depthMatches = abs(historyDepth - expectedPreviousDepth) <= tolerance;
+  vec4 result = current;
+  if (uHistoryValid == 1 && inside && depthMatches) {
+    vec4 history = texture(tHistoryFog, previousUv);
+    vec3 neighborhoodMin = current.rgb;
+    vec3 neighborhoodMax = current.rgb;
+    vec2 texel = 1.0 / max(vec2(textureSize(tCurrentFog, 0)), vec2(1.0));
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec3 sampleColor = texture(tCurrentFog, clamp(vUv + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0))).rgb;
+        neighborhoodMin = min(neighborhoodMin, sampleColor);
+        neighborhoodMax = max(neighborhoodMax, sampleColor);
+      }
+    }
+    history.rgb = clamp(history.rgb, neighborhoodMin - vec3(0.025), neighborhoodMax + vec3(0.025));
+    float confidence = 1.0 - smoothstep(tolerance * 0.35, tolerance, abs(historyDepth - expectedPreviousDepth));
+    float weight = clamp(uHistoryWeight * confidence, 0.0, 0.94);
+    result = vec4(mix(current.rgb, history.rgb, weight), mix(current.a, history.a, weight));
+  }
+  outFog = result;
+  outDepth = vec4(currentDepth, 0.0, 0.0, 1.0);
+}
+`;
+
+const copyFragmentShader = `
+uniform sampler2D tInput;
+in vec2 vUv;
+out vec4 outColor;
+void main() { outColor = texture(tInput, vUv); }
+`;
+
 /**
  * Depth-aware screen-space volumetric fog approximation. It ray-marches the
  * camera-to-depth segment with height density and Henyey-Greenstein phase
@@ -241,8 +312,24 @@ void main() {
 export class VolumetricFogPass extends Pass {
   private readonly material: THREE.ShaderMaterial;
   private readonly quad: FullScreenQuad;
+  private readonly temporalMaterial: THREE.ShaderMaterial;
+  private readonly temporalQuad: FullScreenQuad;
+  private readonly copyMaterial: THREE.ShaderMaterial;
+  private readonly copyQuad: FullScreenQuad;
   private readonly settings: VolumetricFogSettings;
   private frameIndex = 0;
+  private historyTargets: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
+  private historyReadIndex = 0;
+  private historyIsValid = false;
+  private historyWeight = 0.86;
+  private width = 0;
+  private height = 0;
+  private previousView = new THREE.Matrix4();
+  private previousViewProjection = new THREE.Matrix4();
+  private previousCameraPosition = new THREE.Vector3();
+  private previousCameraQuaternion = new THREE.Quaternion();
+  private previousProjection = new THREE.Matrix4();
+  private readonly cameraQuaternionScratch = new THREE.Quaternion();
   private disposed = false;
   private readonly cameraPositionScratch = new THREE.Vector3();
   private readonly towardCameraScratch = new THREE.Vector3();
@@ -308,6 +395,28 @@ export class VolumetricFogPass extends Pass {
       toneMapped: false,
     });
     this.quad = new FullScreenQuad(this.material);
+    this.temporalMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      uniforms: {
+        tCurrentFog: { value: null }, tHistoryFog: { value: null },
+        tHistoryDepth: { value: null }, tDepth: { value: null },
+        uInverseProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() }, uView: { value: new THREE.Matrix4() },
+        uPreviousView: { value: new THREE.Matrix4() },
+        uPreviousViewProjection: { value: new THREE.Matrix4() },
+        uMaxDistance: { value: this.settings.maxDistance },
+        uHistoryWeight: { value: this.historyWeight }, uHistoryValid: { value: 0 },
+      },
+      vertexShader, fragmentShader: temporalFragmentShader,
+      depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    this.temporalQuad = new FullScreenQuad(this.temporalMaterial);
+    this.copyMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, uniforms: { tInput: { value: null } },
+      vertexShader, fragmentShader: copyFragmentShader,
+      depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    this.copyQuad = new FullScreenQuad(this.copyMaterial);
   }
 
   /** Synchronizes aerial scattering with the active atmospheric sun without per-frame allocations. */
@@ -331,12 +440,28 @@ export class VolumetricFogPass extends Pass {
   }
 
   get currentSampleCount(): number { return this.settings.samples; }
+  get currentHistoryWeight(): number { return this.historyWeight; }
+  get hasValidHistory(): boolean { return this.historyIsValid; }
 
   setQuality(quality: 'mobile' | 'balanced' | 'high'): void {
+    if (quality !== 'mobile' && quality !== 'balanced' && quality !== 'high') throw new RangeError('Unknown volumetric quality profile.');
     const samples = quality === 'high' ? 48 : quality === 'balanced' ? 24 : 12;
+    const historyWeight = quality === 'high' ? 0.9 : quality === 'balanced' ? 0.84 : 0.68;
+    if (samples !== this.settings.samples || historyWeight !== this.historyWeight) this.invalidateHistory();
     this.settings.samples = samples;
+    this.historyWeight = historyWeight;
     this.material.uniforms.uSampleCount.value = samples;
+    this.temporalMaterial.uniforms.uHistoryWeight.value = historyWeight;
   }
+
+  setHistoryWeight(weight: number): void {
+    if (!Number.isFinite(weight) || weight < 0 || weight > 0.94) throw new RangeError('Volumetric history weight must be in [0, 0.94].');
+    if (weight !== this.historyWeight) this.invalidateHistory();
+    this.historyWeight = weight;
+    this.temporalMaterial.uniforms.uHistoryWeight.value = weight;
+  }
+
+  invalidateHistory(): void { this.historyIsValid = false; }
 
   /** Adjusts ray-march work under the shared frame budget. */
   setBudgetSamples(samples: number): void {
@@ -363,6 +488,8 @@ export class VolumetricFogPass extends Pass {
     this.material.uniforms.uMaxDistance.value = next.maxDistance;
     this.material.uniforms.uAnisotropy.value = next.anisotropy;
     this.material.uniforms.uSampleCount.value = next.samples;
+    this.temporalMaterial.uniforms.uMaxDistance.value = next.maxDistance;
+    this.invalidateHistory();
   }
 
   get currentSettings(): VolumetricFogSettings {
@@ -375,7 +502,28 @@ export class VolumetricFogPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    this.material.uniforms.uResolution.value.set(Math.max(1, width), Math.max(1, height));
+    const nextWidth = Math.max(1, Math.floor(width));
+    const nextHeight = Math.max(1, Math.floor(height));
+    this.material.uniforms.uResolution.value.set(nextWidth, nextHeight);
+    if (nextWidth === this.width && nextHeight === this.height) return;
+    this.historyTargets?.[0].dispose();
+    this.historyTargets?.[1].dispose();
+    const createHistory = (name: string): THREE.WebGLRenderTarget => {
+      const target = new THREE.WebGLRenderTarget(nextWidth, nextHeight, {
+        count: 2, format: THREE.RGBAFormat, type: THREE.HalfFloatType,
+        minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+        depthBuffer: false, stencilBuffer: false,
+      });
+      target.textures[0].name = name + ' Fog Radiance';
+      target.textures[1].name = name + ' Previous View Depth';
+      target.textures.forEach(texture => { texture.colorSpace = THREE.NoColorSpace; });
+      return target;
+    };
+    this.historyTargets = [createHistory('Aether Volumetric History A'), createHistory('Aether Volumetric History B')];
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.historyReadIndex = 0;
+    this.invalidateHistory();
   }
 
   override render(
@@ -396,10 +544,46 @@ export class VolumetricFogPass extends Pass {
     this.material.uniforms.uView.value.copy(this.camera.matrixWorldInverse);
     this.updateVolumetricLighting();
     this.material.uniforms.uFrameIndex.value = this.frameIndex++ % 4096;
-
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.temporalMaterial.uniforms.tDepth.value = depthTexture;
+    this.temporalMaterial.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
+    this.temporalMaterial.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
+    this.temporalMaterial.uniforms.uView.value.copy(this.camera.matrixWorldInverse);
+    this.temporalMaterial.uniforms.uPreviousView.value.copy(this.previousView);
+    this.temporalMaterial.uniforms.uPreviousViewProjection.value.copy(this.previousViewProjection);
+    this.temporalMaterial.uniforms.uMaxDistance.value = this.settings.maxDistance;
+    const cameraPosition = this.camera.getWorldPosition(this.cameraPositionScratch);
+    this.camera.getWorldQuaternion(this.cameraQuaternionScratch);
+    if (this.historyIsValid) {
+      const moved = cameraPosition.distanceTo(this.previousCameraPosition);
+      const rotated = this.cameraQuaternionScratch.angleTo(this.previousCameraQuaternion);
+      if (moved > 8 || rotated > 0.75 || !this.previousProjection.equals(this.camera.projectionMatrix)) this.invalidateHistory();
+    }
+    this.temporalMaterial.uniforms.uHistoryValid.value = this.historyIsValid ? 1 : 0;
+    if (!this.historyTargets) this.setSize(readBuffer.width, readBuffer.height);
+    const readIndex = this.historyReadIndex;
+    const writeIndex = 1 - readIndex;
+    const historyRead = this.historyTargets![readIndex];
+    const historyWrite = this.historyTargets![writeIndex];
+    renderer.setRenderTarget(writeBuffer);
     if (this.clear) renderer.clear();
     this.quad.render(renderer);
+    this.temporalMaterial.uniforms.tCurrentFog.value = writeBuffer.texture;
+    this.temporalMaterial.uniforms.tHistoryFog.value = historyRead.textures[0];
+    this.temporalMaterial.uniforms.tHistoryDepth.value = historyRead.textures[1];
+    renderer.setRenderTarget(historyWrite);
+    renderer.clear(true, false, false);
+    this.temporalQuad.render(renderer);
+    this.copyMaterial.uniforms.tInput.value = historyWrite.textures[0];
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    if (this.clear) renderer.clear();
+    this.copyQuad.render(renderer);
+    this.historyReadIndex = writeIndex;
+    this.historyIsValid = true;
+    this.previousView.copy(this.camera.matrixWorldInverse);
+    this.previousViewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.previousCameraPosition.copy(cameraPosition);
+    this.previousCameraQuaternion.copy(this.cameraQuaternionScratch);
+    this.previousProjection.copy(this.camera.projectionMatrix);
   }
 
   private updateVolumetricLighting(): void {
@@ -574,7 +758,14 @@ export class VolumetricFogPass extends Pass {
   override dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.historyTargets?.[0].dispose();
+    this.historyTargets?.[1].dispose();
+    this.historyTargets = null;
     this.material.dispose();
     this.quad.dispose();
+    this.temporalMaterial.dispose();
+    this.temporalQuad.dispose();
+    this.copyMaterial.dispose();
+    this.copyQuad.dispose();
   }
 }
