@@ -15,7 +15,7 @@ This document compares the two renderer implementations in this repository. It i
 | Atmosphere | Calibrated Rayleigh/Mie LUT and cloud field | SkyMesh Rayleigh/Mie atmosphere and procedural clouds | Partial: different atmosphere models and calibration |
 | Volumetric fog | Depth-aware screen-space ray march, HG phase, local point/spot contribution, directional shadow sampling, temporal reprojection/depth rejection/neighborhood clipping | Depth-clipped VolumeNodeMaterial ray march, height density, phase-weighted directional scattering, Bayer dithering and downsampled blur | Partial: no temporal volume history, shadow injection or local-light shadow atlas on WebGPU |
 | Foliage | GPU culling, wind deformation, thickness-map transmission/SSS and per-light scattering | TSL wind deformation reused by shadow positions; approximate thickness/absorption lobe | Partial: no wind motion-vector parity, full thickness-map/BSSRDF or per-light scattering parity |
-| GPU vegetation | WebGL instanced/culling path | Native GPU compaction and indirect-draw infrastructure exists; production scene-path integration remains incomplete | Partial |
+| GPU-driven drawing | WebGL instanced/culling path | Native GPU compaction plus Three.js r187 MeshletDrawingPipeline for supported opaque meshes/instanced batches; unsupported foliage/materials use the standard fallback | Partial: full foliage-path parity remains |
 | Post-processing | EffectComposer/deferred graph, SSR, GTAO, bloom, output/tone mapping, adaptive resolution | TSL RenderPipeline, SSGI, GTAO, SSR, TAA, bloom, tone mapping and adaptive resolution | Partial: different temporal and pass implementations |
 | Editor/backend lifecycle | Mature WebGL canvas lifecycle and resource cleanup | WebGPU renderer creation, resize, rendering and disposal; device-loss recovery and full resource recreation remain | Partial |
 
@@ -53,7 +53,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 ### E. Pipeline, editor and GPU integration
 - [x] WebGPU renderer path and editor backend selection.
 - [x] Scene MRT, TAA, bloom and adaptive render scale.
-- [ ] Connect GPU compaction/indirect drawing to the actual Three.js scene render path.
+- [x] Connect Three.js r187 MeshletDrawingPipeline to the production WebGPU scene path for supported opaque meshes and instanced batches; unsupported foliage/materials retain the standard fallback.
 - [ ] Device-loss recovery, GPU resource recreation and idempotent teardown across both paths.
 - [ ] Explicit unsupported-material fallback that preserves the WebGL path without silently dropping custom shader behavior.
 
