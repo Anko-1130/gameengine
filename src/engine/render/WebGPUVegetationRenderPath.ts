@@ -240,6 +240,115 @@ function extractDeformation(mesh: THREE.InstancedMesh): Float32Array {
   ]);
 }
 
+interface GPUVegetationTextureResource {
+  texture: GPUTextureLike;
+  sampler: unknown;
+}
+
+function textureAddressMode(wrap: THREE.Wrapping): 'clamp-to-edge' | 'repeat' | 'mirror-repeat' {
+  if (wrap === THREE.RepeatWrapping) return 'repeat';
+  if (wrap === THREE.MirroredRepeatWrapping) return 'mirror-repeat';
+  return 'clamp-to-edge';
+}
+
+function textureFilter(filter: THREE.MinificationTextureFilter | THREE.MagnificationTextureFilter): 'nearest' | 'linear' {
+  return filter === THREE.NearestFilter ||
+    filter === THREE.NearestMipmapNearestFilter ||
+    filter === THREE.NearestMipmapLinearFilter
+    ? 'nearest'
+    : 'linear';
+}
+
+/** Uploads a single-level RGBA8 image or DataTexture and builds its sampler. */
+function createVegetationTextureResource(
+  device: GPUDeviceLike,
+  source: THREE.Texture,
+  label: string,
+): GPUVegetationTextureResource {
+  if (!device.createTexture || !device.createSampler) {
+    throw new Error('This WebGPU device contract does not expose texture and sampler creation.');
+  }
+  const image = source.image as {
+    width?: number;
+    height?: number;
+    data?: ArrayBufferView;
+  } | undefined;
+  const width = image?.width ?? 0;
+  const height = image?.height ?? 0;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new Error('Vegetation texture image dimensions are invalid.');
+  }
+  const maxDimension = device.limits?.maxTextureDimension2D;
+  if (maxDimension !== undefined && (width > maxDimension || height > maxDimension)) {
+    throw new RangeError('Vegetation texture exceeds this WebGPU device texture-size limit.');
+  }
+
+  const srgb = source.colorSpace === THREE.SRGBColorSpace;
+  const texture = device.createTexture({
+    label,
+    size: { width, height, depthOrArrayLayers: 1 },
+    format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
+    usage: 6,
+    mipLevelCount: 1,
+  });
+
+  try {
+    if (image?.data) {
+      if (source.format !== THREE.RGBAFormat || source.type !== THREE.UnsignedByteType ||
+          (!(image.data instanceof Uint8Array) && !(image.data instanceof Uint8ClampedArray))) {
+        throw new Error('Native vegetation DataTextures currently require unsigned-byte RGBA pixels.');
+      }
+      const pixels = image.data as Uint8Array | Uint8ClampedArray;
+      const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+      const padded = new Uint8Array(bytesPerRow * height);
+      for (let y = 0; y < height; y++) {
+        const sourceY = source.flipY ? height - 1 - y : y;
+        const sourceStart = sourceY * width * 4;
+        padded.set(pixels.subarray(sourceStart, sourceStart + width * 4), y * bytesPerRow);
+      }
+      if (!device.queue.writeTexture) {
+        throw new Error('WebGPU queue.writeTexture is required for DataTexture vegetation maps.');
+      }
+      device.queue.writeTexture(
+        { texture },
+        padded,
+        { offset: 0, bytesPerRow, rowsPerImage: height },
+        { width, height, depthOrArrayLayers: 1 },
+      );
+    } else {
+      if (!device.queue.copyExternalImageToTexture) {
+        throw new Error('WebGPU queue.copyExternalImageToTexture is required for image-backed vegetation maps.');
+      }
+      device.queue.copyExternalImageToTexture(
+        { source: image },
+        {
+          texture,
+          flipY: source.flipY,
+          premultipliedAlpha: source.premultiplyAlpha,
+          ...(srgb ? { colorSpace: 'srgb' as const } : {}),
+        },
+        { width, height, depthOrArrayLayers: 1 },
+      );
+    }
+
+    const sampler = device.createSampler({
+      addressModeU: textureAddressMode(source.wrapS),
+      addressModeV: textureAddressMode(source.wrapT),
+      magFilter: textureFilter(source.magFilter),
+      minFilter: textureFilter(source.minFilter),
+      // This upload currently creates one mip level; clamp LOD to avoid sampling
+      // nonexistent mips even when the source Three.js texture requests mipmaps.
+      mipmapFilter: 'nearest',
+      lodMinClamp: 0,
+      lodMaxClamp: 0,
+    });
+    return { texture, sampler };
+  } catch (error) {
+    texture.destroy();
+    throw error;
+  }
+}
+
 function conservativeMaxScale(matrix: THREE.Matrix4): number {
   const e = matrix.elements;
   const c0 = new THREE.Vector3(e[0], e[1], e[2]);
