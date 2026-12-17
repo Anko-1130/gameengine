@@ -33,6 +33,7 @@ export class WebGPUSceneCanvasRenderer {
   private readonly proxyScene = new Scene('AETHER WebGPU Scene');
   private readonly proxyEntities = new Map<number, Entity>();
   private readonly slots = new Map<string, RenderableSlot>();
+  private readonly bridgeUnsupportedReasons = new Map<string, string>();
   private disposed = false;
 
   private constructor(host: WebGPUVegetationCanvasRenderer) {
@@ -52,7 +53,7 @@ export class WebGPUSceneCanvasRenderer {
   }
 
   get unsupportedReasons(): ReadonlyMap<string, string> {
-    return this.host.system.unsupportedReasons;
+    return new Map([...this.host.system.unsupportedReasons, ...this.bridgeUnsupportedReasons]);
   }
 
   get capabilities(): Readonly<{
@@ -108,6 +109,7 @@ export class WebGPUSceneCanvasRenderer {
     this.proxyScene.dispose();
     this.proxyEntities.clear();
     this.slots.clear();
+    this.bridgeUnsupportedReasons.clear();
   }
 
   private syncScene(source: Scene, camera: THREE.Camera): void {
@@ -266,13 +268,18 @@ export class WebGPUSceneCanvasRenderer {
       slot = undefined;
     }
     if (!slot) {
-      const entity = this.proxyScene.createEntity(key);
-      entity.add(new Transform());
-      this.proxyScene.setParent(entity.id, owner.id);
-      const component = this.cloneLod(sourceLod);
-      entity.add(component);
-      slot = { source, entity, component };
-      this.slots.set(key, slot);
+      try {
+        const entity = this.proxyScene.createEntity(key);
+        entity.add(new Transform());
+        this.proxyScene.setParent(entity.id, owner.id);
+        const component = this.cloneLod(sourceLod);
+        entity.add(component);
+        slot = { source, entity, component };
+        this.slots.set(key, slot);
+        this.bridgeUnsupportedReasons.delete(key);
+      } catch (error) {
+        this.bridgeUnsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
+      }
     }
   }
 
@@ -284,6 +291,7 @@ export class WebGPUSceneCanvasRenderer {
       slot = undefined;
     }
     if (!slot) {
+      try {
       source.object.updateWorldMatrix(true, true);
       const lod = new THREE.LOD();
       const group = new THREE.Group();
@@ -309,6 +317,10 @@ export class WebGPUSceneCanvasRenderer {
       entity.add(component);
       slot = { source, entity, component };
       this.slots.set(key, slot);
+      this.bridgeUnsupportedReasons.delete(key);
+      } catch (error) {
+        this.bridgeUnsupportedReasons.set(key, error instanceof Error ? error.message : String(error));
+      }
     }
   }
 
@@ -341,6 +353,12 @@ export class WebGPUSceneCanvasRenderer {
   }
 
   private makeSingleInstanceMesh(source: THREE.Mesh): THREE.InstancedMesh {
+    if ((source as THREE.SkinnedMesh).isSkinnedMesh) {
+      throw new Error('Skinned meshes require a native WebGPU skinning pipeline and are not flattened into static geometry.');
+    }
+    if (source.geometry.morphAttributes && Object.values(source.geometry.morphAttributes).some(attributes => attributes.length > 0)) {
+      throw new Error('Morph-target meshes require native WebGPU morph evaluation and cannot be flattened into static geometry.');
+    }
     const mesh = new THREE.InstancedMesh(source.geometry, source.material, 1);
     mesh.count = 1;
     mesh.setMatrixAt(0, new THREE.Matrix4());
@@ -365,6 +383,7 @@ export class WebGPUSceneCanvasRenderer {
       this.proxyScene.destroyEntity(slot.entity.id);
       this.slots.delete(key);
     }
+    this.bridgeUnsupportedReasons.delete(key);
   }
 
   private assertLive(): void {
