@@ -1325,17 +1325,9 @@ export class WebGPUEngineRenderer {
     if (affectedBounds.isEmpty()) return 0;
     const invalidated = bounds
       ? volume.clearProbes(affectedBounds)
-      : this.clearAllGIProbes(volume);
+      : volume.clearAllProbes();
     if (invalidated > 0) this.setGIProbeVolume(volume, true);
     return invalidated;
-  }
-
-  private clearAllGIProbes(volume: GIProbeVolume): number {
-    let count = 0;
-    for (let index = 0; index < volume.probeCount; index++) {
-      if (volume.clearProbe(index)) count++;
-    }
-    return count;
   }
 
   /** Exports a fully captured WebGPU probe volume using the shared portable GI bake format. */
