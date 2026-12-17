@@ -215,6 +215,7 @@ export class WebGPUEngineRenderer {
   });
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
+  private readonly secondBouncePass: ReturnType<typeof ssgi>;
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
@@ -431,6 +432,25 @@ export class WebGPUEngineRenderer {
     this.giPass.aoIntensity.value = 1.05;
     this.giPass.useTemporalFiltering = true;
 
+    // A second, lower-cost SSGI pass samples a scene buffer that already
+    // contains first-bounce diffuse radiance. This lets the second pass
+    // transport that energy to other visible surfaces instead of merely
+    // multiplying the first-bounce result by a scalar.
+    const firstBounceScene = vec4(
+      sceneColor.rgb.add(
+        this.scenePass.getTextureNode('diffuseColor').rgb.mul(this.giPass.getGINode().rgb),
+      ),
+      sceneColor.a,
+    );
+    this.secondBouncePass = ssgi(firstBounceScene, sceneDepth, sceneNormal, this.camera);
+    this.secondBouncePass.resolutionScale = 0.5;
+    this.secondBouncePass.sliceCount.value = 1;
+    this.secondBouncePass.stepCount.value = 6;
+    this.secondBouncePass.radius.value = 8;
+    this.secondBouncePass.giIntensity.value = 2.2;
+    this.secondBouncePass.aoIntensity.value = 0;
+    this.secondBouncePass.useTemporalFiltering = true;
+
     this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
     this.gtaoPass.radius.value = 0.55;
     this.gtaoPass.samples.value = 16;
@@ -511,6 +531,7 @@ export class WebGPUEngineRenderer {
     this.quality = quality;
     this.giPass.stepCount.value = profiles[quality].giSteps;
     this.giPass.sliceCount.value = profiles[quality].giSlices;
+    this.secondBouncePass.stepCount.value = Math.max(4, Math.floor(profiles[quality].giSteps / 2));
     this.ssrPass.quality.value = profiles[quality].ssrQuality;
     this.volumeMaterial.steps = profiles[quality].fogSteps;
     this.volumetricPass.setResolutionScale(profiles[quality].fogScale);
@@ -645,6 +666,7 @@ export class WebGPUEngineRenderer {
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const giAo = this.giPass.getAONode();
     const rawGIColor = this.giPass.getGINode();
+    const rawSecondBounce = this.secondBouncePass.getGINode();
     // Edge-aware spatial denoising uses scene depth and normals. The final TRAA
     // below then accumulates the denoised GI with velocity reprojection,
     // disocclusion rejection and neighborhood variance clipping.
@@ -658,13 +680,21 @@ export class WebGPUEngineRenderer {
       sceneVelocity,
       this.camera,
     );
+    const secondBounceDenoised: any = denoise(rawSecondBounce, sceneDepth, sceneNormal, this.camera);
+    const temporallyFilteredSecondBounce = traa(
+      vec4(secondBounceDenoised.rgb, sceneColor.a),
+      sceneDepth,
+      sceneVelocity,
+      this.camera,
+    );
+    const totalDiffuseGI = temporallyFilteredGI.rgb.add(temporallyFilteredSecondBounce.rgb.mul(0.35));
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
     const base = this.deferredEnabled
       ? vec4(
           add(sceneColor.rgb.mul(combinedAo),
-            sceneDiffuse.rgb.mul(temporallyFilteredGI.rgb)),
+            sceneDiffuse.rgb.mul(totalDiffuseGI)),
           sceneColor.a,
         )
       : this.gtaoEnabled
@@ -1637,6 +1667,7 @@ export class WebGPUEngineRenderer {
     this.sky.material.dispose();
     this.atmosphereScatteringLut.dispose();
     this.giPass.dispose();
+    this.secondBouncePass.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
