@@ -2,7 +2,7 @@
 
 This roadmap uses Unity HDRP as a comparison target, not as an engine dependency. Aether remains an independent renderer.
 
-Status: PR #37 (native WebGPU ECS/vegetation bridge and shared single-submit frame graph), PR #40 (Three.js r187 WebGPURenderer/TSL editor path), and PR #43 (local reflection probes with GGX PMREM blending and box projection) are merged. The WebGL2 renderer remains the reference/compatibility path for effects and materials not yet ported. Hardware image/performance validation is intentionally tracked separately from implementation completion.
+Status: PR #37, PR #40, PR #43 and PR #44 are merged. PR #45 now carries the A–E implementation tranche: production-scene TSL vegetation compaction/indirect drawing, second-bounce and independently accumulated GI/SSR, per-light PCSS, local volumetric/folliage lighting, cloud-shadowed volumetrics, and cancellable WebGPU device recovery. Remaining items are explicitly listed below. WebGL2 remains the reference/compatibility path. Hardware image/performance validation is intentionally outside implementation completion.
 
 ## Implemented graphics baseline (WebGL2)
 
@@ -20,28 +20,28 @@ The new renderer uses Three.js r187 `WebGPURenderer`, TSL node materials, and `R
 
 Implemented in this path:
 - Scene MRT outputs for color, diffuse, packed normals, metal/roughness, and motion vectors.
-- Screen-space GI, GTAO, SSR, temporal reprojection AA, and bloom in a single TSL pipeline.
-- Four practical CSM cascades with cross-fade, using a 2K per-cascade upper bound to keep depth-buffer memory controlled (mobile profile can use 1K).
+- Screen-space GI with a first-bounce pass and a reduced-resolution second diffuse bounce, GI/SSR-specific temporal resolves using velocity reprojection, GTAO, SSR, final temporal AA, and bloom in the TSL pipeline.
+- Four practical CSM cascades with cross-fade and bounded PCSS blocker/filtering on each lazily-created cascade shadow; cast-shadow spotlights receive independent native shadow maps and per-light PCSS configuration.
 - Runtime SH irradiance probe volumes: 9-coefficient L2 SH, 8-corner trilinear interpolation, availability masks, scalar visibility, bent-normal leak reduction, automatic one-capture-per-frame population, asynchronous cubemap readback, and environment/local probe capture. The editor automatically creates and populates a probe volume when this backend reports support.
 - Local specular reflection probes: backend-native cubemap targets, budgeted round-robin capture, common GGX PMREM prefiltering, up to two local probe blends with global environment fallback, spherical influence weighting and box-projected reflection directions.
-- Height-aware volumetric fog using a depth-clipped VolumeNodeMaterial ray march, Bayer dithering, a downsampled/blurred volume pass, and adjustable density, base height, falloff, anisotropy and sample count. The editor exposes a VOLUMETRICS toggle.
-- Rayleigh/Mie SkyMesh atmosphere with procedural clouds and HDR environment loading.
-- Instanced foliage deformation in TSL, with the same deformation expression used for the shadow position. Thickness/absorption-based leaf transmission is approximated through a directional emissive lobe. This is not a full BSSRDF port.
+- Height-aware volumetric fog using a depth-clipped VolumeNodeMaterial ray march, Bayer dithering, a downsampled/blurred volume pass, directional CSM visibility, advected cloud transmittance, local point/spot light scattering and depth/velocity temporal reprojection. Local volumetric lights are not yet individually shadowed. The editor exposes a VOLUMETRICS toggle.
+- Rayleigh/Mie SkyMesh atmosphere with procedural clouds, calibrated Rayleigh/Mie LUT blending and HDR environment loading.
+- Instanced foliage deformation in TSL, previous-frame wind-deformed vertex positions, thickness-map absorption/transmission and point/spot as well as sun-driven scattering. This remains a thin-sheet approximation rather than a full BSSRDF.
 - Adaptive render-scale control and explicit capability reporting for unsupported effects.
 
 ## Remaining WebGPU parity gaps
 
-| Area | WebGPU status | Remaining work |
+| Area | Integrated in PR #45 | Remaining implementation work |
 | --- | --- | --- |
-| GI | SSGI plus runtime SH probe-volume interpolation/capture and environment irradiance capture are integrated | Persistent WebGPU bake import/export UI, dynamic invalidation/re-capture policy, world-space higher-order transport |
-| Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, dithering and downsampled blur | CSM/PCSS shadow sampling, local-light shadow atlas, dedicated temporal depth history/reprojection, volumetric cloud/lighting coupling |
-| Reflections | SSR/global HDR and local probes with GGX PMREM blending and box projection are integrated | Temporal specular filtering; rotated oriented boxes are not supported by the current world-axis-aligned projection |
-| Atmosphere | SkyMesh Rayleigh/Mie sky and procedural clouds are integrated | Port the calibrated WebGL atmosphere LUT and matching cloud/shadow coupling and horizon/sun transitions |
-| Foliage | TSL wind deformation and approximate thickness-based transmission; shadow deformation follows the same bend | Wind motion-vector parity, full thickness-map/BSSRDF response, per-light scattering parity, connect GPU compaction/indirect draw to the production Three.js scene path |
-| Shadows | Four practical CSM cascades with cross-fade are integrated | PCSS/contact-hardening, spot-light shadow atlas, volumetric shadow sampling |
-| Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
-| GPU architecture | PR #37's standalone native WebGPU vegetation/frame-graph path is merged; PR #40 uses Three.js WebGPU render pipeline | Unify GPU compaction/indirect drawing with the Three.js scene path; resource lifetime, device-loss recovery, and cross-backend parity |
-| Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |
+| Shadows | Four CSM cascades with PCSS installed after cascade cloning, per-spotlight maps/projection matrices and Three.js native shadow-pass integration | Automated shader-level tests for blocker search, cascade edges and reversed depth; cloud shadow currently modulates directional volumetric scattering only |
+| SSGI/GI | First bounce, reduced-resolution second diffuse bounce sampling first-bounce radiance, spatial denoise, independent GI history, SH probes, progressive capture, portable bake export/restore and bounded invalidation/recapture | More deterministic temporal rejection and probe capture/resource-lifetime tests; quality tuning against WebGL reference scenes |
+| Reflections | SSR has its own velocity-reprojected temporal resolve; local GGX PMREM probes and box projection, plus final beauty TRAA | Dedicated history/rejection for local-probe specular (currently resolved through beauty history); automated probe refresh/removal/disposal coverage |
+| Atmosphere | SkyMesh with calibrated Rayleigh/Mie LUT interpolation and native procedural clouds | Cloud transmittance currently modulates volumetric directional scattering only; opaque-surface cloud shadows and sun-disc/horizon exposure calibration remain |
+| Volumetrics | Depth-clipped height fog, directional CSM visibility, cloud transmittance, local point/spot scattering and velocity/depth temporal resolve | Cloud transmittance modulation for local-light volumetric shadows and additional explicit temporal-history rejection controls |
+| Foliage | TSL wind, previous vertex positions for velocity, thickness-map transmission and per-light scattering; GPU-compacted instance matrices/colors | Full BSSRDF/profile parity; more renderer-level velocity attribute tests and supported multi-material/custom-geometry fallbacks |
+| GPU architecture | TSL compute compaction, storage instancing buffers and indexed indirect draw are connected to the actual Three.js WebGPU scene path; output participates in regular depth, shadow, G-buffer and velocity passes | Extend batching beyond single-material InstancedMesh vegetation and add automated renderer-level resource lifetime coverage |
+| Editor/device lifecycle | Device loss callback, serialized/cancellable recovery, async disposal, scene/settings/HDR/GI restoration; recovery-gate tests | End-to-end renderer GPU-resource recreation and repeated device-loss/disposal tests |
+| Materials | Standard/physical material conversion and WebGL2 fallback for unsupported native paths | Full custom GLSL/physical shader feature parity and comprehensive editor fallback tests |
 
 ## Compatibility and preservation rules
 

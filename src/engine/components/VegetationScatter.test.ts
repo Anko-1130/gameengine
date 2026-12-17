@@ -6,13 +6,14 @@ describe('VegetationScatter foliage shading', () => {
   it('creates an owned double-sided foliage material without mutating the source material', () => {
     const geometry = new THREE.PlaneGeometry(1, 1);
     const sourceMaterial = new THREE.MeshStandardMaterial({ color: 0x4b8b36 });
+    const thicknessMap = new THREE.DataTexture(new Uint8Array([128]), 1, 1);
     const batch = VegetationScatter.create(geometry, sourceMaterial, {
       count: 4,
       areaX: 4,
       areaZ: 4,
       heightAt: () => 0,
       gpuCulling: true,
-      foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4, transmissionWrap: 0.35, thicknessMap: new THREE.DataTexture(new Uint8Array([128]), 1, 1), absorptionColor: '#789b55', scatteringPower: 2.2 },
+      foliage: { transmissionStrength: 0.8, transmissionColor: '#b7e58a', thickness: 0.4, transmissionWrap: 0.35, thicknessMap, absorptionColor: '#789b55', scatteringPower: 2.2 },
     });
     const material = batch.mesh.material as THREE.MeshStandardMaterial;
     expect(material).not.toBe(sourceMaterial);
@@ -20,6 +21,13 @@ describe('VegetationScatter foliage shading', () => {
     expect(material.defines?.AETHER_FOLIAGE_SSS).toBe('');
     expect(sourceMaterial.side).toBe(THREE.FrontSide);
     expect(batch.mesh.customDepthMaterial?.side).toBe(THREE.DoubleSide);
+    const nativeMetadata = batch.mesh.userData.aetherNativeVegetation as {
+      supported: boolean;
+      foliage?: { thicknessMap: THREE.Texture | null; thicknessMapUnsupported: boolean };
+    };
+    expect(nativeMetadata.supported).toBe(true);
+    expect(nativeMetadata.foliage?.thicknessMap).toBe(thicknessMap);
+    expect(nativeMetadata.foliage?.thicknessMapUnsupported).toBe(false);
 
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
@@ -45,6 +53,7 @@ describe('VegetationScatter foliage shading', () => {
     batch.dispose();
     geometry.dispose();
     sourceMaterial.dispose();
+    thicknessMap.dispose();
   });
 
   it('keeps wind deformation, shadow deformation, and foliage scattering composed together', () => {

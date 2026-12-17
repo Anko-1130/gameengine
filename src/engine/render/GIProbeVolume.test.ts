@@ -41,6 +41,50 @@ describe('GIProbeVolume', () => {
     expect(() => volume.getInterpolationWeights(new THREE.Vector3(1, 1, 1))).toThrow();
   });
 
+  it('invalidates only probes whose capture regions overlap dynamic bounds', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 2, captureRadius: 1.25 });
+    for (let index = 0; index < volume.probeCount; index++) {
+      const probe = new THREE.LightProbe();
+      probe.sh.coefficients[0].set(1, 0.5, 0.25);
+      volume.setProbe(index, probe, { visibility: 0.4, bentNormal: new THREE.Vector3(1, 0, 0) });
+    }
+    expect(volume.isComplete).toBe(true);
+    const initialRevision = volume.getProbeRevision(0);
+    const cleared = volume.clearProbes(new THREE.Box3(
+      new THREE.Vector3(-0.1, -0.1, -0.1),
+      new THREE.Vector3(0.1, 0.1, 0.1),
+    ));
+    expect(cleared).toBeGreaterThan(0);
+    expect(volume.getProbeRevision(0)).toBeGreaterThan(initialRevision);
+    expect(volume.readyProbeCount).toBe(volume.probeCount - cleared);
+    const firstProbe = volume.probePositions.findIndex(position => position.toArray().every(value => value === 0));
+    expect(volume.hasProbe(firstProbe)).toBe(false);
+    const sh = volume.shTexture.image.data as Float32Array;
+    expect(Array.from(sh.slice(firstProbe * 36, (firstProbe + 1) * 36)).every(value => value === 0)).toBe(true);
+    const occlusion = volume.occlusionTexture.image.data as Float32Array;
+    expect(occlusion[firstProbe * 8 + 7]).toBe(0);
+    expect(occlusion[firstProbe * 8 + 3]).toBe(1);
+    expect(volume.clearProbe(firstProbe)).toBe(false);
+    expect(() => volume.clearProbes(new THREE.Box3())).toThrow(RangeError);
+    volume.dispose();
+  });
+
+  it('clears the full volume in one logical operation and remains safe when repeated', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 2 });
+    for (let index = 0; index < volume.probeCount; index++) {
+      volume.setProbe(index, new THREE.LightProbe(), { visibility: 0.35 });
+    }
+    expect(volume.clearAllProbes()).toBe(volume.probeCount);
+    expect(volume.readyProbeCount).toBe(0);
+    expect(volume.clearAllProbes()).toBe(0);
+    const visibility = volume.occlusionTexture.image.data as Float32Array;
+    for (let index = 0; index < volume.probeCount; index++) {
+      expect(visibility[index * 8 + 3]).toBe(1);
+      expect(visibility[index * 8 + 7]).toBe(0);
+    }
+    volume.dispose();
+  });
+
   it('estimates visibility and bent normals from surrounding geometry', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3 });
     const wall = new THREE.Mesh(

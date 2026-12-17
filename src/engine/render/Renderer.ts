@@ -32,6 +32,7 @@ import { GICaptureScheduler } from './GICaptureScheduler';
 import { GIProbeVolume } from './GIProbeVolume';
 import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
 import { RadianceBudgetGovernor, type RadianceBudgetPlan } from './RadianceBudgetGovernor';
+import { DynamicSceneChangeTracker } from './DynamicSceneChangeTracker';
 
 export type RenderQuality = 'mobile' | 'balanced' | 'high';
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -90,6 +91,7 @@ export class EngineRenderer {
   private lastAtmosphereCaptureTime = 0;
   private atmosphereCapturePending = false;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly dynamicSceneChanges = new DynamicSceneChangeTracker();
   private readonly visualRoots = new Map<number, THREE.Group>();
   private readonly visualSources = new Map<number, MeshComponent | Object3DComponent | InstancedMeshComponent | LODComponent | TerrainComponent | undefined>();
   private selectedId: number | null = null;
@@ -594,9 +596,26 @@ export class EngineRenderer {
    * vegetation-wind motion paths. This conservatively invalidates temporal GI
    * history for custom deformation without a registered previous-frame state.
    */
-  notifyDynamicObjectsMoved(): void {
+  notifyDynamicObjectsMoved(bounds?: THREE.Box3): number {
     this.deferredSSGIPass.invalidateHistory();
     this.dynamicChangePulse = 1;
+    const affectedBounds = bounds && !bounds.isEmpty() ? bounds : undefined;
+    for (const entry of this.reflectionProbes.values()) {
+      const extents = entry.probe.boxHalfExtents ??
+        new THREE.Vector3(entry.probe.influenceRadius, entry.probe.influenceRadius, entry.probe.influenceRadius);
+      const probeBounds = new THREE.Box3().setFromCenterAndSize(
+        entry.probe.position,
+        extents.clone().multiplyScalar(2),
+      );
+      if (!affectedBounds || probeBounds.intersectsBox(affectedBounds)) entry.probe.markDirty();
+    }
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) return 0;
+    const invalidated = affectedBounds
+      ? volume.clearProbes(affectedBounds)
+      : volume.clearAllProbes();
+    if (invalidated > 0) this.setGIProbeVolume(volume, true);
+    return invalidated;
   }
 
   setGTAOEnabled(enabled: boolean): void {
@@ -691,12 +710,19 @@ export class EngineRenderer {
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
       const position = volume.getProbePosition(index);
+      const captureRevision = volume.getProbeRevision(index);
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (!probe) return;
           // A capture may finish after its volume was replaced or disposed.
           // Do not leave that now-unowned probe in the scene as a local probe.
           if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
+          }
+          // A scene change during capture invalidates this result. A fresh capture
+          // was queued by the invalidation path, so never overwrite its revision.
+          if (volume.getProbeRevision(index) !== captureRevision) {
             this.world.remove(probe);
             return;
           }
@@ -844,6 +870,10 @@ export class EngineRenderer {
         this.world.add(object);
       }
     }
+
+    this.world.updateMatrixWorld(true);
+    const changedBounds = this.dynamicSceneChanges.update(this.objects);
+    if (changedBounds) this.notifyDynamicObjectsMoved(changedBounds.isEmpty() ? undefined : changedBounds);
 
     const liveProbeIds = new Set<number>();
     for (const entity of scene.entities.values()) {
@@ -1027,6 +1057,7 @@ export class EngineRenderer {
     this.pmrem.dispose();
     this.renderer.dispose();
     this.objects.clear();
+    this.dynamicSceneChanges.clear();
     this.visualRoots.clear();
     this.visualSources.clear();
     this.renderGraph.clear();

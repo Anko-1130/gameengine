@@ -8,6 +8,7 @@ import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import {
   add,
+  cameraPosition,
   diffuseColor,
   float,
   metalness,
@@ -37,8 +38,10 @@ import {
   velocity,
   reflectVector,
   pmremTexture,
+  uv,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -47,7 +50,6 @@ import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
 import {
   screenCoordinate,
-  cameraPosition,
   Fn,
 } from 'three/tsl';
 import type { VolumetricFogSettings } from './VolumetricFogPass';
@@ -67,6 +69,13 @@ import { GIProbeVolume } from './GIProbeVolume';
 import { ReflectionProbeComponent } from '../components/ReflectionProbeComponent';
 import { GICaptureScheduler } from './GICaptureScheduler';
 import { EnvironmentIrradiance } from './EnvironmentIrradiance';
+import { applyGIBakeAsset, createGIBakeAsset, type GIBakeAsset } from './GIBakeAsset';
+import { writePreviousFoliagePositions, type WebGPUFoliageWindSettings } from './WebGPUFoliageMotion';
+import { AtmosphereScatteringLut } from './AtmosphereScatteringLut';
+import { VolumetricCloudField } from './VolumetricCloudField';
+import { configureWebGPUSpotLightShadow, installPCSSOnCascadeShadows, PCSSShadowFilter } from './WebGPUShadowFilters';
+import { WebGPUIndirectVegetationBatch } from './WebGPUIndirectVegetationBatch';
+import { DynamicSceneChangeTracker } from './DynamicSceneChangeTracker';
 
 export interface WebGPURenderCapabilities {
   backend: 'webgpu';
@@ -79,8 +88,8 @@ export interface WebGPURenderCapabilities {
   supportsCascadedShadows: true;
   supportsAtmosphericSky: true;
   supportsVolumetricFog: true;
-  supportsVolumetricTemporalHistory: false;
-  supportsVolumetricShadowing: false;
+  supportsVolumetricTemporalHistory: true;
+  supportsVolumetricShadowing: true;
   supportsSpatialGIProbes: true;
   supportsGIProbeCapture: true;
   supportsLocalReflectionProbes: true;
@@ -105,14 +114,33 @@ interface NativeVegetationMetadata {
     transmissionWrap: number;
     absorptionColor: [number, number, number];
     scatteringPower: number;
+    thicknessMap: THREE.Texture | null;
     thicknessMapUnsupported: boolean;
   } | null;
+}
+
+interface FogLocalLightUniforms {
+  position: any;
+  direction: any;
+  color: any;
+  parameters: any;
+  isSpot: any;
+}
+
+interface WindMotionRecord {
+  geometry: THREE.BufferGeometry;
+  basePositions: Float32Array;
+  previousPositions: Float32Array;
+  wind: WebGPUFoliageWindSettings;
 }
 
 interface RenderableRecord {
   source: object;
   visualRoot: THREE.Group;
   materials: Map<THREE.Material, THREE.Material>;
+  ownedGeometries: Set<THREE.BufferGeometry>;
+  windMotion: WindMotionRecord[];
+  indirectVegetation: WebGPUIndirectVegetationBatch[];
 }
 
 /**
@@ -141,8 +169,8 @@ export class WebGPUEngineRenderer {
     supportsCascadedShadows: true,
     supportsAtmosphericSky: true,
     supportsVolumetricFog: true,
-    supportsVolumetricTemporalHistory: false,
-    supportsVolumetricShadowing: false,
+    supportsVolumetricTemporalHistory: true,
+    supportsVolumetricShadowing: true,
     supportsSpatialGIProbes: true,
     supportsGIProbeCapture: true,
     supportsLocalReflectionProbes: true,
@@ -151,6 +179,12 @@ export class WebGPUEngineRenderer {
   };
 
   private readonly sky: SkyMesh;
+  private readonly atmosphereScatteringLut = new AtmosphereScatteringLut({ width: 96, height: 32, sunSlices: 16 });
+  private readonly cloudShadowField = new VolumetricCloudField({
+    width: 32, height: 16, depth: 32, atlasColumns: 8, shadowResolution: 96, worldScale: 256,
+  });
+  private readonly cloudShadowStrength = uniform(0.68);
+  private readonly atmosphereAltitude = uniform(0.025);
   private readonly sun: THREE.DirectionalLight;
   private readonly csm: CSMShadowNode;
   private readonly pipeline: THREE.RenderPipeline;
@@ -172,6 +206,14 @@ export class WebGPUEngineRenderer {
   private readonly fogLightDirection = uniform(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightDirection.clone());
   private readonly fogLightColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.lightColor));
   private readonly fogAmbientColor = uniform(new THREE.Color(DEFAULT_VOLUMETRIC_FOG_SETTINGS.color));
+  private readonly foliageLocalLights: FogLocalLightUniforms[] = Array.from({ length: 4 }, () => ({
+    position: uniform(new THREE.Vector3()),
+    direction: uniform(new THREE.Vector3(0, -1, 0)),
+    color: uniform(new THREE.Color(0x000000)),
+    parameters: uniform(new THREE.Vector4(0, 0, 0, 0)),
+    isSpot: uniform(0),
+  }));
+
   private readonly volumetricLayer = 10;
   private fogSettings: VolumetricFogSettings = validateVolumetricFogSettings({
     ...DEFAULT_VOLUMETRIC_FOG_SETTINGS,
@@ -179,9 +221,11 @@ export class WebGPUEngineRenderer {
   });
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
+  private readonly secondBouncePass: ReturnType<typeof ssgi>;
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
+  private readonly dynamicSceneChanges = new DynamicSceneChangeTracker();
   private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
   private readonly reflectionProbePMREMs = new Map<number, THREE.CubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
@@ -212,6 +256,9 @@ export class WebGPUEngineRenderer {
   private readonly windTime = uniform(0);
   private readonly sunDirection = uniform(new THREE.Vector3(0, 1, 0));
   private elapsedSeconds = 0;
+  private deviceLossMessage: string | null = null;
+  private deviceLossHandler: ((message: string) => void) | null = null;
+  private rendererDisposePromise: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -219,6 +266,12 @@ export class WebGPUEngineRenderer {
     profile: RenderProfile,
   ) {
     this.renderer = renderer;
+    const defaultDeviceLostHandler = renderer.onDeviceLost;
+    renderer.onDeviceLost = info => {
+      this.deviceLossMessage = info.message || info.reason || 'Unknown WebGPU device loss';
+      defaultDeviceLostHandler.call(renderer, info);
+      this.deviceLossHandler?.(this.deviceLossMessage);
+    };
     this.pmrem = new THREE.PMREMGenerator(renderer);
     // EnvironmentIrradiance uses the renderer's common readback API. The
     // legacy WebGL type is only retained at the TS boundary; the runtime
@@ -271,7 +324,9 @@ export class WebGPUEngineRenderer {
     this.sun.shadow.camera.bottom = -100;
     this.sun.shadow.bias = -0.00004;
     this.sun.shadow.normalBias = 0.015;
+    (this.sun.shadow as THREE.DirectionalLight['shadow'] & { filterNode?: unknown }).filterNode = PCSSShadowFilter;
     this.csm = new CSMShadowNode(this.sun, { cascades: 4, maxFar: 180, mode: 'practical', lightMargin: 80 });
+    installPCSSOnCascadeShadows(this.csm as any);
     this.csm.fade = true;
     this.sun.shadow.shadowNode = this.csm;
     this.world.add(this.sun, this.sun.target);
@@ -285,6 +340,7 @@ export class WebGPUEngineRenderer {
     this.sky.cloudCoverage.value = 0.36;
     this.sky.cloudDensity.value = 0.42;
     this.sky.cloudElevation.value = 0.48;
+    this.attachCalibratedAtmosphereLut();
     this.world.add(this.sky);
     this.updateSkySun(35, 25);
 
@@ -314,7 +370,16 @@ export class WebGPUEngineRenderer {
       const rayDirection = positionRay.sub(cameraPosition).normalize();
       const directionalCosine = rayDirection.negate().dot(this.fogLightDirection).max(0);
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
-      const directional = this.fogLightColor.mul(phase).mul(0.75);
+      const cloudUv = positionRay.xz.div(this.cloudShadowField.worldScale).add(0.5);
+      const cloudTransmittance = mix(
+        float(1),
+        texture(this.cloudShadowField.shadowTexture).sample(cloudUv).r,
+        this.cloudShadowStrength,
+      );
+      const directional = this.fogLightColor.mul(phase).mul(0.75)
+        .mul((this.csm as any).r).mul(cloudTransmittance);
+      // VolumeNodeMaterial's VolumetricLightingModel contributes analytic point/spot
+      // lights here and applies their native LightShadow nodes when enabled.
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -331,7 +396,15 @@ export class WebGPUEngineRenderer {
     this.volumetricPass.setLayers(volumeLayers);
     this.volumetricPass.setResolutionScale(0.35);
     this.volumetricFogNode = gaussianBlur(this.volumetricPass, this.volumeBlurStrength);
-    this.sceneColorNode = this.scenePass.add(this.volumetricFogNode.mul(this.volumeIntensity));
+    // Reproject the low-resolution fog layer with the same depth/velocity history
+    // used by the beauty pass. The final TAA still resolves the combined image.
+    const temporallyFilteredFog = traa(
+      this.volumetricFogNode,
+      sceneDepth,
+      this.scenePass.getTextureNode('velocity'),
+      this.camera,
+    );
+    this.sceneColorNode = this.scenePass.add(temporallyFilteredFog.mul(this.volumeIntensity));
     const sceneColor = this.sceneColorNode;
     const sceneNormalPacked = this.scenePass.getTextureNode('normal');
     const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
@@ -344,6 +417,25 @@ export class WebGPUEngineRenderer {
     this.giPass.giIntensity.value = 8;
     this.giPass.aoIntensity.value = 1.05;
     this.giPass.useTemporalFiltering = true;
+
+    // A second, lower-cost SSGI pass samples a scene buffer that already
+    // contains first-bounce diffuse radiance. This lets the second pass
+    // transport that energy to other visible surfaces instead of merely
+    // multiplying the first-bounce result by a scalar.
+    const firstBounceScene = vec4(
+      sceneColor.rgb.add(
+        this.scenePass.getTextureNode('diffuseColor').rgb.mul(this.giPass.getGINode().rgb),
+      ),
+      sceneColor.a,
+    );
+    this.secondBouncePass = ssgi(firstBounceScene, sceneDepth, sceneNormal, this.camera);
+    this.secondBouncePass.resolutionScale = 0.5;
+    this.secondBouncePass.sliceCount.value = 1;
+    this.secondBouncePass.stepCount.value = 6;
+    this.secondBouncePass.radius.value = 8;
+    this.secondBouncePass.giIntensity.value = 2.2;
+    this.secondBouncePass.aoIntensity.value = 0;
+    this.secondBouncePass.useTemporalFiltering = true;
 
     this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
     this.gtaoPass.radius.value = 0.55;
@@ -393,6 +485,15 @@ export class WebGPUEngineRenderer {
     return this.renderScale;
   }
 
+  get deviceLossReason(): string | null {
+    return this.deviceLossMessage;
+  }
+
+  setDeviceLostHandler(handler: ((message: string) => void) | null): void {
+    this.assertLive();
+    this.deviceLossHandler = handler;
+  }
+
   get unsupportedReasons(): ReadonlyMap<string, string> {
     return new Map(this.unsupported);
   }
@@ -416,6 +517,7 @@ export class WebGPUEngineRenderer {
     this.quality = quality;
     this.giPass.stepCount.value = profiles[quality].giSteps;
     this.giPass.sliceCount.value = profiles[quality].giSlices;
+    this.secondBouncePass.stepCount.value = Math.max(4, Math.floor(profiles[quality].giSteps / 2));
     this.ssrPass.quality.value = profiles[quality].ssrQuality;
     this.volumeMaterial.steps = profiles[quality].fogSteps;
     this.volumetricPass.setResolutionScale(profiles[quality].fogScale);
@@ -503,22 +605,36 @@ export class WebGPUEngineRenderer {
   render(deltaSeconds = 0): void {
     this.assertLive();
     if (this.giProbeVolume?.isDisposed) this.setGIProbeVolume(null, false);
+    const previousWindTime = this.elapsedSeconds;
     if (Number.isFinite(deltaSeconds) && deltaSeconds > 0) {
       this.elapsedSeconds += Math.min(deltaSeconds, 0.1);
       this.windTime.value = this.elapsedSeconds;
     }
+    this.updatePreviousFoliagePositions(previousWindTime);
+    this.world.updateMatrixWorld(true);
     this.sunDirection.value.copy(this.sun.position).normalize();
+    this.cloudShadowField.updateSunDirection(this.sunDirection.value, this.elapsedSeconds);
     this.fogLightDirection.value.copy(this.fogSettings.lightDirection).normalize();
+    this.updateFoliageLocalLights();
     this.controls.update();
     if (this.volumetricFogEnabled) {
       this.volumeMesh.position.copy(this.camera.position);
       this.volumeMesh.updateMatrixWorld(true);
     }
     this.camera.updateMatrixWorld(true);
+    for (const record of this.records.values()) {
+      for (const batch of record.indirectVegetation) batch.update(this.camera, this.renderer);
+    }
+    this.atmosphereAltitude.value = THREE.MathUtils.clamp(this.camera.position.y / 80000, 0, 1);
     if (this.csm.camera) this.csm.updateFrustums();
     this.updateReflectionProbes(deltaSeconds);
     void this.giCaptureScheduler.processFrame(1);
     this.pipeline.render();
+    // Advance source instance transform history only after the visible frame has
+    // consumed the compacted current/previous matrices for velocity reprojection.
+    for (const record of this.records.values()) {
+      for (const batch of record.indirectVegetation) batch.finishFrame(this.renderer);
+    }
     this.frameIndex++;
   }
 
@@ -533,22 +649,54 @@ export class WebGPUEngineRenderer {
     const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
     const sceneDepth = this.scenePass.getTextureNode('depth');
     const sceneVelocity = this.scenePass.getTextureNode('velocity');
+    const sceneNormalPacked = this.scenePass.getTextureNode('normal');
+    const sceneNormal = sample(uv => unpackRGBToNormal(sceneNormalPacked.sample(uv)));
     const giAo = this.giPass.getAONode();
-    const giColor = this.giPass.getGINode();
+    const rawGIColor = this.giPass.getGINode();
+    const rawSecondBounce = this.secondBouncePass.getGINode();
+    // Edge-aware spatial denoising uses scene depth and normals. The final TRAA
+    // below then accumulates the denoised GI with velocity reprojection,
+    // disocclusion rejection and neighborhood variance clipping.
+    const giColor: any = denoise(rawGIColor, sceneDepth, sceneNormal, this.camera);
+    // Give indirect diffuse a dedicated history instead of relying solely on
+    // the final beauty accumulation. The separate TRAA buffer rejects
+    // disoccluded history using the same depth/velocity inputs.
+    const temporallyFilteredGI = traa(
+      vec4(giColor.rgb, sceneColor.a),
+      sceneDepth,
+      sceneVelocity,
+      this.camera,
+    );
+    const secondBounceDenoised: any = denoise(rawSecondBounce, sceneDepth, sceneNormal, this.camera);
+    const temporallyFilteredSecondBounce = traa(
+      vec4(secondBounceDenoised.rgb, sceneColor.a),
+      sceneDepth,
+      sceneVelocity,
+      this.camera,
+    );
+    const totalDiffuseGI = temporallyFilteredGI.rgb.add(temporallyFilteredSecondBounce.rgb.mul(0.35));
     const gtao = this.gtaoPass.getTextureNode().sample(screenUV).r;
     const combinedAo = this.gtaoEnabled ? giAo.mul(gtao) : giAo;
 
     const base = this.deferredEnabled
       ? vec4(
           add(sceneColor.rgb.mul(combinedAo),
-            sceneDiffuse.rgb.mul(giColor.rgb)),
+            sceneDiffuse.rgb.mul(totalDiffuseGI)),
           sceneColor.a,
         )
       : this.gtaoEnabled
         ? vec4(sceneColor.rgb.mul(gtao), sceneColor.a)
         : sceneColor;
-    const reflected = this.ssrEnabled
-      ? vec4(base.rgb.add(this.ssrPass.rgb), base.a)
+    const temporallyFilteredSpecular = this.ssrEnabled
+      ? traa(
+          vec4(this.ssrPass.rgb, base.a),
+          sceneDepth,
+          sceneVelocity,
+          this.camera,
+        )
+      : null;
+    const reflected = temporallyFilteredSpecular
+      ? vec4(base.rgb.add(temporallyFilteredSpecular.rgb), base.a)
       : base;
     const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
     return this.bloomEnabled ? bloom(temporal, bloomStrength, 0.45, 0.88) : temporal;
@@ -569,7 +717,14 @@ export class WebGPUEngineRenderer {
         visualRoot.name = 'Renderable';
         object.add(visualRoot);
         this.objects.set(entity.id, object);
-        this.records.set(entity.id, { source: {}, visualRoot, materials: new Map() });
+        this.records.set(entity.id, {
+          source: {},
+          visualRoot,
+          materials: new Map(),
+          ownedGeometries: new Set(),
+          windMotion: [],
+          indirectVegetation: [],
+        });
       }
 
       const transform = entity.get(Transform);
@@ -589,11 +744,15 @@ export class WebGPUEngineRenderer {
       const source = external ?? instanced ?? lod ?? terrain ?? mesh;
       const record = this.records.get(entity.id)!;
       if (source && record.source !== source) {
-        record.visualRoot.clear();
-        record.materials.clear();
+        this.releaseRenderableRecord(record);
         let visual: THREE.Object3D;
         if (external) visual = external.object;
-        else if (instanced) visual = instanced.createObject();
+        else if (instanced) {
+          const wrapper = new THREE.Group();
+          wrapper.name = instanced.mesh.name || 'Instanced Vegetation';
+          wrapper.add(instanced.createObject().clone());
+          visual = wrapper;
+        }
         else if (lod) visual = lod.createObject();
         else if (terrain) visual = terrain.createObject();
         else if (mesh) visual = mesh.createObject();
@@ -608,12 +767,50 @@ export class WebGPUEngineRenderer {
           const vegetation = renderable instanceof THREE.InstancedMesh
             ? renderable.userData.aetherNativeVegetation as NativeVegetationMetadata | undefined
             : undefined;
+          if (vegetation?.supported && renderable instanceof THREE.InstancedMesh) {
+            // The GPU-owned geometry receives indirect draw arguments without mutating
+            // the canonical ECS/WebGL geometry or its source attributes.
+            const geometry = renderable.geometry.clone();
+            renderable.geometry = geometry;
+            record.ownedGeometries.add(geometry);
+            if (vegetation.wind) {
+              const positionAttribute = geometry.getAttribute('position');
+              const basePositions = new Float32Array(positionAttribute.count * 3);
+              for (let vertex = 0; vertex < positionAttribute.count; vertex++) {
+                const offset = vertex * 3;
+                basePositions[offset] = positionAttribute.getX(vertex);
+                basePositions[offset + 1] = positionAttribute.getY(vertex);
+                basePositions[offset + 2] = positionAttribute.getZ(vertex);
+              }
+              const previousPositions = new Float32Array(basePositions.length);
+              geometry.setAttribute('positionPrevious', new THREE.BufferAttribute(previousPositions, 3));
+              record.windMotion.push({ geometry, basePositions, previousPositions, wind: vegetation.wind });
+            }
+          }
           const webgpuMaterials = sourceMaterials.map(material =>
             vegetation?.supported
               ? this.getBackendVegetationMaterial(material, vegetation, record.materials)
               : this.getBackendMaterial(material, record.materials),
           );
           renderable.material = Array.isArray(renderable.material) ? webgpuMaterials : webgpuMaterials[0];
+
+          // Attach a native Three.js indirect draw batch to the same scene node.
+          // The source ECS mesh remains untouched for WebGL2 and editor data.
+          if (instanced && renderable instanceof THREE.InstancedMesh && vegetation?.supported && webgpuMaterials.length === 1) {
+            try {
+              const batch = new WebGPUIndirectVegetationBatch(
+                instanced.mesh,
+                webgpuMaterials[0],
+                renderable,
+              );
+              record.indirectVegetation.push(batch);
+              renderable.parent?.add(batch.mesh);
+              renderable.visible = false;
+            } catch (error) {
+              renderable.geometry.setIndirect(null);
+              this.unsupported.set(renderable.uuid, error instanceof Error ? error.message : String(error));
+            }
+          }
         });
         record.visualRoot.add(visual);
         record.source = source;
@@ -625,6 +822,8 @@ export class WebGPUEngineRenderer {
     for (const [id, object] of this.objects) {
       if (!live.has(id)) {
         this.world.remove(object);
+        const record = this.records.get(id);
+        if (record) this.releaseRenderableRecord(record);
         object.clear();
         this.objects.delete(id);
         this.records.delete(id);
@@ -642,6 +841,10 @@ export class WebGPUEngineRenderer {
       }
     }
 
+    this.world.updateMatrixWorld(true);
+    const changedBounds = this.dynamicSceneChanges.update(this.objects);
+    if (changedBounds) this.notifyDynamicObjectsMoved(changedBounds.isEmpty() ? undefined : changedBounds);
+
     if (this.selectedId !== null) {
       const selected = this.objects.get(this.selectedId);
       if (selected && this.transformControls.object !== selected) this.transformControls.attach(selected);
@@ -654,7 +857,149 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
+    this.syncNativeSpotlightShadows();
     this.syncReflectionProbes(scene);
+  }
+
+  /**
+   * Composites the calibrated WebGL atmospheric single-scattering LUT with
+   * Three.js' native WebGPU sky model. Four-tap interpolation in view cosine
+   * and altitude plus linear interpolation between sun-angle slices avoids
+   * nearest-slice banding while preserving native cloud shading.
+   */
+  private attachCalibratedAtmosphereLut(): void {
+    const lut = this.atmosphereScatteringLut;
+    const sourceColorNode: any = this.sky.material.colorNode;
+    if (!sourceColorNode) return;
+    const viewCoordinate = positionWorld.sub(cameraPosition).normalize().y
+      .clamp(-1, 1).add(1).mul((lut.width - 1) * 0.5);
+    const altitudeCoordinate = this.atmosphereAltitude.mul(lut.height - 1);
+    const sunCoordinate = this.sunDirection.y.clamp(-1, 1).add(1).mul((lut.sunSlices - 1) * 0.5);
+    const sampleSlice = (slice: any): any => {
+      const x0 = floor(viewCoordinate);
+      const x1 = min(x0.add(1), lut.width - 1);
+      const tx = viewCoordinate.sub(x0);
+      const y0 = floor(altitudeCoordinate);
+      const y1 = min(y0.add(1), lut.height - 1);
+      const ty = altitudeCoordinate.sub(y0);
+      const atlasUv = (x: any, y: any): any => vec2(
+        x.add(0.5).div(lut.width),
+        slice.mul(lut.height).add(y).add(0.5).div(lut.height * lut.sunSlices),
+      );
+      const textureNode = texture(lut.texture);
+      const lower = mix(
+        textureNode.sample(atlasUv(x0, y0)).rgb,
+        textureNode.sample(atlasUv(x1, y0)).rgb,
+        tx,
+      );
+      const upper = mix(
+        textureNode.sample(atlasUv(x0, y1)).rgb,
+        textureNode.sample(atlasUv(x1, y1)).rgb,
+        tx,
+      );
+      return mix(lower, upper, ty);
+    };
+    const lowerSun = floor(sunCoordinate);
+    const upperSun = min(lowerSun.add(1), lut.sunSlices - 1);
+    const sunFraction = sunCoordinate.sub(lowerSun);
+    const calibrated = mix(sampleSlice(lowerSun), sampleSlice(upperSun), sunFraction);
+    const scatteringRadiance = calibrated.mul(18);
+    // Keep native SkyMesh's sun disc, haze and procedural clouds; the calibrated
+    // LUT corrects its base radiance rather than replacing those effects.
+    this.sky.material.colorNode = mix(
+      sourceColorNode,
+      vec4(scatteringRadiance, sourceColorNode.a),
+      float(0.22),
+    ) as any;
+    this.sky.material.needsUpdate = true;
+  }
+
+  private syncNativeSpotlightShadows(): void {
+    this.world.traverse(object => {
+      const light = object as THREE.SpotLight;
+      if (light.isSpotLight && light.castShadow) configureWebGPUSpotLightShadow(light);
+    });
+  }
+
+  private updateFoliageLocalLights(): void {
+    const candidates: Array<{
+      light: THREE.PointLight | THREE.SpotLight;
+      intensity: number;
+      distance: number;
+      isSpot: boolean;
+    }> = [];
+    this.world.traverse(object => {
+      const candidate = object as THREE.Object3D & {
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        intensity?: number;
+        distance?: number;
+      };
+      if (!candidate.visible || (!candidate.isPointLight && !candidate.isSpotLight)) return;
+      const light = candidate as THREE.PointLight | THREE.SpotLight;
+      if ((candidate.intensity ?? 0) > 0) {
+        candidates.push({
+          light,
+          intensity: candidate.intensity ?? 0,
+          distance: candidate.distance ?? 0,
+          isSpot: candidate.isSpotLight === true,
+        });
+      }
+    });
+    candidates.sort((a, b) => b.intensity - a.intensity);
+    for (let index = 0; index < this.foliageLocalLights.length; index++) {
+      const slot = this.foliageLocalLights[index];
+      const entry = candidates[index];
+      if (!entry) {
+        slot.color.value.setRGB(0, 0, 0);
+        slot.parameters.value.set(0, 0, 0, 0);
+        slot.isSpot.value = 0;
+        continue;
+      }
+      const light = entry.light;
+      light.getWorldPosition(slot.position.value);
+      slot.color.value.copy(light.color);
+      if (entry.isSpot) {
+        const spot = light as THREE.SpotLight;
+        const targetPosition = spot.target.getWorldPosition(new THREE.Vector3());
+        slot.direction.value.copy(targetPosition.sub(slot.position.value)).normalize();
+        const outer = Math.cos(spot.angle);
+        const inner = Math.cos(spot.angle * (1 - spot.penumbra));
+        slot.parameters.value.set(entry.intensity, entry.distance, inner, outer);
+        slot.isSpot.value = 1;
+      } else {
+        slot.direction.value.set(0, -1, 0);
+        slot.parameters.value.set(entry.intensity, entry.distance, 1, -1);
+        slot.isSpot.value = 0;
+      }
+    }
+  }
+
+
+  private updatePreviousFoliagePositions(timeSeconds: number): void {
+    for (const record of this.records.values()) {
+      for (const motion of record.windMotion) {
+        writePreviousFoliagePositions(
+          motion.basePositions,
+          3,
+          timeSeconds,
+          motion.wind,
+          motion.previousPositions,
+        );
+        motion.geometry.getAttribute('positionPrevious').needsUpdate = true;
+      }
+    }
+  }
+
+  private releaseRenderableRecord(record: RenderableRecord): void {
+    record.visualRoot.clear();
+    for (const material of record.materials.values()) material.dispose();
+    for (const geometry of record.ownedGeometries) geometry.dispose();
+    record.materials.clear();
+    record.ownedGeometries.clear();
+    for (const batch of record.indirectVegetation) batch.dispose();
+    record.indirectVegetation.length = 0;
+    record.windMotion.length = 0;
   }
 
   private syncReflectionProbes(scene: Scene): void {
@@ -811,8 +1156,8 @@ export class WebGPUEngineRenderer {
       this.unsupported.set(source.uuid, 'Native WebGPU vegetation currently requires MeshStandardMaterial-compatible foliage.');
       return this.getBackendMaterial(source, cache);
     }
-    if (!metadata.supported || metadata.foliage?.thicknessMapUnsupported) {
-      this.unsupported.set(source.uuid, 'This foliage uses a thickness map or shader feature that is not yet supported by the TSL vegetation material.');
+    if (!metadata.supported) {
+      this.unsupported.set(source.uuid, 'This foliage uses custom GLSL features that are not yet represented by the native TSL material.');
       return this.getBackendMaterial(source, cache);
     }
 
@@ -859,12 +1204,39 @@ export class WebGPUEngineRenderer {
     const foliage = metadata.foliage;
     if (foliage && foliage.transmissionStrength > 0) {
       const transmission = vec3(...foliage.transmissionColor);
-      const absorption = vec3(...foliage.absorptionColor).mul(-foliage.thickness * 4).exp();
+      const thicknessSample = foliage.thicknessMap
+        ? texture(foliage.thicknessMap).sample(uv()).r
+        : float(1);
+      const surfaceThickness = thicknessSample.mul(foliage.thickness).clamp(0, 1);
+      const absorption = vec3(...foliage.absorptionColor).mul(surfaceThickness.mul(-4)).exp();
       const backLighting = normalWorld.negate().normalize().dot(this.sunDirection).max(0);
       const wrapped = backLighting.add(foliage.transmissionWrap)
         .div(1 + foliage.transmissionWrap).clamp(0, 1);
       const directionalLobe = backLighting.pow(foliage.scatteringPower);
-      const attenuation = directionalLobe.add(wrapped.mul(0.25))
+      let localScattering: any = vec3(0);
+      for (const light of this.foliageLocalLights) {
+        const toLight = light.position.sub(positionWorld);
+        const distanceSquared = toLight.dot(toLight).max(1);
+        const distance = distanceSquared.sqrt();
+        const lightDirection = toLight.div(distance);
+        const rangeFalloff = float(1).sub(distance.div(light.parameters.y.max(1))).clamp(0, 1);
+        const hasRange = step(float(0.0001), light.parameters.y);
+        const rangeAttenuation = mix(float(1), rangeFalloff.mul(rangeFalloff), hasRange);
+        const coneCosine = light.direction.dot(lightDirection.negate());
+        const coneAttenuation = coneCosine.sub(light.parameters.w)
+          .div(light.parameters.z.sub(light.parameters.w).max(float(0.0001)))
+          .clamp(0, 1);
+        const spotAttenuation = mix(float(1), coneAttenuation.mul(coneAttenuation), light.isSpot);
+        const localBackLighting = normalWorld.negate().normalize().dot(lightDirection).max(0);
+        const localWrapped = localBackLighting.add(foliage.transmissionWrap)
+          .div(1 + foliage.transmissionWrap).clamp(0, 1);
+        const localLobe = localBackLighting.pow(foliage.scatteringPower).add(localWrapped.mul(0.25));
+        const localIntensity = light.parameters.x.mul(rangeAttenuation)
+          .mul(float(1).div(distanceSquared)).mul(spotAttenuation);
+        localScattering = localScattering.add(light.color.mul(localLobe).mul(localIntensity));
+      }
+      const sunScattering = vec3(directionalLobe.add(wrapped.mul(0.25)));
+      const attenuation = sunScattering.add(localScattering)
         .mul(foliage.transmissionStrength)
         .mul(absorption);
       material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation);
@@ -1187,10 +1559,17 @@ export class WebGPUEngineRenderer {
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
       const position = volume.getProbePosition(index);
+      const captureRevision = volume.getProbeRevision(index);
       void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (!probe) return;
           if (this.giProbeVolume !== volume || volume.isDisposed) {
+            this.world.remove(probe);
+            return;
+          }
+          // A scene change during capture invalidates this result. A fresh capture
+          // was queued by the invalidation path, so never overwrite its revision.
+          if (volume.getProbeRevision(index) !== captureRevision) {
             this.world.remove(probe);
             return;
           }
@@ -1209,8 +1588,47 @@ export class WebGPUEngineRenderer {
     this.rebuildOutput();
   }
 
-  notifyDynamicObjectsMoved(): void {
+  /**
+   * Invalidates irradiance probes affected by a dynamic scene change.
+   * Without bounds, all probes are conservatively invalidated.
+   */
+  notifyDynamicObjectsMoved(bounds?: THREE.Box3): number {
     this.assertLive();
+    const affectedBounds = bounds && !bounds.isEmpty() ? bounds : undefined;
+    for (const entry of this.reflectionProbes.values()) {
+      const extents = entry.probe.boxHalfExtents ??
+        new THREE.Vector3(entry.probe.influenceRadius, entry.probe.influenceRadius, entry.probe.influenceRadius);
+      const probeBounds = new THREE.Box3().setFromCenterAndSize(
+        entry.probe.position,
+        extents.clone().multiplyScalar(2),
+      );
+      if (!affectedBounds || probeBounds.intersectsBox(affectedBounds)) entry.probe.markDirty();
+    }
+    const volume = this.giProbeVolume;
+    if (!volume || volume.isDisposed) return 0;
+    const invalidated = affectedBounds
+      ? volume.clearProbes(affectedBounds)
+      : volume.clearAllProbes();
+    if (invalidated > 0) this.setGIProbeVolume(volume, true);
+    return invalidated;
+  }
+
+  /** Exports a fully captured WebGPU probe volume using the shared portable GI bake format. */
+  exportGIBake(): GIBakeAsset {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    return createGIBakeAsset(this.giProbeVolume);
+  }
+
+  /** Restores validated baked SH/visibility data and refreshes the active TSL bindings. */
+  restoreGIBake(asset: GIBakeAsset): void {
+    this.assertLive();
+    if (!this.giProbeVolume) throw new Error('No GI probe volume is active.');
+    applyGIBakeAsset(this.giProbeVolume, asset);
+    this.probeVolumeLightingNode = this.buildGIProbeIrradianceNode(this.giProbeVolume);
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) this.attachProbeVolumeLighting(material);
+    }
   }
 
   async captureDynamicGI(): Promise<boolean> {
@@ -1289,22 +1707,30 @@ export class WebGPUEngineRenderer {
     this.volumeMaterial.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
+    this.atmosphereScatteringLut.dispose();
+    this.cloudShadowField.dispose();
     this.giPass.dispose();
+    this.secondBouncePass.dispose();
     this.gtaoPass.dispose();
     this.ssrPass.dispose();
     this.csm.dispose();
-    for (const record of this.records.values()) {
-      for (const material of record.materials.values()) material.dispose();
-    }
+    for (const record of this.records.values()) this.releaseRenderableRecord(record);
     this.records.clear();
     this.objects.clear();
+    this.dynamicSceneChanges.clear();
     for (const texture of this.environmentTextures) texture.dispose();
     this.environmentTextures.clear();
-    this.renderer.dispose();
+    this.rendererDisposePromise = Promise.resolve(this.renderer.dispose()).then(() => undefined);
     this.world.clear();
+  }
+
+  async disposeAsync(): Promise<void> {
+    this.dispose();
+    await this.rendererDisposePromise;
   }
 
   private assertLive(): void {
     if (this.disposed) throw new Error('WebGPUEngineRenderer has been disposed.');
+    if (this.deviceLossMessage) throw new Error('WebGPU device was lost: ' + this.deviceLossMessage);
   }
 }

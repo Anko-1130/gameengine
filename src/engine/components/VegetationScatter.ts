@@ -547,7 +547,7 @@ vec3 aetherFoliageScatterProfileForLighting =
     const nativeTransmissionColor = new THREE.Color(foliage?.transmissionColor ?? '#b7e58a');
     const nativeAbsorptionColor = new THREE.Color(foliage?.absorptionColor ?? '#6f9b50');
     batch.mesh.userData.aetherNativeVegetation = {
-      supported: sourceShaderIsNativeCompatible && !foliage?.thicknessMap,
+      supported: sourceShaderIsNativeCompatible,
       wind: wind ? {
         amplitude: windAmplitude,
         frequency: windFrequency,
@@ -563,7 +563,9 @@ vec3 aetherFoliageScatterProfileForLighting =
         transmissionWrap: foliage.transmissionWrap ?? 0.3,
         absorptionColor: [nativeAbsorptionColor.r, nativeAbsorptionColor.g, nativeAbsorptionColor.b],
         scatteringPower: foliage.scatteringPower ?? 1.5,
-        thicknessMapUnsupported: Boolean(foliage.thicknessMap),
+        thicknessMap: foliage.thicknessMap ?? null,
+        // Kept for compatibility with older editor diagnostics; native TSL now samples this map.
+        thicknessMapUnsupported: false,
       } : null,
     };
     batch.commit();

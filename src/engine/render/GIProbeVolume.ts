@@ -56,6 +56,7 @@ export class GIProbeVolume {
   readonly occlusionTexture: THREE.DataTexture;
 
   private readonly probes: Array<THREE.LightProbe | null>;
+  private readonly probeRevisions: Uint32Array;
   private readonly visibility: number[];
   private readonly bentNormals: THREE.Vector3[];
   private readonly bentNormalStrengths: number[];
@@ -132,6 +133,7 @@ export class GIProbeVolume {
     }
 
     this.probes = new Array(count).fill(null);
+    this.probeRevisions = new Uint32Array(count);
     this.visibility = new Array(count).fill(1);
     this.bentNormals = Array.from({ length: count }, () => new THREE.Vector3(0, 1, 0));
     this.bentNormalStrengths = new Array(count).fill(0);
@@ -194,6 +196,71 @@ export class GIProbeVolume {
   hasProbe(index: number): boolean {
     this.assertIndex(index);
     return this.probes[index] !== null;
+  }
+
+  /** Monotonic generation for rejecting captures that overlapped a later invalidation. */
+  getProbeRevision(index: number): number {
+    this.assertActive();
+    this.assertIndex(index);
+    return this.probeRevisions[index];
+  }
+
+  /** Invalidates one captured cell without changing the volume grid. */
+  clearProbe(index: number): boolean {
+    this.assertActive();
+    this.assertIndex(index);
+    if (!this.probes[index]) return false;
+    this.clearProbeData(index);
+    this.shTexture.needsUpdate = true;
+    this.updateOcclusionTexture();
+    return true;
+  }
+
+  /** Clears all captured probes using one texture upload revision. */
+  clearAllProbes(): number {
+    this.assertActive();
+    let cleared = 0;
+    for (let index = 0; index < this.probeCount; index++) {
+      if (!this.probes[index]) continue;
+      this.clearProbeData(index);
+      cleared++;
+    }
+    if (cleared > 0) {
+      this.shTexture.needsUpdate = true;
+      this.updateOcclusionTexture();
+    }
+    return cleared;
+  }
+
+  /** Clears captured probes whose capture regions overlap the supplied world-space bounds. */
+  clearProbes(bounds: THREE.Box3): number {
+    this.assertActive();
+    if (!bounds || bounds.isEmpty() ||
+        ![bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z].every(Number.isFinite)) {
+      throw new RangeError('GI probe invalidation bounds must be finite and non-empty.');
+    }
+    const expanded = bounds.clone().expandByScalar(this.captureRadius);
+    let cleared = 0;
+    for (let index = 0; index < this.probeCount; index++) {
+      if (!this.probes[index] || !expanded.containsPoint(this.probePositions[index])) continue;
+      this.clearProbeData(index);
+      cleared++;
+    }
+    if (cleared > 0) {
+      this.shTexture.needsUpdate = true;
+      this.updateOcclusionTexture();
+    }
+    return cleared;
+  }
+
+  private clearProbeData(index: number): void {
+    this.probeRevisions[index] = (this.probeRevisions[index] + 1) >>> 0;
+    this.probes[index] = null;
+    const sh = this.shTexture.image.data as Float32Array;
+    sh.fill(0, index * 9 * 4, (index + 1) * 9 * 4);
+    this.visibility[index] = 1;
+    this.bentNormals[index].set(0, 1, 0);
+    this.bentNormalStrengths[index] = 0;
   }
 
   setProbe(index: number, probe: THREE.LightProbe, occlusion: GIProbeOcclusion = {}): void {
