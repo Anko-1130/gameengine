@@ -490,7 +490,7 @@ fn fsMain(input: VertexOutput) -> @location(0) vec4<f32> {
   var lighting = diffuse * (0.16 + ndotl * 0.84) + specular * ndotl;
   if (deformation.foliage2.z > 0.5) {
     let thickness = clamp(deformation.foliage1.x, 0.0, 1.0);
-    let absorption = deformation.foliage1.zwz;
+    let absorption = vec3<f32>(deformation.foliage1.z, deformation.foliage1.w, deformation.foliage2.x);
     let scatterProfile = exp(-absorption * thickness * 4.0);
     let backFaceNdotL = max(dot(-n, lightDirection), 0.0);
     let wrapped = clamp(
@@ -636,6 +636,7 @@ export class WebGPUVegetationRenderPath {
         { binding: 1, resource: { buffer: this.visibleBuffer } },
         { binding: 2, resource: { buffer: this.frameBuffer } },
         { binding: 3, resource: { buffer: this.materialBuffer } },
+        { binding: 4, resource: { buffer: this.deformationBuffer } },
       ],
     });
   }
@@ -677,6 +678,7 @@ export class WebGPUVegetationRenderPath {
     viewProjection: THREE.Matrix4,
     objectWorldMatrix: THREE.Matrix4,
     instanceCount = this.activeInstanceCount,
+    timeSeconds = 0,
   ): void {
     this.assertLive();
     if (frustumPlanes.length !== 24 || !Array.from(frustumPlanes).every(Number.isFinite)) {
@@ -688,7 +690,11 @@ export class WebGPUVegetationRenderPath {
     if (instanceCount > this.activeInstanceCount) {
       throw new RangeError('Draw count cannot exceed the number of uploaded active instances.');
     }
-    if (!Number.isFinite(timeSeconds) || timeSeconds < 0) {\n      throw new RangeError('Vegetation wind time must be a finite non-negative value.');\n    }\n    this.device.queue.writeBuffer(this.deformationBuffer, 0, new Float32Array([timeSeconds]));\n    const viewProjectionElements = viewProjection.elements;
+    if (!Number.isFinite(timeSeconds) || timeSeconds < 0) {
+      throw new RangeError('Vegetation wind time must be a finite non-negative value.');
+    }
+    this.device.queue.writeBuffer(this.deformationBuffer, 0, new Float32Array([timeSeconds]));
+    const viewProjectionElements = viewProjection.elements;
     const objectElements = objectWorldMatrix.elements;
     if (![...viewProjectionElements, ...objectElements].every(Number.isFinite)) {
       throw new RangeError('Frame matrices must contain finite values.');
