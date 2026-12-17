@@ -8,6 +8,7 @@ import { MaterialFactory } from '../engine/components/MaterialFactory';
 import { MeshComponent, Object3DComponent } from '../engine/components/RenderComponents';
 import { EngineRenderer, RENDER_PROFILES, type RenderQuality, type TransformMode } from '../engine/render/Renderer';
 import { WebGPUEngineRenderer } from '../engine/render/WebGPUEngineRenderer';
+import { WebGPURecoveryGate } from '../engine/render/WebGPURecoveryGate';
 import { SceneSerializer } from '../engine/serialization/SceneSerializer';
 import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
@@ -76,6 +77,7 @@ export default function App() {
     let rendererForCleanup: ActiveRenderer | null = null;
     let inputForCleanup: EngineInput | null = null;
     let resizeHandler: (() => void) | undefined;
+    let recoveryCleanup: (() => void) | undefined;
 
     void (async () => {
       const engine = new Engine({ fixedDelta: 1 / 60, maxSubSteps: 5, maxFrameDelta: 0.1 });
@@ -236,56 +238,65 @@ export default function App() {
       };
       engine.start(frame);
       if (renderer instanceof WebGPUEngineRenderer) {
-        let recoveringDevice = false;
+        const recoveryGate = new WebGPURecoveryGate();
+        let recoveredRenderer: WebGPUEngineRenderer | null = null;
+        let resumeAfterRecovery = false;
         const attachDeviceRecovery = (active: WebGPUEngineRenderer): void => {
           active.setDeviceLostHandler(message => {
-            if (recoveringDevice || cancelled) return;
-            recoveringDevice = true;
-            const shouldResume = engine.isRunning;
-            engine.stop();
-            notify('WebGPU device lost (' + message + '); attempting to recreate the graphics device');
-            void (async () => {
-              try {
-                await active.disposeAsync();
-                if (cancelled) return;
-                const recovered = await WebGPUEngineRenderer.create(canvas, RENDER_PROFILES[quality] ?? RENDER_PROFILES.high);
-                if (cancelled) {
-                  await recovered.disposeAsync();
-                  return;
-                }
-                recovered.world.add(grid);
-                recovered.sync(engine.scene);
-                recovered.setQuality(quality);
-                recovered.setTransformMode(toolMode);
-                recovered.setBloomEnabled(bloom);
-                recovered.setSSREnabled(ssr);
-                recovered.setGTAOEnabled(gtao);
-                recovered.setVolumetricFogEnabled(volumetricFog);
-                recovered.setEnvironmentGIEnabled(environmentGI);
-                recovered.setDeferredGBufferEnabled(deferredGBuffer);
-                recovered.setAdaptiveResolution(adaptiveResolution, 60);
-                if (environmentFileRef.current) {
-                  const environmentUrl = URL.createObjectURL(environmentFileRef.current);
-                  try { await recovered.loadEnvironment(environmentUrl, true); }
-                  finally { URL.revokeObjectURL(environmentUrl); }
-                }
-                if (giVolume) recovered.setGIProbeVolume(giVolume, true);
-                renderer = recovered;
-                rendererForCleanup = recovered;
-                rendererRef.current = recovered;
-                attachDeviceRecovery(recovered);
-                notify('WebGPU graphics device recovered; scene state restored');
-                if (shouldResume) engine.start(frame);
-              } catch (error) {
-                console.error('WebGPU device recovery failed', error);
-                notify('WebGPU recovery failed; rendering stopped to protect scene state');
-              } finally {
-                recoveringDevice = false;
+            if (cancelled || recoveryGate.isCancelled || recoveryGate.isRecovering) return;
+            void recoveryGate.execute(async isCancelled => {
+              resumeAfterRecovery = engine.isRunning;
+              engine.stop();
+              notify('WebGPU device lost (' + message + '); attempting to recreate the graphics device');
+              await active.disposeAsync();
+              if (cancelled || isCancelled()) return;
+              const recovered = await WebGPUEngineRenderer.create(
+                canvas,
+                RENDER_PROFILES[quality] ?? RENDER_PROFILES.high,
+              );
+              if (cancelled || isCancelled()) {
+                await recovered.disposeAsync();
+                return;
               }
-            })();
+              recovered.world.add(grid);
+              recovered.sync(engine.scene);
+              recovered.setQuality(quality);
+              recovered.setTransformMode(toolMode);
+              recovered.setBloomEnabled(bloom);
+              recovered.setSSREnabled(ssr);
+              recovered.setGTAOEnabled(gtao);
+              recovered.setVolumetricFogEnabled(volumetricFog);
+              recovered.setEnvironmentGIEnabled(environmentGI);
+              recovered.setDeferredGBufferEnabled(deferredGBuffer);
+              recovered.setAdaptiveResolution(adaptiveResolution, 60);
+              if (environmentFileRef.current) {
+                const environmentUrl = URL.createObjectURL(environmentFileRef.current);
+                try { await recovered.loadEnvironment(environmentUrl, true); }
+                finally { URL.revokeObjectURL(environmentUrl); }
+              }
+              if (cancelled || isCancelled()) {
+                await recovered.disposeAsync();
+                return;
+              }
+              if (giVolume) recovered.setGIProbeVolume(giVolume, true);
+              renderer = recovered;
+              rendererForCleanup = recovered;
+              rendererRef.current = recovered;
+              recoveredRenderer = recovered;
+              notify('WebGPU graphics device recovered; scene state restored');
+            }).then(success => {
+              // Re-arm only after the current recovery lock has been released.
+              if (!success || !recoveredRenderer || cancelled) return;
+              attachDeviceRecovery(recoveredRenderer);
+              if (resumeAfterRecovery) engine.start(frame);
+            }).catch(error => {
+              console.error('WebGPU device recovery failed', error);
+              notify('WebGPU recovery failed; rendering stopped to protect scene state');
+            });
           });
         };
         attachDeviceRecovery(renderer);
+        recoveryCleanup = () => recoveryGate.cancel();
       }
       refreshHierarchy();
       setSelectedId(hero.id);
@@ -325,6 +336,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      recoveryCleanup?.();
       unregisterPhysics?.();
       physics?.dispose();
       physicsRef.current = null;
