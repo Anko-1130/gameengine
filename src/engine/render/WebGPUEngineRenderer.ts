@@ -248,6 +248,7 @@ export class WebGPUEngineRenderer {
   });
   private volumetricFogEnabled = false;
   private readonly giPass: ReturnType<typeof ssgi>;
+  private readonly giSecondBounce: ReturnType<typeof ssgi>;
   private readonly giDenoise: ReturnType<typeof denoise>;
   private readonly volumetricTemporal: ReturnType<typeof temporalReproject>;
   private readonly giTemporal: ReturnType<typeof temporalReproject>;
@@ -475,6 +476,18 @@ export class WebGPUEngineRenderer {
     this.giDenoise.depthPhi.value = 2;
     this.giDenoise.normalPhi.value = 16;
 
+    // A lower-cost second SSGI evaluation samples direct + first-bounce radiance,
+    // approximating the second diffuse bounce without doubling the primary pass cost.
+    this.giSecondBounce = ssgi(
+      sceneColor.add(this.giDenoise.rgb), sceneDepth, sceneNormal, this.camera,
+    );
+    this.giSecondBounce.stepCount.value = 6;
+    this.giSecondBounce.radius.value = 8;
+    this.giSecondBounce.giIntensity.value = 2.5;
+    this.giSecondBounce.aoIntensity.value = 0;
+    this.giSecondBounce.useTemporalFiltering = true;
+    const giCombined = this.giDenoise.rgb.add(this.giSecondBounce.getGINode());
+
     this.gtaoPass = ao(sceneDepth, sceneNormal, this.camera);
     this.gtaoPass.radius.value = 0.55;
     this.gtaoPass.samples.value = 16;
@@ -496,7 +509,7 @@ export class WebGPUEngineRenderer {
     // Diffuse GI uses velocity reprojection, depth/normal confidence and YCoCg
     // variance clipping. Specular SSR additionally reprojects the reflected hit point.
     this.giTemporal = temporalReproject(
-      this.giDenoise as any, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
+      giCombined, sceneDepth, sceneNormalPacked, sceneVelocity, this.camera,
       { mode: 'diffuse', accumulate: true },
     );
     this.giTemporal.maxFrames.value = 32;
@@ -1570,6 +1583,7 @@ export class WebGPUEngineRenderer {
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.giPass.dispose();
+    this.giSecondBounce.dispose();
     this.giDenoise.dispose();
     this.volumetricTemporal.dispose();
     this.giTemporal.dispose();
