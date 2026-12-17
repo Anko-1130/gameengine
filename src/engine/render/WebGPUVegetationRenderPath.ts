@@ -538,6 +538,15 @@ export class WebGPUVegetationRenderPath {
     });
   }
 
+  /** Changes only the active draw prefix without re-uploading unchanged instance data. */
+  setActiveInstanceCount(activeInstanceCount: number): void {
+    this.assertLive();
+    if (!Number.isSafeInteger(activeInstanceCount) || activeInstanceCount < 0 || activeInstanceCount > this.capacity) {
+      throw new RangeError('Active vegetation instance count must be within capacity.');
+    }
+    this.activeInstanceCount = activeInstanceCount;
+  }
+
   /** Updates the full fixed-capacity instance storage and the active draw prefix. */
   updateInstances(instances: Float32Array, bounds: Float32Array, activeInstanceCount: number): void {
     this.assertLive();
@@ -583,6 +592,9 @@ export class WebGPUVegetationRenderPath {
     const objectElements = objectWorldMatrix.elements;
     if (![...viewProjectionElements, ...objectElements].every(Number.isFinite)) {
       throw new RangeError('Frame matrices must contain finite values.');
+    }
+    if (Math.abs(objectWorldMatrix.determinant()) < 1e-10) {
+      throw new RangeError('Vegetation object world transform must be invertible.');
     }
     const objectNormalMatrix = new THREE.Matrix4().copy(objectWorldMatrix).invert().transpose();
     const frameData = new Float32Array(48);
