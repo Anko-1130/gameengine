@@ -589,7 +589,36 @@ fn main(
 `;
 }
 
-function createRenderWGSL(): string {
+function createRenderWGSL(materialData: WebGPUVegetationMaterialData): string {
+  let nextBinding = 5;
+  let textureBindings = '';
+  let mapSampleCode = 'let baseMapSample = vec4<f32>(1.0);';
+  let alphaSampleCode = 'let alphaMask = 1.0;';
+  if (materialData.map) {
+    const textureBinding = nextBinding++;
+    const samplerBinding = nextBinding++;
+    textureBindings += `@group(0) @binding(${textureBinding}) var baseColorMap: texture_2d<f32>;
+@group(0) @binding(${samplerBinding}) var baseColorSampler: sampler;
+`;
+    mapSampleCode = `let mapUv = vec2<f32>(
+    dot(material.mapUvRow0.xy, input.uv) + material.mapUvRow0.z,
+    dot(material.mapUvRow1.xy, input.uv) + material.mapUvRow1.z
+  );
+  let baseMapSample = textureSample(baseColorMap, baseColorSampler, mapUv);`;
+  }
+  if (materialData.alphaMap) {
+    const textureBinding = nextBinding++;
+    const samplerBinding = nextBinding++;
+    textureBindings += `@group(0) @binding(${textureBinding}) var alphaMaskMap: texture_2d<f32>;
+@group(0) @binding(${samplerBinding}) var alphaMaskSampler: sampler;
+`;
+    alphaSampleCode = `let alphaUv = vec2<f32>(
+    dot(material.alphaUvRow0.xy, input.uv) + material.alphaUvRow0.z,
+    dot(material.alphaUvRow1.xy, input.uv) + material.alphaUvRow1.z
+  );
+  let alphaMask = textureSample(alphaMaskMap, alphaMaskSampler, alphaUv).g;`;
+  }
+
   return `
 struct InstanceData {
   model: mat4x4<f32>,
@@ -610,6 +639,11 @@ struct FrameData {
 struct MaterialData {
   baseColor: vec4<f32>,
   parameters: vec4<f32>,
+  alphaSettings: vec4<f32>,
+  mapUvRow0: vec4<f32>,
+  mapUvRow1: vec4<f32>,
+  alphaUvRow0: vec4<f32>,
+  alphaUvRow1: vec4<f32>,
 };
 struct DeformationData {
   wind0: vec4<f32>,
@@ -623,15 +657,18 @@ struct DeformationData {
 @group(0) @binding(2) var<uniform> frame: FrameData;
 @group(0) @binding(3) var<uniform> material: MaterialData;
 @group(0) @binding(4) var<uniform> deformation: DeformationData;
+${textureBindings}
 struct VertexInput {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
+  @location(2) uv: vec2<f32>,
 };
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) normal: vec3<f32>,
   @location(1) color: vec4<f32>,
   @location(2) worldPosition: vec3<f32>,
+  @location(3) uv: vec2<f32>,
 };
 @vertex
 fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> VertexOutput {
@@ -684,6 +721,7 @@ fn vsMain(input: VertexInput, @builtin(instance_index) compactedId: u32) -> Vert
   output.normal = normalize(worldNormal);
   output.color = instance.color;
   output.worldPosition = worldPosition.xyz;
+  output.uv = input.uv;
   return output;
 }
 const PI = 3.141592653589793;
@@ -692,9 +730,13 @@ fn fresnelSchlick(cosTheta: f32, f0: vec3<f32>) -> vec3<f32> {
 }
 @fragment
 fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4<f32> {
-  let base = material.baseColor.rgb * input.color.rgb;
+  ${mapSampleCode}
+  ${alphaSampleCode}
+  let finalAlpha = baseMapSample.a * alphaMask;
+  if (finalAlpha < material.alphaSettings.x) { discard; }
+  let base = material.baseColor.rgb * input.color.rgb * baseMapSample.rgb;
   if (material.parameters.z > 0.5) {
-    return vec4<f32>(base, material.baseColor.a);
+    return vec4<f32>(base, material.baseColor.a * finalAlpha);
   }
   var n = normalize(input.normal);
   if (material.parameters.w > 1.5 || (material.parameters.w > 0.5 && !frontFacing)) {
@@ -741,7 +783,7 @@ fn fsMain(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @loc
     lighting += base * transmissionColor * scatterProfile * directRadiance *
       deformation.foliage0.x * transmittance;
   }
-  return vec4<f32>(lighting, material.baseColor.a);
+  return vec4<f32>(lighting, material.baseColor.a * finalAlpha);
 }
 `;
 }
