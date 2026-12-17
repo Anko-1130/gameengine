@@ -1,0 +1,625 @@
+import * as THREE from 'three/webgpu';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
+import {
+  add,
+  diffuseColor,
+  metalness,
+  mrt,
+  normalView,
+  output,
+  packNormalToRGB,
+  pass,
+  roughness,
+  ssgi,
+  traa,
+  ssr,
+  bloom,
+  vec2,
+  vec4,
+  velocity,
+} from 'three/tsl';
+import { Entity } from '../core/Entity';
+import { Scene } from '../core/Scene';
+import { Transform } from '../components/Transform';
+import {
+  InstancedMeshComponent,
+  LODComponent,
+  MeshComponent,
+  Object3DComponent,
+} from '../components/RenderComponents';
+import { TerrainComponent } from '../components/TerrainComponent';
+import type { RenderProfile, RenderQuality } from './Renderer';
+
+export interface WebGPURenderCapabilities {
+  backend: 'webgpu';
+  supportsDeferredGBuffer: true;
+  supportsCompute: true;
+  supportsStorageBuffers: true;
+  supportsIndirectDraw: true;
+  supportsScreenSpaceGI: true;
+  supportsScreenSpaceReflections: true;
+  supportsCascadedShadows: true;
+  supportsAtmosphericSky: true;
+  supportsVolumetricFog: false;
+  supportsSpatialGIProbes: false;
+  supportsLocalReflectionProbes: false;
+  supportsFoliageSubsurface: false;
+  supportsCustomGLSLMaterials: false;
+}
+
+interface RenderableRecord {
+  source: object;
+  visualRoot: THREE.Group;
+  materials: Map<THREE.Material, THREE.Material>;
+}
+
+/**
+ * Native WebGPU renderer for the editor/runtime scene.
+ *
+ * The implementation uses Three.js r187's WebGPU renderer and TSL render
+ * pipeline. Legacy GLSL hooks are deliberately not carried into the WebGPU
+ * backend: source assets are left untouched and their standard PBR parameters
+ * are copied into backend-owned materials. Unsupported custom effects are
+ * reported instead of mutating or silently changing source materials.
+ */
+export class WebGPUEngineRenderer {
+  readonly renderer: THREE.WebGPURenderer;
+  readonly world = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(55, 1, 0.05, 3000);
+  readonly controls: OrbitControls;
+  readonly transformControls: TransformControls;
+  readonly capabilities: WebGPURenderCapabilities = {
+    backend: 'webgpu',
+    supportsDeferredGBuffer: true,
+    supportsCompute: true,
+    supportsStorageBuffers: true,
+    supportsIndirectDraw: true,
+    supportsScreenSpaceGI: true,
+    supportsScreenSpaceReflections: true,
+    supportsCascadedShadows: true,
+    supportsAtmosphericSky: true,
+    supportsVolumetricFog: false,
+    supportsSpatialGIProbes: false,
+    supportsLocalReflectionProbes: false,
+    supportsFoliageSubsurface: false,
+    supportsCustomGLSLMaterials: false,
+  };
+
+  private readonly sky: SkyMesh;
+  private readonly sun: THREE.DirectionalLight;
+  private readonly csm: CSMShadowNode;
+  private readonly pipeline: THREE.RenderPipeline;
+  private readonly scenePass: ReturnType<typeof pass>;
+  private readonly giPass: ReturnType<typeof ssgi>;
+  private readonly ssrPass: ReturnType<typeof ssr>;
+  private readonly bloomNode: ReturnType<typeof bloom>;
+  private readonly beautyNode: ReturnType<typeof vec4>;
+  private readonly velocityNode: ReturnType<typeof vec4>;
+  private readonly objects = new Map<number, THREE.Group>();
+  private readonly records = new Map<number, RenderableRecord>();
+  private readonly unsupported = new Map<string, string>();
+  private readonly materialPairs = new Map<THREE.Material, THREE.Material>();
+  private selectedId: number | null = null;
+  private selectedTransform?: Transform;
+  private quality: RenderQuality = 'high';
+  private bloomEnabled = true;
+  private ssrEnabled = true;
+  private gtaoEnabled = true;
+  private environmentGIEnabled = true;
+  private deferredEnabled = true;
+  private adaptiveResolutionEnabled = false;
+  private renderScale = 1;
+  private targetFrameMs = 1000 / 60;
+  private smoothedFrameMs = 1000 / 60;
+  private frameIndex = 0;
+  private disposed = false;
+  private readonly environmentTextures = new Set<THREE.Texture>();
+  private lastSkyCapture = 0;
+  private lastSceneSync = 0;
+
+  private constructor(
+    private readonly canvas: HTMLCanvasElement,
+    renderer: THREE.WebGPURenderer,
+    profile: RenderProfile,
+  ) {
+    this.renderer = renderer;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = profile.toneMapping;
+    this.renderer.toneMappingExposure = profile.exposure;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.world.background = new THREE.Color(profile.background);
+    this.world.fog = new THREE.FogExp2('#aeb9c5', 0.0018);
+    this.camera.position.set(7, 6, 9);
+    this.camera.lookAt(0, 0.8, 0);
+
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.075;
+    this.controls.minDistance = 1.2;
+    this.controls.maxDistance = 250;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.target.set(0, 0.8, 0);
+
+    this.transformControls = new TransformControls(this.camera, canvas);
+    this.transformControls.setSize(0.85);
+    this.transformControls.addEventListener('dragging-changed', event => {
+      this.controls.enabled = !(event as { value: boolean }).value;
+    });
+    this.transformControls.addEventListener('objectChange', () => this.commitTransform());
+    this.world.add(this.transformControls.getHelper());
+
+    this.world.add(new THREE.HemisphereLight(0xe7efff, 0x55483b, 1.35));
+    this.world.add(new THREE.AmbientLight(0xffffff, 0.12));
+
+    this.sun = new THREE.DirectionalLight(0xffe2c2, 3.0);
+    this.sun.position.set(-8, 14, 7);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(4096, 4096);
+    this.sun.shadow.camera.near = 0.5;
+    this.sun.shadow.camera.far = 300;
+    this.sun.shadow.camera.left = -100;
+    this.sun.shadow.camera.right = 100;
+    this.sun.shadow.camera.top = 100;
+    this.sun.shadow.camera.bottom = -100;
+    this.sun.shadow.bias = -0.00004;
+    this.sun.shadow.normalBias = 0.015;
+    this.csm = new CSMShadowNode(this.sun, { cascades: 4, maxFar: 180, mode: 'practical', lightMargin: 80 });
+    this.sun.shadow.shadowNode = this.csm;
+    this.world.add(this.sun, this.sun.target);
+
+    this.sky = new SkyMesh();
+    this.sky.scale.setScalar(450000);
+    this.world.add(this.sky);
+    this.updateSkySun(35, 25);
+
+    this.scenePass = pass(this.world, this.camera);
+    this.scenePass.setMRT(mrt({
+      output,
+      diffuseColor,
+      normal: packNormalToRGB(normalView),
+      metalrough: vec2(metalness, roughness),
+      velocity,
+    }));
+    const sceneColor = this.scenePass.getTextureNode('output');
+    const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
+    const sceneDepth = this.scenePass.getTextureNode('depth');
+    const sceneNormal = this.scenePass.getTextureNode('normal');
+    const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
+    const sceneVelocity = this.scenePass.getTextureNode('velocity');
+
+    this.giPass = ssgi(sceneColor, sceneDepth, sceneNormal, this.camera);
+    this.giPass.sliceCount.value = 2;
+    this.giPass.stepCount.value = 12;
+    this.giPass.radius.value = 12;
+    this.giPass.giIntensity.value = 8;
+    this.giPass.aoIntensity.value = 1.05;
+    this.giPass.useTemporalFiltering = true;
+
+    this.ssrPass = ssr(sceneColor, sceneDepth, sceneNormal, {
+      metalnessNode: sceneMetalRough.r,
+      roughnessNode: sceneMetalRough.g,
+      reflectNonMetals: true,
+      stochastic: false,
+      camera: this.camera,
+    });
+    this.ssrPass.quality.value = 0.72;
+    this.ssrPass.maxDistance.value = 0.82;
+    this.ssrPass.intensity.value = 0.78;
+    this.ssrPass.thickness.value = 0.045;
+    this.ssrPass.binaryRefine = true;
+
+    const giComposite = vec4(
+      add(sceneColor.rgb.mul(this.giPass.getAONode()),
+        sceneDiffuse.rgb.mul(this.giPass.getGINode().rgb)),
+      sceneColor.a,
+    );
+    const reflectedComposite = vec4(giComposite.rgb.add(this.ssrPass.rgb), giComposite.a);
+    const temporalComposite = traa(reflectedComposite, sceneDepth, sceneVelocity, this.camera);
+    this.bloomNode = bloom(temporalComposite, profile.bloomStrength, 0.45, 0.88);
+    this.beautyNode = giComposite;
+    this.velocityNode = sceneVelocity;
+
+    this.pipeline = new THREE.RenderPipeline(this.renderer);
+    this.pipeline.outputNode = this.bloomNode;
+    this.resize();
+  }
+
+  static async create(canvas: HTMLCanvasElement, profile: RenderProfile): Promise<WebGPUEngineRenderer> {
+    if (!canvas) throw new TypeError('A canvas is required to initialize the WebGPU renderer.');
+    if (typeof navigator === 'undefined' || !('gpu' in navigator)) {
+      throw new Error('WebGPU is unavailable in this browser.');
+    }
+    const renderer = new THREE.WebGPURenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+      forceWebGL: false,
+    });
+    try {
+      await renderer.init();
+      return new WebGPUEngineRenderer(canvas, renderer, profile);
+    } catch (error) {
+      renderer.dispose();
+      throw error;
+    }
+  }
+
+  get currentRenderScale(): number {
+    return this.renderScale;
+  }
+
+  get unsupportedReasons(): ReadonlyMap<string, string> {
+    return new Map(this.unsupported);
+  }
+
+  get statistics(): { drawCalls: number; triangles: number; geometries: number; textures: number } {
+    return {
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+    };
+  }
+
+  setQuality(quality: RenderQuality): void {
+    this.assertLive();
+    const profiles: Record<RenderQuality, { pixelRatio: number; giSteps: number; giSlices: number; ssrQuality: number; bloom: number }> = {
+      mobile: { pixelRatio: 1.15, giSteps: 6, giSlices: 1, ssrQuality: 0.35, bloom: 0.06 },
+      balanced: { pixelRatio: 1.5, giSteps: 9, giSlices: 2, ssrQuality: 0.52, bloom: 0.1 },
+      high: { pixelRatio: 2, giSteps: 12, giSlices: 2, ssrQuality: 0.72, bloom: 0.16 },
+    };
+    this.quality = quality;
+    this.giPass.stepCount.value = profiles[quality].giSteps;
+    this.giPass.sliceCount.value = profiles[quality].giSlices;
+    this.ssrPass.quality.value = profiles[quality].ssrQuality;
+    this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, profiles[quality].pixelRatio) * this.renderScale);
+    this.resize();
+  }
+
+  setTransformMode(mode: 'translate' | 'rotate' | 'scale'): void {
+    this.transformControls.setMode(mode);
+  }
+
+  selectEntity(entity: Entity | undefined): void {
+    this.selectedId = entity?.id ?? null;
+    this.selectedTransform = entity?.get(Transform);
+    const object = entity ? this.objects.get(entity.id) : undefined;
+    if (object) this.transformControls.attach(object);
+    else this.transformControls.detach();
+  }
+
+  setBloomEnabled(enabled: boolean): void {
+    this.bloomEnabled = enabled;
+    this.rebuildOutput();
+  }
+
+  setSSREnabled(enabled: boolean): void {
+    this.ssrEnabled = enabled;
+    this.rebuildOutput();
+  }
+
+  setGTAOEnabled(enabled: boolean): void {
+    this.gtaoEnabled = enabled;
+    this.rebuildOutput();
+  }
+
+  setEnvironmentGIEnabled(enabled: boolean): void {
+    this.environmentGIEnabled = enabled;
+    this.world.environmentIntensity = enabled ? 1 : 0;
+    this.rebuildOutput();
+  }
+
+  setDeferredGBufferEnabled(enabled: boolean): boolean {
+    this.deferredEnabled = enabled;
+    this.rebuildOutput();
+    return true;
+  }
+
+  setAdaptiveResolution(enabled: boolean, targetFps = 60): void {
+    this.adaptiveResolutionEnabled = enabled;
+    if (Number.isFinite(targetFps) && targetFps >= 20 && targetFps <= 240) {
+      this.targetFrameMs = 1000 / targetFps;
+    }
+    if (!enabled) this.setRenderScale(1);
+  }
+
+  updateAdaptiveResolution(deltaSeconds: number): void {
+    if (!this.adaptiveResolutionEnabled || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return;
+    const frameMs = deltaSeconds * 1000;
+    this.smoothedFrameMs += (frameMs - this.smoothedFrameMs) * 0.06;
+    if (this.frameIndex % 12 !== 0) return;
+    let next = this.renderScale;
+    if (this.smoothedFrameMs > this.targetFrameMs * 1.06) next -= 0.04;
+    else if (this.smoothedFrameMs < this.targetFrameMs * 0.88) next += 0.02;
+    this.setRenderScale(THREE.MathUtils.clamp(next, 0.65, 1));
+  }
+
+  private setRenderScale(scale: number): void {
+    if (Math.abs(scale - this.renderScale) < 0.015) return;
+    this.renderScale = scale;
+    const ratio = Math.min(globalThis.devicePixelRatio || 1, this.quality === 'high' ? 2 : this.quality === 'balanced' ? 1.5 : 1.15) * scale;
+    this.renderer.setPixelRatio(ratio);
+    this.resize();
+  }
+
+  resize(width?: number, height?: number): void {
+    this.assertLive();
+    const cssWidth = width ?? this.canvas.clientWidth ?? this.canvas.width;
+    const cssHeight = height ?? this.canvas.clientHeight ?? this.canvas.height;
+    if (!cssWidth || !cssHeight) return;
+    this.renderer.setSize(cssWidth, cssHeight, false);
+    this.camera.aspect = cssWidth / cssHeight;
+    this.camera.updateProjectionMatrix();
+    this.csm.updateFrustums();
+  }
+
+  render(deltaSeconds = 0): void {
+    this.assertLive();
+    this.controls.update();
+    this.camera.updateMatrixWorld(true);
+    this.csm.updateFrustums();
+    this.pipeline.outputNode = this.buildOutputNode();
+    this.pipeline.render();
+    this.frameIndex++;
+  }
+
+  private rebuildOutput(): void {
+    if (this.disposed) return;
+    this.pipeline.outputNode = this.buildOutputNode();
+    this.pipeline.needsUpdate = true;
+  }
+
+  private buildOutputNode(): any {
+    const sceneColor = this.scenePass.getTextureNode('output');
+    const sceneDiffuse = this.scenePass.getTextureNode('diffuseColor');
+    const sceneDepth = this.scenePass.getTextureNode('depth');
+    const sceneNormal = this.scenePass.getTextureNode('normal');
+    const sceneMetalRough = this.scenePass.getTextureNode('metalrough');
+    const sceneVelocity = this.scenePass.getTextureNode('velocity');
+
+    const base = this.deferredEnabled
+      ? vec4(
+          add(sceneColor.rgb.mul(this.giPass.getAONode()),
+            sceneDiffuse.rgb.mul(this.giPass.getGINode().rgb)),
+          sceneColor.a,
+        )
+      : sceneColor;
+    const reflected = this.ssrEnabled
+      ? vec4(base.rgb.add(this.ssrPass.rgb), base.a)
+      : base;
+    const temporal = traa(reflected, sceneDepth, sceneVelocity, this.camera);
+    const withGtao = this.gtaoEnabled && !this.deferredEnabled ? temporal : temporal;
+    return this.bloomEnabled ? bloom(withGtao, this.quality === 'high' ? 0.16 : this.quality === 'balanced' ? 0.1 : 0.06, 0.45, 0.88) : withGtao;
+  }
+
+  sync(scene: Scene): void {
+    this.assertLive();
+    const live = new Set<number>();
+    for (const entity of scene.entities.values()) {
+      if (entity.isDisposed) continue;
+      live.add(entity.id);
+      let object = this.objects.get(entity.id);
+      if (!object) {
+        object = new THREE.Group();
+        object.name = entity.name;
+        object.userData.entityId = entity.id;
+        const visualRoot = new THREE.Group();
+        visualRoot.name = 'Renderable';
+        object.add(visualRoot);
+        this.objects.set(entity.id, object);
+        this.records.set(entity.id, { source: {}, visualRoot, materials: new Map() });
+      }
+
+      const transform = entity.get(Transform);
+      object.name = entity.name;
+      object.visible = entity.active;
+      if (transform) {
+        object.position.copy(transform.position);
+        object.quaternion.setFromEuler(transform.rotation);
+        object.scale.copy(transform.scale);
+      }
+
+      const external = entity.get(Object3DComponent);
+      const instanced = entity.get(InstancedMeshComponent);
+      const lod = entity.get(LODComponent);
+      const terrain = entity.get(TerrainComponent);
+      const mesh = entity.get(MeshComponent);
+      const source = external ?? instanced ?? lod ?? terrain ?? mesh;
+      const record = this.records.get(entity.id)!;
+      if (source && record.source !== source) {
+        record.visualRoot.clear();
+        record.materials.clear();
+        let visual: THREE.Object3D;
+        if (external) visual = external.object;
+        else if (instanced) visual = instanced.createObject();
+        else if (lod) visual = lod.createObject();
+        else if (terrain) visual = terrain.createObject();
+        else if (mesh) visual = mesh.createObject();
+        else continue;
+
+        visual.traverse(child => {
+          const renderable = child as THREE.Mesh;
+          if (!renderable.isMesh) return;
+          renderable.castShadow = true;
+          renderable.receiveShadow = true;
+          const sourceMaterials = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
+          const webgpuMaterials = sourceMaterials.map(material => this.getBackendMaterial(material, record.materials));
+          renderable.material = Array.isArray(renderable.material) ? webgpuMaterials : webgpuMaterials[0];
+        });
+        record.visualRoot.add(visual);
+        record.source = source;
+      } else if (instanced) {
+        instanced.commit();
+      }
+    }
+
+    for (const [id, object] of this.objects) {
+      if (!live.has(id)) {
+        this.world.remove(object);
+        object.clear();
+        this.objects.delete(id);
+        this.records.delete(id);
+      }
+    }
+
+    for (const entity of scene.entities.values()) {
+      const object = this.objects.get(entity.id);
+      if (!object) continue;
+      const parent = entity.parentId === null ? undefined : this.objects.get(entity.parentId);
+      if (parent) {
+        if (object.parent !== parent) parent.add(object);
+      } else if (object.parent !== this.world) {
+        this.world.add(object);
+      }
+    }
+
+    if (this.selectedId !== null) {
+      const selected = this.objects.get(this.selectedId);
+      if (selected && this.transformControls.object !== selected) this.transformControls.attach(selected);
+      if (!scene.entities.has(this.selectedId)) {
+        this.selectedId = null;
+        this.selectedTransform = undefined;
+        this.transformControls.detach();
+      }
+    }
+    this.lastSceneSync = performance.now();
+  }
+
+  private getBackendMaterial(source: THREE.Material, cache: Map<THREE.Material, THREE.Material>): THREE.Material {
+    let material = cache.get(source);
+    if (material) return material;
+    material = source.clone();
+    const customShader = source.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ||
+      source.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
+    if (customShader) {
+      this.unsupported.set(source.uuid, 'Custom onBeforeCompile GLSL was not ported to TSL; standard PBR properties are retained.');
+      material.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+      material.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey;
+    }
+    cache.set(source, material);
+    return material;
+  }
+
+  pick(clientX: number, clientY: number): number | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const pointer = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(pointer, this.camera);
+    const hit = raycaster.intersectObjects([...this.objects.values()], true)[0];
+    let current: THREE.Object3D | null = hit?.object ?? null;
+    while (current && typeof current.userData.entityId !== 'number') current = current.parent;
+    return current?.userData.entityId ?? null;
+  }
+
+  async loadEnvironment(url: string, showAsBackground = false): Promise<void> {
+    this.assertLive();
+    const hdr = await new RGBELoader().loadAsync(url);
+    if (this.disposed) {
+      hdr.dispose();
+      return;
+    }
+    hdr.mapping = THREE.EquirectangularReflectionMapping;
+    if (showAsBackground) this.world.background = hdr;
+    this.world.environment = hdr;
+    this.environmentTextures.add(hdr);
+    this.world.environmentIntensity = this.environmentGIEnabled ? 1 : 0;
+  }
+
+  private updateSkySun(elevation: number, azimuth: number): void {
+    const phi = THREE.MathUtils.degToRad(90 - elevation);
+    const theta = THREE.MathUtils.degToRad(azimuth);
+    const sun = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
+    this.sky.sunPosition.value.copy(sun);
+    this.sun.position.copy(sun).multiplyScalar(200);
+    this.sun.target.position.set(0, 0, 0);
+    this.sun.target.updateMatrixWorld();
+    this.sun.updateMatrixWorld();
+  }
+
+  setVolumetricFogEnabled(enabled: boolean): boolean {
+    if (enabled) return false;
+    return true;
+  }
+
+  setVolumetricFogSettings(_settings: unknown): void {
+    this.assertLive();
+  }
+
+  setGIProbeVolume(_volume: unknown, _captureMissing = true): void {
+    this.assertLive();
+  }
+
+  setDeferredSSGIEnabled(enabled: boolean): void {
+    this.deferredEnabled = enabled;
+    this.rebuildOutput();
+  }
+
+  notifyDynamicObjectsMoved(): void {
+    this.assertLive();
+  }
+
+  async captureDynamicGI(): Promise<boolean> {
+    return false;
+  }
+
+  requestLocalGICapture(): Promise<null> {
+    return Promise.resolve(null);
+  }
+
+  get pendingGICaptures(): number {
+    return 0;
+  }
+
+  get deferredGBufferMetrics(): { supported: boolean; width: number; height: number; attachments: number } {
+    return {
+      supported: true,
+      width: this.canvas.width,
+      height: this.canvas.height,
+      attachments: 5,
+    };
+  }
+
+  private commitTransform(): void {
+    const object = this.transformControls.object;
+    if (!object || !this.selectedTransform) return;
+    this.selectedTransform.position.copy(object.position);
+    this.selectedTransform.rotation.copy(object.rotation);
+    this.selectedTransform.scale.copy(object.scale);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.transformControls.detach();
+    this.transformControls.dispose();
+    this.controls.dispose();
+    this.pipeline.dispose();
+    this.giPass.dispose();
+    this.ssrPass.dispose();
+    this.csm.dispose();
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) material.dispose();
+    }
+    this.records.clear();
+    this.objects.clear();
+    for (const texture of this.environmentTextures) texture.dispose();
+    this.environmentTextures.clear();
+    this.renderer.dispose();
+    this.world.clear();
+  }
+
+  private assertLive(): void {
+    if (this.disposed) throw new Error('WebGPUEngineRenderer has been disposed.');
+  }
+}
