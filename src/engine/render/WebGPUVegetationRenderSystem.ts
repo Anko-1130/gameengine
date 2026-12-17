@@ -215,6 +215,14 @@ export class WebGPUVegetationRenderSystem {
     this.assertLive();
     camera.updateMatrixWorld(true);
     this.sync(scene, camera);
+    camera.getWorldPosition(this.cameraPosition);
+    const frameSettings: GPUVegetationFrameSettings = {
+      cameraPosition: this.cameraPosition,
+      lightDirection: this.lightDirection,
+      lightColor: this.lightColor,
+      lightIntensity: this.lightIntensity,
+      ambientColor: this.ambientColor,
+    };
 
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.viewProjection.premultiply(WEBGPU_CLIP_ADJUSTMENT);
