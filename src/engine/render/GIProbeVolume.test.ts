@@ -67,6 +67,22 @@ describe('GIProbeVolume', () => {
     volume.dispose();
   });
 
+  it('clears the full volume in one logical operation and remains safe when repeated', () => {
+    const volume = new GIProbeVolume({ bounds, spacing: 2 });
+    for (let index = 0; index < volume.probeCount; index++) {
+      volume.setProbe(index, new THREE.LightProbe(), { visibility: 0.35 });
+    }
+    expect(volume.clearAllProbes()).toBe(volume.probeCount);
+    expect(volume.readyProbeCount).toBe(0);
+    expect(volume.clearAllProbes()).toBe(0);
+    const visibility = volume.occlusionTexture.image.data as Float32Array;
+    for (let index = 0; index < volume.probeCount; index++) {
+      expect(visibility[index * 8 + 3]).toBe(1);
+      expect(visibility[index * 8 + 7]).toBe(0);
+    }
+    volume.dispose();
+  });
+
   it('estimates visibility and bent normals from surrounding geometry', () => {
     const volume = new GIProbeVolume({ bounds, spacing: 4, captureRadius: 3 });
     const wall = new THREE.Mesh(
