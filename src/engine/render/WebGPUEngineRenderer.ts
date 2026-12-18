@@ -28,6 +28,7 @@ import {
   normalize,
   pow,
   sqrt,
+  sin,
   smoothstep,
   fract,
   step,
@@ -675,22 +676,18 @@ export class WebGPUEngineRenderer {
    * direct in-scattering in fog and foliage, coupling visible clouds to lighting.
    */
   private cloudShadowAt(worldPosition: any): any {
-    const gradient = Fn((([i]: any[]) => {
-      const p = fract(i.xyx.mul(vec3(0.1031, 0.1030, 0.0973))).toVar();
-      p.addAssign(dot(p, p.yzx.add(33.33)));
-      return fract(p.xx.add(p.yz).mul(p.zy)).mul(2).sub(1);
-    }) as any, { i: 'vec2', return: 'vec2' });
-    const noise = Fn((([p]: any[]) => {
-      const cell = floor(p);
-      const local = fract(p);
-      const fade = local.mul(local).mul(local)
-        .mul(local.mul(local.mul(6).sub(15)).add(10));
-      const a = dot(gradient(cell), local);
-      const b = dot(gradient(cell.add(vec2(1, 0))), local.sub(vec2(1, 0)));
-      const c = dot(gradient(cell.add(vec2(0, 1))), local.sub(vec2(0, 1)));
-      const d = dot(gradient(cell.add(vec2(1, 1))), local.sub(vec2(1, 1)));
-      return mix(mix(a, b, fade.x), mix(c, d, fade.x), fade.y).mul(1.6);
-    }) as any, { p: 'vec2', return: 'float' });
+    const hash = (point: any, seed: number): any =>
+      fract(sin(dot(point, vec2(127.1, 311.7)).add(seed)).mul(43758.5453));
+    const valueNoise = (point: any, seed: number): any => {
+      const cell = floor(point);
+      const local = fract(point);
+      const fade = local.mul(local).mul(float(3).sub(local.mul(2)));
+      const a = hash(cell, seed);
+      const b = hash(cell.add(vec2(1, 0)), seed);
+      const c = hash(cell.add(vec2(0, 1)), seed);
+      const d = hash(cell.add(vec2(1, 1)), seed);
+      return mix(mix(a, b, fade.x), mix(c, d, fade.x), fade.y);
+    };
 
     const sun = normalize(this.sunDirection);
     const cloudHeight = mix(1800, 5200, this.sky.cloudElevation);
@@ -700,13 +697,11 @@ export class WebGPUEngineRenderer {
     const cloudUV = cloudPosition.xz.mul(this.sky.cloudScale)
       .add(time.mul(this.sky.cloudSpeed));
     const drift = time.mul(this.sky.cloudSpeed).mul(300);
-    const p = cloudUV.mul(1000);
-    const cloudNoise = noise(p)
-      .add(noise(p.mul(2).add(drift)).mul(0.5))
-      .add(noise(p.mul(4).add(drift.mul(3))).mul(0.25))
-      .add(noise(p.mul(8).add(drift.mul(7))).mul(0.125))
-      .div(1.875).mul(0.7).add(0.5).clamp(0, 1);
-    const region = noise(cloudUV.mul(300)).mul(0.37).add(0.5);
+    const p = cloudUV.mul(1000).add(vec2(drift, drift.mul(0.73)));
+    const cloudNoise = valueNoise(p, 11).mul(0.56)
+      .add(valueNoise(p.mul(2).add(vec2(17, 9)), 29).mul(0.28))
+      .add(valueNoise(p.mul(4).add(vec2(31, 47)), 53).mul(0.16));
+    const region = valueNoise(cloudUV.mul(300), 71);
     const coverage = clamp(this.sky.cloudCoverage.add(region.sub(0.5).mul(0.6)), 0, 1);
     const threshold = float(1).sub(coverage);
     const cloudMask = smoothstep(threshold, threshold.add(0.3), cloudNoise);
@@ -1326,7 +1321,7 @@ export class WebGPUEngineRenderer {
               .mul(binding.intensity)
               .mul(attenuation)
               .mul(cone)
-              .mul(binding.light.castShadow ? shadow(binding.light as any) : float(1));
+              .mul(binding.light.castShadow ? (shadow as any)(binding.light) : float(1));
             localScattering = localScattering.add(contribution);
           }
         }
