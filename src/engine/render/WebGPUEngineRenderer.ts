@@ -650,6 +650,8 @@ export class WebGPUEngineRenderer {
       this.volumeMesh.updateMatrixWorld(true);
     }
     this.camera.updateMatrixWorld(true);
+    this.world.updateMatrixWorld(true);
+    this.updateFoliageScatteringUniforms();
     if (this.csm.camera) this.csm.updateFrustums();
     this.updateReflectionProbes(deltaSeconds);
     void this.giCaptureScheduler.processFrame(1);
@@ -874,6 +876,7 @@ export class WebGPUEngineRenderer {
     for (const record of this.records.values()) {
       for (const [sourceMaterial] of record.materials) this.getBackendMaterial(sourceMaterial, record.materials);
     }
+    this.updateFoliageScatteringGraph();
     this.syncReflectionProbes(scene);
   }
 
@@ -1137,6 +1140,7 @@ export class WebGPUEngineRenderer {
         .mul(surfaceThickness.mul(-2).exp());
       const sunColor = vec3(this.sun.color.r, this.sun.color.g, this.sun.color.b).mul(this.sun.intensity);
       material.userData.aetherFoliageEmissiveNode = transmission.mul(attenuation).mul(sunColor);
+      material.userData.aetherNativeVegetationMetadata = metadata;
     }
 
     this.initializeNodeMaterial(material, source);
@@ -1156,6 +1160,7 @@ export class WebGPUEngineRenderer {
       source.emissive.b * source.emissiveIntensity,
     ));
     material.userData.aetherBaseEmissionUniform = emission;
+    material.userData.aetherBaseEmissionBaseNode = emission;
     material.userData.aetherBaseEmissionNode = emission;
     if (material.userData.aetherFoliageEmissiveNode) {
       material.userData.aetherBaseEmissionNode = add(
@@ -1165,6 +1170,130 @@ export class WebGPUEngineRenderer {
     }
     this.attachProbeVolumeLighting(material);
     this.attachLocalReflectionEnvironment(material);
+  }
+
+  /**
+   * Builds a foliage transmission lobe for every local point/spot light in the
+   * scene. The light data is uniform-backed and refreshed per frame, while the
+   * graph is rebuilt only when the light set or its cone/range configuration changes.
+   */
+  private updateFoliageScatteringGraph(): void {
+    const lights: Array<THREE.PointLight | THREE.SpotLight> = [];
+    this.world.traverse(object => {
+      const light = object as THREE.PointLight & THREE.SpotLight;
+      if (!object.visible || light === this.sun || light.intensity <= 0) return;
+      if (light.isPointLight || light.isSpotLight) lights.push(light);
+    });
+    const selectedLights = lights.slice(0, 8);
+
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) {
+        if (!(material instanceof MeshStandardNodeMaterial) ||
+            !material.userData.aetherNativeVegetationMetadata) continue;
+        const metadata = material.userData.aetherNativeVegetationMetadata as NativeVegetationMetadata;
+        const foliage = metadata.foliage;
+        if (!foliage || foliage.transmissionStrength <= 0) continue;
+        const signature = selectedLights.map(light => [
+          light.uuid,
+          light.isSpotLight ? (light as THREE.SpotLight).angle : 0,
+          light.isSpotLight ? (light as THREE.SpotLight).penumbra : 0,
+          light.distance,
+          light.decay,
+        ].join(':')).join('|');
+        if (material.userData.aetherFoliageLightSignature === signature) continue;
+
+        const bindings = selectedLights.map(light => ({
+          light,
+          position: uniform(new THREE.Vector3()),
+          direction: uniform(new THREE.Vector3(0, -1, 0)),
+          color: uniform(light.color.clone()),
+          intensity: uniform(light.intensity),
+          distance: uniform(light.distance),
+          decay: uniform(light.decay),
+          isSpot: light.isSpotLight,
+          cosOuter: Math.cos(light.isSpotLight ? (light as THREE.SpotLight).angle : 0),
+          cosInner: Math.cos(light.isSpotLight
+            ? (light as THREE.SpotLight).angle * (1 - (light as THREE.SpotLight).penumbra)
+            : 0),
+        }));
+        let localScattering: any = vec3(0);
+        if (bindings.length > 0) {
+          const thicknessSample = foliage.thicknessMap
+            ? texture(foliage.thicknessMap).sample(uv()).r
+            : float(1);
+          const surfaceThickness = thicknessSample.mul(foliage.thickness).clamp(0, 1);
+          const absorption = vec3(...foliage.absorptionColor).mul(surfaceThickness.mul(-4)).exp();
+          const transmission = vec3(...foliage.transmissionColor);
+          for (const binding of bindings) {
+            const toLight = binding.position.sub(positionWorld);
+            const distanceSquared = max(dot(toLight, toLight), float(0.01));
+            const lightDistance = sqrt(distanceSquared);
+            const lightDirection = toLight.div(lightDistance);
+            const backLighting = normalWorld.negate().normalize().dot(lightDirection).max(0);
+            const wrapped = backLighting.add(foliage.transmissionWrap)
+              .div(1 + foliage.transmissionWrap).clamp(0, 1);
+            const lobe = backLighting.pow(foliage.scatteringPower)
+              .add(wrapped.mul(0.25));
+            let attenuation = float(1).div(
+              pow(max(lightDistance, float(0.01)), binding.decay),
+            );
+            const rangeFade = binding.distance.greaterThan(0)
+              ? float(1).sub(lightDistance.div(binding.distance)).clamp(0, 1).pow(2)
+              : float(1);
+            attenuation = attenuation.mul(rangeFade);
+            let cone = float(1);
+            if (binding.isSpot) {
+              const coneCosine = binding.direction.dot(lightDirection.negate());
+              cone = coneCosine.sub(binding.cosOuter)
+                .div(Math.max(binding.cosInner - binding.cosOuter, 0.001))
+                .clamp(0, 1);
+            }
+            const contribution = transmission.mul(lobe)
+              .mul(foliage.transmissionStrength)
+              .mul(absorption)
+              .mul(surfaceThickness.mul(-2).exp())
+              .mul(binding.color)
+              .mul(binding.intensity)
+              .mul(attenuation)
+              .mul(cone);
+            localScattering = localScattering.add(contribution);
+          }
+        }
+        material.userData.aetherFoliageLightBindings = bindings;
+        material.userData.aetherFoliageLightSignature = signature;
+        const baseEmission = material.userData.aetherBaseEmissionBaseNode ??
+          material.userData.aetherBaseEmissionUniform;
+        material.userData.aetherBaseEmissionNode = bindings.length > 0
+          ? add(baseEmission, localScattering)
+          : baseEmission;
+        this.attachProbeVolumeLighting(material);
+      }
+    }
+  }
+
+  private updateFoliageScatteringUniforms(): void {
+    for (const record of this.records.values()) {
+      for (const material of record.materials.values()) {
+        const bindings = material.userData.aetherFoliageLightBindings as Array<{
+          light: THREE.PointLight | THREE.SpotLight;
+          position: { value: THREE.Vector3 };
+          direction: { value: THREE.Vector3 };
+          color: { value: THREE.Color };
+          intensity: { value: number };
+          distance: { value: number };
+          decay: { value: number };
+        }> | undefined;
+        if (!bindings) continue;
+        for (const binding of bindings) {
+          binding.light.getWorldPosition(binding.position.value);
+          binding.light.getWorldDirection(binding.direction.value);
+          binding.color.value.copy(binding.light.color);
+          binding.intensity.value = binding.light.intensity;
+          binding.distance.value = binding.light.distance;
+          binding.decay.value = binding.light.decay;
+        }
+      }
+    }
   }
 
   private attachProbeVolumeLighting(material: THREE.Material): void {
