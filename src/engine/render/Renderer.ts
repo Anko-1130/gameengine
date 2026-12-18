@@ -1065,5 +1065,8 @@ export class EngineRenderer {
     this.visualSources.clear();
     this.renderGraph.clear();
     this.frameProfiler.clear();
+    // Drop renderer-owned scene references after releasing backend resources.
+    // Scene components retain ownership of their source geometries/materials.
+    this.world.clear();
   }
 }
