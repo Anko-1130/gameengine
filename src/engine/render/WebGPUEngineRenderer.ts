@@ -358,6 +358,11 @@ export class WebGPUEngineRenderer {
     this.installAtmosphereLutCorrection();
     this.world.add(this.sky);
     this.updateSkySun(35, 25);
+    // Feed the same procedural cloud field into the directional light so
+    // clouds cast projected shadows on opaque surfaces, fog and foliage.
+    (this.sun as any).colorNode = Fn(() =>
+      uniform(this.sun.color).mul(this.sun.intensity).mul(this.cloudShadowAt(positionWorld)),
+    )();
 
     this.scenePass = pass(this.world, this.camera);
     this.scenePass.setMRT(mrt({
