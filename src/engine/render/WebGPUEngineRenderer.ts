@@ -214,7 +214,7 @@ export class WebGPUEngineRenderer {
   private readonly ssrPass: ReturnType<typeof ssr>;
   private readonly gtaoPass: ReturnType<typeof ao>;
   private readonly objects = new Map<number, THREE.Group>();
-  private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D }>();
+  private readonly reflectionProbes = new Map<number, { probe: ReflectionProbeComponent; owner: THREE.Object3D; boxRotation: THREE.Quaternion }>();
   private readonly reflectionProbePMREMs = new Map<number, THREE.CubeRenderTarget>();
   private readonly dirtyReflectionProbeIds = new Set<number>();
   private lastReflectionProbeId = -1;
@@ -897,8 +897,14 @@ export class WebGPUEngineRenderer {
         this.reflectionProbePMREMs.delete(entity.id);
         this.dirtyReflectionProbeIds.delete(entity.id);
         changed = true;
+      } else if (previous && previous.boxRotation.angleTo(probe.boxRotation) > 1e-6) {
+        changed = true;
       }
-      this.reflectionProbes.set(entity.id, { probe, owner });
+      this.reflectionProbes.set(entity.id, {
+        probe,
+        owner,
+        boxRotation: probe.boxRotation.clone(),
+      });
       owner.updateWorldMatrix(true, false);
       probe.setPosition(owner.getWorldPosition(new THREE.Vector3()));
     }
