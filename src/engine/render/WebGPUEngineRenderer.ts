@@ -164,7 +164,7 @@ export class WebGPUEngineRenderer {
     supportsSpotLightShadows: true,
     supportsAtmosphericSky: true,
     supportsVolumetricFog: true,
-    supportsVolumetricTemporalHistory: false,
+    supportsVolumetricTemporalHistory: true,
     supportsVolumetricShadowing: true,
     supportsSpatialGIProbes: true,
     supportsGIProbeCapture: true,
