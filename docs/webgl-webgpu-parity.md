@@ -62,7 +62,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] WebGL context-loss/restoration handling with renderer reset, resize and scene resynchronization.
 - [ ] Full idempotent resource-teardown parity across both backends.
 - [x] Scene-level WebGL2 fallback when native TSL vegetation reports unsupported thickness-map features; unsupported foliage is not silently dropped.
-- [ ] General per-material custom-GLSL-to-TSL migration and fallback coverage beyond the current scene-level guard.
+- [ ] Native TSL migration remains incomplete; startup now switches the whole scene to WebGL2 when any unsupported material is detected.
 
 ## Completion rules
 
