@@ -675,12 +675,12 @@ export class WebGPUEngineRenderer {
    * direct in-scattering in fog and foliage, coupling visible clouds to lighting.
    */
   private cloudShadowAt(worldPosition: any): any {
-    const gradient = Fn(([i]: [any]) => {
+    const gradient = Fn(({ i }: { i: any }) => {
       const p = fract(i.xyx.mul(vec3(0.1031, 0.1030, 0.0973))).toVar();
       p.addAssign(dot(p, p.yzx.add(33.33)));
       return fract(p.xx.add(p.yz).mul(p.zy)).mul(2).sub(1);
     }, { i: 'vec2', return: 'vec2' });
-    const noise = Fn(([p]: [any]) => {
+    const noise = Fn(({ p }: { p: any }) => {
       const cell = floor(p);
       const local = fract(p);
       const fade = local.mul(local).mul(local)
