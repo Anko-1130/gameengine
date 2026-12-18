@@ -1170,14 +1170,12 @@ export class WebGPUEngineRenderer {
       source.emissive.b * source.emissiveIntensity,
     ));
     material.userData.aetherBaseEmissionUniform = emission;
-    material.userData.aetherBaseEmissionBaseNode = emission;
-    material.userData.aetherBaseEmissionNode = emission;
+    let baseEmission: any = emission;
     if (material.userData.aetherFoliageEmissiveNode) {
-      material.userData.aetherBaseEmissionNode = add(
-        emission,
-        material.userData.aetherFoliageEmissiveNode,
-      );
+      baseEmission = add(emission, material.userData.aetherFoliageEmissiveNode);
     }
+    material.userData.aetherBaseEmissionBaseNode = baseEmission;
+    material.userData.aetherBaseEmissionNode = baseEmission;
     this.attachProbeVolumeLighting(material);
     this.attachLocalReflectionEnvironment(material);
   }
