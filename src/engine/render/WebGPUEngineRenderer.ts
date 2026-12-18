@@ -679,9 +679,9 @@ export class WebGPUEngineRenderer {
     const hash = (point: any, seed: number): any =>
       fract(sin(dot(point, vec2(127.1, 311.7)).add(seed)).mul(43758.5453));
     const valueNoise = (point: any, seed: number): any => {
-      const cell = floor(point);
-      const local = fract(point);
-      const fade = local.mul(local).mul(float(3).sub(local.mul(2)));
+      const cell: any = floor(point) as any;
+      const local: any = fract(point) as any;
+      const fade: any = local.mul(local).mul(float(3).sub(local.mul(2)));
       const a = hash(cell, seed);
       const b = hash(cell.add(vec2(1, 0)), seed);
       const c = hash(cell.add(vec2(0, 1)), seed);
