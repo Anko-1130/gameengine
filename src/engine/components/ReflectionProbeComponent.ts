@@ -160,6 +160,18 @@ export class ReflectionProbeComponent {
     this.dirty = true;
   }
 
+  setBoxRotation(rotation: THREE.Quaternion): void {
+    if (this.disposed) return;
+    if (![rotation.x, rotation.y, rotation.z, rotation.w].every(Number.isFinite) ||
+        rotation.lengthSq() < 1e-8) {
+      throw new RangeError('Reflection probe boxRotation must be a finite non-zero quaternion.');
+    }
+    const next = rotation.clone().normalize();
+    if (this.boxRotation.angleTo(next) <= 1e-7) return;
+    this.boxRotation.copy(next);
+    this.dirty = true;
+  }
+
   markDirty(): void {
     if (!this.disposed) this.dirty = true;
   }
