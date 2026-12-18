@@ -47,6 +47,7 @@ import {
   velocity,
   reflectVector,
   pmremTexture,
+  shadow,
 } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
@@ -1324,7 +1325,8 @@ export class WebGPUEngineRenderer {
               .mul(binding.color)
               .mul(binding.intensity)
               .mul(attenuation)
-              .mul(cone);
+              .mul(cone)
+              .mul(binding.light.castShadow ? shadow(binding.light) : float(1));
             localScattering = localScattering.add(contribution);
           }
         }
