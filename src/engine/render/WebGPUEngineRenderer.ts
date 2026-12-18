@@ -1049,9 +1049,20 @@ export class WebGPUEngineRenderer {
       return this.getBackendMaterial(source, cache);
     }
 
-    const material = new MeshStandardNodeMaterial();
+    const material = new MeshPhysicalNodeMaterial();
     material.copy(source);
     material.side = THREE.DoubleSide;
+    const foliage = metadata.foliage;
+    if (foliage) {
+      // Use the native physical transmission model as well as the custom
+      // wrapped-light lobe. Thickness-map values feed the physical path and
+      // attenuation color/distance provide wavelength-dependent absorption.
+      material.transmission = THREE.MathUtils.clamp(foliage.transmissionStrength, 0, 1);
+      material.thickness = Math.max(foliage.thickness, 0);
+      material.thicknessMap = foliage.thicknessMap;
+      material.attenuationColor.setRGB(...foliage.absorptionColor);
+      material.attenuationDistance = Math.max(foliage.thickness, 0.001);
+    }
     const wind = metadata.wind;
     if (wind) {
       const p = positionLocal;
@@ -1122,7 +1133,6 @@ export class WebGPUEngineRenderer {
         .normalize();
     }
 
-    const foliage = metadata.foliage;
     if (foliage && foliage.transmissionStrength > 0) {
       const transmission = vec3(...foliage.transmissionColor);
       const thicknessSample = foliage.thicknessMap
