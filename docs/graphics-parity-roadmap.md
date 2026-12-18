@@ -26,7 +26,7 @@ Implemented in this path:
 - Local specular reflection probes: backend-native cubemap targets, budgeted round-robin capture, common GGX PMREM prefiltering, up to two local probe blends with global environment fallback, spherical influence weighting and box-projected reflection directions.
 - Height-aware volumetric fog using a depth-clipped VolumeNodeMaterial ray march, Bayer dithering, a downsampled/blurred volume pass, and adjustable density, base height, falloff, anisotropy and sample count. The editor exposes a VOLUMETRICS toggle.
 - Rayleigh/Mie SkyMesh atmosphere with procedural clouds and HDR environment loading.
-- Instanced foliage deformation in TSL, with the same deformation expression used for the shadow position. Thickness/absorption-based leaf transmission is approximated through a directional emissive lobe. This is not a full BSSRDF port.
+- Instanced foliage deformation in TSL shares shadow and velocity paths; MeshPhysicalNodeMaterial thickness-map transmission/attenuation and cloud-shadowed directional plus shadowed point/spot scattering are active. Non-local BSSRDF transport remains.
 - Adaptive render-scale control and explicit capability reporting for unsupported effects.
 
 ## Remaining WebGPU parity gaps
