@@ -161,6 +161,9 @@ describe('GIProbeVolume', () => {
     standard.dispose();
     fast.dispose();
     ultra.dispose();
+    expect(() => standard.dispose()).not.toThrow();
+    expect(() => fast.dispose()).not.toThrow();
+    expect(() => ultra.dispose()).not.toThrow();
   });
 
   it('rejects volumes which exceed the explicit allocation budget', () => {
