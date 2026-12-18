@@ -10,7 +10,7 @@ This document compares the two renderer implementations in this repository. It i
 | Directional shadows | CascadedShadowSystem, practical splits, stabilized shadow cameras, bias/normal-bias controls, soft PCF | Four practical CSMShadowNode cascades with a contact-hardening PCSS filter node | Source-level PCSS path and deterministic blocker/penumbra tests present; image parity is not claimed |
 | Spot shadows | Deferred spot-light shadow sampling in the WebGL lighting path | Native Three.js r187 SpotLight shadow nodes with per-light matrices and the shared PCSS filter node | Functional per-light path present; no custom shared atlas is required |
 | SSGI | Temporal reprojection, depth/normal rejection, variance clipping, spatial denoising and second diffuse bounce | Primary TSL SSGI, lower-cost second diffuse SSGI bounce, depth/normal/luma DenoiseNode, diffuse TemporalReprojectNode (velocity reprojection, depth/normal confidence, YCoCg variance clipping) and final TRAA | Two-bounce screen-space path is present; world-space higher-order transport remains |
-| GI probes | Runtime SH probe volume, visibility/bent-normal leak reduction, capture scheduling and bake asset import/export | L2 SH probe volume, trilinear interpolation, availability/visibility, bent-normal leak reduction, progressive capture, shared bake import/export and scheduled dynamic recapture | Partial: two-pass world-space SH probe bounce is connected; higher orders beyond the second bounce remain |
+| GI probes | Runtime SH probe volume, visibility/bent-normal leak reduction, capture scheduling and bake asset import/export | L2 SH probe volume, trilinear interpolation, availability/visibility, bent-normal leak reduction, progressive capture, shared bake import/export and scheduled dynamic recapture | Partial: configurable 1–4-pass world-space SH probe transport is connected; higher orders beyond the second bounce remain |
 | Specular reflections | SSR plus local GGX PMREM probes and box projection | SSR plus local GGX PMREM probes, two-probe blend, spherical weighting, box projection, specular TemporalReprojectNode with hit-point parallax and final TRAA | Temporal specular reprojection and quaternion-oriented box projection are connected |
 | Atmosphere | Calibrated Rayleigh/Mie transmittance/scattering LUT and volumetric cloud field | SkyMesh analytic atmosphere/clouds with a blended calibrated transmittance/scattering LUT correction | Partial: full LUT replacement, volumetric cloud-shadow coupling and matching horizon/sun transitions remain |
 | Volumetric fog | Depth-aware screen-space ray march, HG phase, local point/spot contribution, directional shadow sampling, temporal reprojection/depth rejection/neighborhood clipping | Depth-clipped VolumeNodeMaterial ray march, height density, phase-weighted directional scattering, CSM PCSS/local-light shadow injection, separate TemporalReprojectNode history with surface depth/normal/velocity guides, Bayer dithering and downsampled blur | Partial: surface-guided volume reprojection is an approximation; volumetric cloud coupling remains |
@@ -36,8 +36,8 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] Add depth/normal/luma-guided spatial denoising and diffuse TemporalReprojectNode with velocity reprojection, depth/normal rejection and YCoCg variance clipping.
 - [x] Shared versioned GI bake import/export and scheduled dynamic probe re-capture (WebGPU `exportGIBake` / `restoreGIBake` / `notifyDynamicObjectsMoved`).
 - [x] Keep two-bounce screen-space SSGI distinct from world-space probe transport.
-- [x] Capture an additional world-space SH bounce after the initial probe field is complete, and after dynamic probe refresh.
-- [ ] Higher-order world-space transport beyond the second probe bounce.
+- [x] Capture configurable 1–4-pass world-space SH transport (3 passes by default), including dynamic probe refresh.
+- [x] Higher-order world-space SH transport through repeated probe capture passes.
 
 ### C. Reflections and environment
 - [x] WebGPU local cubemap capture and GGX PMREM prefilter.
@@ -49,7 +49,7 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [x] WebGPU SkyMesh atmosphere/cloud baseline.
 - [x] Depth-clipped height fog ray march and TSL wind deformation.
 - [x] Blend the calibrated transmittance/scattering LUT into the WebGPU SkyMesh while retaining procedural cloud and sun-disc layers.
-- [ ] Full LUT replacement, volumetric cloud-shadow coupling and matching horizon/sun transitions.
+- [ ] Full LUT replacement, opaque-surface cloud shadows and matching horizon/sun transitions.
 - [x] Dedicated volume-layer temporal history with depth/normal/velocity rejection and variance clipping; shadow injection is connected. Surface motion is used as the current reprojection guide.
 - [x] Foliage wind motion vectors from previous-frame wind deformation; shadow positions use the current deformation.
 - [x] Thickness-map transmission/attenuation through MeshPhysicalNodeMaterial and wrapped scattering from directional, point and spot lights.
