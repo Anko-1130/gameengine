@@ -52,7 +52,8 @@ Physical GPU image capture, adapter-specific performance measurement and real-de
 - [ ] Full LUT replacement, volumetric cloud-shadow coupling and matching horizon/sun transitions.
 - [x] Dedicated volume-layer temporal history with depth/normal/velocity rejection and variance clipping; shadow injection is connected. Surface motion is used as the current reprojection guide.
 - [x] Foliage wind motion vectors from previous-frame wind deformation; shadow positions use the current deformation.
-- [ ] Full thickness-map/BSSRDF transmission and per-light scattering parity.
+- [x] Thickness-map transmission/attenuation through MeshPhysicalNodeMaterial and wrapped scattering from directional, point and spot lights.
+- [ ] Non-local BSSRDF transport beyond the current physical transmission approximation.
 
 ### E. Pipeline, editor and GPU integration
 - [x] WebGPU renderer path and editor backend selection.
