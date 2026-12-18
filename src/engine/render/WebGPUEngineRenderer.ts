@@ -678,7 +678,9 @@ export class WebGPUEngineRenderer {
       const sun = normalize(this.sky.sunPosition);
       const viewCosine = direction.y.clamp(-1, 1);
       const sunCosine = sun.y.clamp(-1, 1);
-      const altitude = float(0.025);
+      // The LUT altitude axis is quadratic in physical altitude (0–80 km).
+      // Convert the camera's world-space meters to that normalized table coordinate.
+      const altitude = sqrt(clamp(cameraPosition.y.div(80000), 0, 1));
 
       const slicePosition = clamp(sunCosine.mul(0.5).add(0.5), 0, 1).mul(sunSlices - 1);
       const lowerSlice = floor(slicePosition);
