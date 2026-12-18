@@ -1258,7 +1258,7 @@ export class WebGPUEngineRenderer {
               ? float(1).sub(lightDistance.div(binding.distance)).clamp(0, 1).pow(2)
               : float(1);
             attenuation = attenuation.mul(rangeFade);
-            let cone = float(1);
+            let cone: any = float(1);
             if (binding.isSpot) {
               const coneCosine = binding.direction.dot(lightDirection.negate());
               cone = coneCosine.sub(binding.cosOuter)
