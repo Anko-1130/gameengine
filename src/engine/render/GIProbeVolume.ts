@@ -9,6 +9,8 @@ export interface GIProbeVolumeOptions {
   leakReduction?: number;
   /** Uniform visibility rays per probe: 14, 26, 42, or 64. */
   occlusionSamples?: 14 | 26 | 42 | 64;
+  /** Total world-space SH capture passes, including the initial capture (1–4). */
+  worldSpaceBounceCount?: number;
 }
 
 export interface GIProbeOcclusion {
@@ -50,6 +52,7 @@ export class GIProbeVolume {
   readonly captureRadius: number;
   readonly leakReduction: number;
   readonly occlusionSampleCount: 14 | 26 | 42 | 64;
+  readonly worldSpaceBounceCount: number;
   private readonly occlusionSampleDirections: THREE.Vector3[];
   readonly probePositions: THREE.Vector3[] = [];
   readonly shTexture: THREE.DataTexture;
@@ -106,8 +109,12 @@ export class GIProbeVolume {
       throw new RangeError('leakReduction must be in [0, 1].');
     }
     const occlusionSampleCount = options.occlusionSamples ?? 42;
+    const worldSpaceBounceCount = options.worldSpaceBounceCount ?? 3;
     if (![14, 26, 42, 64].includes(occlusionSampleCount)) {
       throw new RangeError('occlusionSamples must be 14, 26, 42, or 64.');
+    }
+    if (!Number.isInteger(worldSpaceBounceCount) || worldSpaceBounceCount < 1 || worldSpaceBounceCount > 4) {
+      throw new RangeError('worldSpaceBounceCount must be an integer from 1 to 4.');
     }
 
     this.bounds = bounds;
@@ -117,6 +124,7 @@ export class GIProbeVolume {
     this.captureRadius = captureRadius;
     this.leakReduction = leakReduction;
     this.occlusionSampleCount = occlusionSampleCount;
+    this.worldSpaceBounceCount = worldSpaceBounceCount;
     this.occlusionSampleDirections = createOcclusionSampleDirections(occlusionSampleCount);
 
     for (let z = 0; z < resolution.z; z++) {
