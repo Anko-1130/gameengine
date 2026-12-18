@@ -1190,9 +1190,11 @@ export class WebGPUEngineRenderer {
   private updateFoliageScatteringGraph(): void {
     const lights: Array<THREE.PointLight | THREE.SpotLight> = [];
     this.world.traverse(object => {
-      const light = object as THREE.PointLight & THREE.SpotLight;
-      if (!object.visible || light === this.sun || light.intensity <= 0) return;
-      if (light.isPointLight || light.isSpotLight) lights.push(light);
+      const light = object as THREE.PointLight | THREE.SpotLight;
+      const isPoint = (object as any).isPointLight === true;
+      const isSpot = (object as any).isSpotLight === true;
+      if (!object.visible || object === this.sun || light.intensity <= 0) return;
+      if (isPoint || isSpot) lights.push(light);
     });
     const selectedLights = lights.slice(0, 8);
 
@@ -1205,8 +1207,8 @@ export class WebGPUEngineRenderer {
         if (!foliage || foliage.transmissionStrength <= 0) continue;
         const signature = selectedLights.map(light => [
           light.uuid,
-          light.isSpotLight ? (light as THREE.SpotLight).angle : 0,
-          light.isSpotLight ? (light as THREE.SpotLight).penumbra : 0,
+          (light as any).isSpotLight ? (light as THREE.SpotLight).angle : 0,
+          (light as any).isSpotLight ? (light as THREE.SpotLight).penumbra : 0,
           light.distance,
           light.decay,
         ].join(':')).join('|');
@@ -1220,10 +1222,10 @@ export class WebGPUEngineRenderer {
           intensity: uniform(light.intensity),
           distance: uniform(light.distance),
           decay: uniform(light.decay),
-          isSpot: light.isSpotLight,
+          isSpot: (light as any).isSpotLight === true,
           hasRange: light.distance > 0,
-          cosOuter: Math.cos(light.isSpotLight ? (light as THREE.SpotLight).angle : 0),
-          cosInner: Math.cos(light.isSpotLight
+          cosOuter: Math.cos((light as any).isSpotLight ? (light as THREE.SpotLight).angle : 0),
+          cosInner: Math.cos((light as any).isSpotLight
             ? (light as THREE.SpotLight).angle * (1 - (light as THREE.SpotLight).penumbra)
             : 0),
         }));
@@ -1245,7 +1247,7 @@ export class WebGPUEngineRenderer {
               .div(1 + foliage.transmissionWrap).clamp(0, 1);
             const lobe = backLighting.pow(foliage.scatteringPower)
               .add(wrapped.mul(0.25));
-            let attenuation = float(1).div(
+            let attenuation: any = float(1).div(
               pow(max(lightDistance, float(0.01)), binding.decay),
             );
             const rangeFade = binding.hasRange
