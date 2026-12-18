@@ -969,20 +969,30 @@ export class WebGPUEngineRenderer {
 
       if (entry.probe.boxHalfExtents) {
         const extents = uniform(entry.probe.boxHalfExtents);
-        const relative = positionWorld.sub(center);
+        // Transform the surface point and reflection ray into the probe's
+        // oriented local box space. Axis uniforms keep the TSL graph portable
+        // across WGSL backends without relying on matrix indexing support.
+        const axisX = uniform(new THREE.Vector3(1, 0, 0).applyQuaternion(entry.probe.boxRotation));
+        const axisY = uniform(new THREE.Vector3(0, 1, 0).applyQuaternion(entry.probe.boxRotation));
+        const axisZ = uniform(new THREE.Vector3(0, 0, 1).applyQuaternion(entry.probe.boxRotation));
+        const relativeWorld = positionWorld.sub(center);
+        const relative = vec3(dot(relativeWorld, axisX), dot(relativeWorld, axisY), dot(relativeWorld, axisZ));
+        const localDirection = vec3(dot(direction, axisX), dot(direction, axisY), dot(direction, axisZ));
         const normalizedDistance = relative.abs().div(extents);
         const edgeDistance = max(normalizedDistance.x, max(normalizedDistance.y, normalizedDistance.z));
         weight = float(1).sub(edgeDistance).clamp(0, 1).pow(2);
 
-        const safeDirection = direction.add(vec3(0.00001));
-        const boxMin = center.sub(extents);
-        const boxMax = center.add(extents);
-        const distanceA = boxMax.sub(positionWorld).div(safeDirection);
-        const distanceB = boxMin.sub(positionWorld).div(safeDirection);
+        const safeDirection = localDirection.add(vec3(0.00001));
+        const distanceA = extents.sub(relative).div(safeDirection);
+        const distanceB = extents.negate().sub(relative).div(safeDirection);
         const exitDistance = min(max(distanceA, distanceB).x,
           min(max(distanceA, distanceB).y, max(distanceA, distanceB).z)).max(0);
-        const intersection = positionWorld.add(direction.mul(exitDistance));
-        sampleDirection = intersection.sub(center).normalize();
+        const localIntersection = relative.add(localDirection.mul(exitDistance));
+        const worldIntersection = center
+          .add(axisX.mul(localIntersection.x))
+          .add(axisY.mul(localIntersection.y))
+          .add(axisZ.mul(localIntersection.z));
+        sampleDirection = worldIntersection.sub(center).normalize();
       } else {
         weight = float(1).sub(positionWorld.sub(center).length().div(entry.probe.influenceRadius)).clamp(0, 1);
         weight = weight.mul(weight);
