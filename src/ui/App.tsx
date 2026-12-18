@@ -13,6 +13,8 @@ import { ModelLoader } from '../engine/assets/GltfLoader';
 import { PhysicsWorld, type PhysicsBodyBinding } from '../engine/physics/PhysicsWorld';
 import { EngineInput } from '../engine/input/EngineInput';
 import { GIProbeVolume } from '../engine/render/GIProbeVolume';
+import { ReflectionProbeComponent } from '../engine/components/ReflectionProbeComponent';
+import type { GIBakeAsset } from '../engine/render/GIBakeAsset';
 import { VegetationScatter } from '../engine/components/VegetationScatter';
 
 type Tab = 'scene' | 'game' | 'assets';
@@ -30,6 +32,7 @@ export default function App() {
   const physicsRef = useRef<PhysicsWorld | null>(null);
   const inputRef = useRef<EngineInput | null>(null);
   const heroBodyRef = useRef<PhysicsBodyBinding | null>(null);
+  const [canvasGeneration, setCanvasGeneration] = useState(0);
   const [tab, setTab] = useState<Tab>('scene');
   const [quality, setQuality] = useState<RenderQuality>('high');
   const [toolMode, setToolMode] = useState<TransformMode>('translate');
@@ -68,6 +71,7 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
+    let recovering = false;
     let unregisterPhysics: (() => void) | undefined;
     let physics: PhysicsWorld | null = null;
     let giVolume: GIProbeVolume | null = null;
@@ -180,6 +184,16 @@ export default function App() {
       renderer.world.add(grid);
 
       renderer.sync(engine.scene);
+      if (renderer instanceof WebGPUEngineRenderer && renderer.unsupportedReasons.size > 0) {
+        const unsupportedSummary = [...renderer.unsupportedReasons.values()].slice(0, 3).join('; ');
+        renderer.dispose(true);
+        renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
+        rendererForCleanup = renderer;
+        rendererRef.current = renderer;
+        renderer.world.add(grid);
+        renderer.sync(engine.scene);
+        notify('WebGL2 compatibility renderer retained unsupported scene materials: ' + unsupportedSummary);
+      }
       const supportsSpatialProbes = !('supportsSpatialGIProbes' in renderer.capabilities) ||
         renderer.capabilities.supportsSpatialGIProbes;
       if (renderer.capabilities.supportsDeferredGBuffer && supportsSpatialProbes) {
@@ -201,19 +215,130 @@ export default function App() {
       resizeHandler = resize;
       window.addEventListener('resize', resize);
 
-      renderer.setQuality(quality);
-      renderer.setTransformMode(toolMode);
-      renderer.setBloomEnabled(bloom);
-      renderer.setSSREnabled(ssr);
-      renderer.setGTAOEnabled(gtao);
-      renderer.setVolumetricFogEnabled(volumetricFog);
-      renderer.setEnvironmentGIEnabled(environmentGI);
-      renderer.setDeferredGBufferEnabled(deferredGBuffer);
-      renderer.setAdaptiveResolution(adaptiveResolution, 60);
+      const configureRenderer = (target: ActiveRenderer) => {
+        target.setQuality(quality);
+        target.setTransformMode(toolMode);
+        target.setBloomEnabled(bloom);
+        target.setSSREnabled(ssr);
+        target.setGTAOEnabled(gtao);
+        target.setVolumetricFogEnabled(volumetricFog);
+        target.setEnvironmentGIEnabled(environmentGI);
+        target.setDeferredGBufferEnabled(deferredGBuffer);
+        target.setAdaptiveResolution(adaptiveResolution, 60);
+      };
+      configureRenderer(renderer);
+
+      const installWebGLContextRecovery = (active: EngineRenderer) => {
+        active.setContextHandlers(
+          () => {
+            if (cancelled || rendererRef.current !== active) return;
+            recovering = true;
+            notify('WebGL context lost; waiting for browser restoration');
+          },
+          () => {
+            if (cancelled || rendererRef.current !== active) return;
+            active.sync(engine.scene);
+            recovering = false;
+            notify('WebGL context restored; render targets and scene state rebuilt');
+          },
+        );
+      };
+
+      const installDeviceLossRecovery = (active: WebGPUEngineRenderer) => {
+        active.setDeviceLostHandler(() => {
+          if (cancelled || recovering || rendererRef.current !== active) return;
+          recovering = true;
+          notify('WebGPU device lost; rebuilding renderer resources');
+          void (async () => {
+            const environmentSnapshot = active.world.environment?.clone() ?? null;
+            const environmentIntensity = active.world.environmentIntensity;
+            const showEnvironmentAsBackground = active.world.environment !== null &&
+              active.world.background === active.world.environment;
+            let recovered: WebGPUEngineRenderer | null = null;
+            try {
+              active.dispose(true);
+              const recoveryCanvas = canvasRef.current;
+              if (!recoveryCanvas) throw new Error('The renderer canvas is unavailable.');
+              for (const entity of engine.scene.entities.values()) {
+                entity.get(ReflectionProbeComponent)?.recreateBackendResources('webgpu');
+              }
+              recovered = await WebGPUEngineRenderer.create(recoveryCanvas, RENDER_PROFILES.high);
+              if (cancelled) {
+                recovered.dispose(true);
+                return;
+              }
+              renderer = recovered;
+              rendererRef.current = recovered;
+              rendererForCleanup = recovered;
+              recovered.world.add(grid);
+              recovered.sync(engine.scene);
+              if (recovered.unsupportedReasons.size > 0) {
+                throw new Error('The recovered scene contains materials without a native WebGPU implementation.');
+              }
+              if (giVolume && !giVolume.isDisposed) recovered.setGIProbeVolume(giVolume, false);
+              configureRenderer(recovered);
+              if (environmentSnapshot) {
+                await recovered.setEnvironmentTexture(environmentSnapshot.clone(), showEnvironmentAsBackground);
+                recovered.world.environmentIntensity = environmentIntensity;
+              }
+              installDeviceLossRecovery(recovered);
+              recovered.selectEntity(engine.scene.entities.get(hero.id));
+              await recovered.prepareGpuDrivenScene();
+              if (cancelled) {
+                recovered.dispose(true);
+                return;
+              }
+              resizeHandler?.();
+              notify('WebGPU device and scene resources restored');
+            } catch (recoveryError) {
+              recovered?.dispose(true);
+              if (cancelled) return;
+
+              // A canvas that has acquired a WebGPU context cannot be reused for WebGL2.
+              // Remount it through React before creating the compatibility renderer.
+              setCanvasGeneration(generation => generation + 1);
+              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+              if (cancelled) return;
+              const fallbackCanvas = canvasRef.current;
+              if (!fallbackCanvas) throw new Error('The replacement canvas is unavailable.');
+              for (const entity of engine.scene.entities.values()) {
+                entity.get(ReflectionProbeComponent)?.recreateBackendResources('webgl');
+              }
+              const fallback = new EngineRenderer(fallbackCanvas, RENDER_PROFILES.high);
+              renderer = fallback;
+              rendererRef.current = fallback;
+              rendererForCleanup = fallback;
+              fallback.world.add(grid);
+              fallback.sync(engine.scene);
+              if (giVolume && !giVolume.isDisposed) fallback.setGIProbeVolume(giVolume, false);
+              configureRenderer(fallback);
+              installWebGLContextRecovery(fallback);
+              if (environmentSnapshot) {
+                await fallback.setEnvironmentTexture(environmentSnapshot.clone(), showEnvironmentAsBackground);
+                fallback.world.environmentIntensity = environmentIntensity;
+              }
+              fallback.selectEntity(engine.scene.entities.get(hero.id));
+              resizeHandler?.();
+              notify('WebGPU recovery failed; WebGL2 compatibility renderer restored');
+            } finally {
+              environmentSnapshot?.dispose();
+              recovering = false;
+            }
+          })();
+        });
+      };
+
+      if (renderer instanceof WebGPUEngineRenderer) {
+        installDeviceLossRecovery(renderer);
+        await renderer.prepareGpuDrivenScene();
+      } else if (renderer instanceof EngineRenderer) {
+        installWebGLContextRecovery(renderer);
+      }
 
       let lastUiUpdate = 0;
       let smoothedFrameMs = 1000 / 60;
       const frame = (delta: number) => {
+        if (recovering) return;
         if (Number.isFinite(delta) && delta > 0) smoothedFrameMs += (delta * 1000 - smoothedFrameMs) * 0.12;
         renderer.updateAdaptiveResolution(delta);
         renderer.sync(engine.scene);
@@ -406,6 +531,37 @@ export default function App() {
     finally { URL.revokeObjectURL(url); }
   };
 
+  const exportGIBake = () => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    try {
+      const asset = renderer.exportGIBake();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(asset)], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'aether-gi-bake.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+      notify('GI probe bake exported');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'GI bake export failed');
+    }
+  };
+
+  const importGIBake = async (file?: File) => {
+    if (!file) return;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    try {
+      const asset = JSON.parse(await file.text()) as GIBakeAsset;
+      if (rendererRef.current !== renderer) return;
+      renderer.restoreGIBake(asset);
+      notify('GI probe bake restored');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'GI bake import failed');
+    }
+  };
+
   const setTransformValue = (field: TransformField, axis: Axis, value: number) => {
     if (!selectedTransform || !Number.isFinite(value)) return;
     if (field === 'position') selectedTransform.position[axis] = value;
@@ -511,6 +667,8 @@ export default function App() {
           <label className="bloom-control"><input type="checkbox" checked={deferredGBuffer} onChange={e => setDeferredGBuffer(e.target.checked)} /> DEFERRED</label>
           <label className="bloom-control"><input type="checkbox" checked={adaptiveResolution} onChange={e => setAdaptiveResolution(e.target.checked)} /> AUTO RES</label>
           <button className="tool" onClick={() => { const renderer = rendererRef.current; if (renderer) void renderer.captureDynamicGI().then(ok => notify(ok ? 'Dynamic scene GI probe refreshed' : 'Dynamic scene GI refresh skipped')); }}><Sun size={14} /> CAPTURE GI</button>
+          <label className="import-action"><Upload size={13} /> IMPORT GI BAKE<input type="file" accept=".json,application/json" onChange={e => void importGIBake(e.target.files?.[0])} /></label>
+          <button className="tool" onClick={exportGIBake}><Download size={13} /> EXPORT GI BAKE</button>
           <button className="tool" onClick={() => notify('Semi-real lighting profile active')}><WandSparkles size={15} /> LOOK DEV</button>
         </div>
       </nav>
@@ -537,7 +695,7 @@ export default function App() {
             </div>
           </div>
           <div className="canvas-wrap">
-            <canvas ref={canvasRef} onPointerDown={event => {
+            <canvas key={canvasGeneration} ref={canvasRef} onPointerDown={event => {
               if (event.button !== 0) return;
               const picked = rendererRef.current?.pick(event.clientX, event.clientY);
               if (picked !== undefined && picked !== null) {

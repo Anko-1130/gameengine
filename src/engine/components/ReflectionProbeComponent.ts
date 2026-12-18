@@ -14,6 +14,8 @@ export interface ReflectionProbeOptions {
   intervalSeconds?: number;
   influenceRadius?: number;
   boxHalfExtents?: THREE.Vector3;
+  /** World-space orientation of the influence box. */
+  boxRotation?: THREE.Quaternion;
   backend?: ReflectionProbeBackend;
 }
 
@@ -33,6 +35,7 @@ export class ReflectionProbeComponent {
   readonly intervalSeconds: number;
   readonly influenceRadius: number;
   readonly boxHalfExtents: THREE.Vector3 | null;
+  readonly boxRotation: THREE.Quaternion;
 
   private elapsed = 0;
   private dirty = true;
@@ -49,6 +52,7 @@ export class ReflectionProbeComponent {
     const interval = options.intervalSeconds ?? 1;
     const influenceRadius = options.influenceRadius ?? 24;
     const boxHalfExtents = options.boxHalfExtents?.clone() ?? null;
+    const boxRotation = options.boxRotation?.clone() ?? new THREE.Quaternion();
 
     if (!Number.isInteger(resolution) || resolution < 16 || resolution > 2048) {
       throw new RangeError('Reflection probe resolution must be an integer from 16 to 2048.');
@@ -62,6 +66,11 @@ export class ReflectionProbeComponent {
     if (boxHalfExtents && ![boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z].every(value => Number.isFinite(value) && value > 0)) {
       throw new RangeError('Reflection probe boxHalfExtents must contain finite positive values.');
     }
+    if (![boxRotation.x, boxRotation.y, boxRotation.z, boxRotation.w].every(Number.isFinite) ||
+        boxRotation.lengthSq() < 1e-8) {
+      throw new RangeError('Reflection probe boxRotation must be a finite non-zero quaternion.');
+    }
+    boxRotation.normalize();
     if (!Number.isFinite(interval) || interval <= 0) {
       throw new RangeError('Reflection probe intervalSeconds must be positive.');
     }
@@ -70,6 +79,7 @@ export class ReflectionProbeComponent {
     this.intervalSeconds = interval;
     this.influenceRadius = influenceRadius;
     this.boxHalfExtents = boxHalfExtents;
+    this.boxRotation = boxRotation;
     this.renderTarget = this.createRenderTarget(this.backend);
     this.camera = new THREE.CubeCamera(near, far, this.renderTarget);
   }
@@ -108,6 +118,17 @@ export class ReflectionProbeComponent {
     this.dirty = true;
   }
 
+  /** Recreates backend-owned GPU resources after a device/context loss. */
+  recreateBackendResources(backend: ReflectionProbeBackend = this.backend): void {
+    if (this.disposed) return;
+    this.renderTarget.dispose();
+    this.backend = backend;
+    this.renderTarget = this.createRenderTarget(backend);
+    this.camera = new THREE.CubeCamera(this.near, this.far, this.renderTarget);
+    this.elapsed = 0;
+    this.dirty = true;
+  }
+
   /** True when the update policy requests a capture this frame. */
   shouldCapture(deltaSeconds = 0): boolean {
     if (this.disposed) return false;
@@ -136,6 +157,18 @@ export class ReflectionProbeComponent {
   setPosition(position: THREE.Vector3): void {
     if (this.position.distanceToSquared(position) <= 1e-8) return;
     this.position.copy(position);
+    this.dirty = true;
+  }
+
+  setBoxRotation(rotation: THREE.Quaternion): void {
+    if (this.disposed) return;
+    if (![rotation.x, rotation.y, rotation.z, rotation.w].every(Number.isFinite) ||
+        rotation.lengthSq() < 1e-8) {
+      throw new RangeError('Reflection probe boxRotation must be a finite non-zero quaternion.');
+    }
+    const next = rotation.clone().normalize();
+    if (this.boxRotation.angleTo(next) <= 1e-7) return;
+    this.boxRotation.copy(next);
     this.dirty = true;
   }
 

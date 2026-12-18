@@ -23,8 +23,22 @@ describe('ReflectionProbeComponent', () => {
     expect(() => new ReflectionProbeComponent({ intervalSeconds: 0 })).toThrow(RangeError);
     expect(() => new ReflectionProbeComponent({ influenceRadius: 0 })).toThrow(RangeError);
     expect(() => new ReflectionProbeComponent({ boxHalfExtents: new THREE.Vector3(1, 0, 1) })).toThrow(RangeError);
-    const boxProbe = new ReflectionProbeComponent({ boxHalfExtents: new THREE.Vector3(4, 2, 3) });
+    const boxRotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+    const boxProbe = new ReflectionProbeComponent({
+      boxHalfExtents: new THREE.Vector3(4, 2, 3),
+      boxRotation,
+    });
     expect(boxProbe.boxHalfExtents?.toArray()).toEqual([4, 2, 3]);
+    expect(boxProbe.boxRotation.angleTo(boxRotation)).toBeLessThan(1e-6);
+    boxProbe.markCaptured();
+    const rotated = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.7);
+    boxProbe.setBoxRotation(rotated);
+    expect(boxProbe.boxRotation.angleTo(rotated)).toBeLessThan(1e-6);
+    expect(boxProbe.needsUpdate).toBe(true);
+    expect(() => new ReflectionProbeComponent({
+      boxHalfExtents: new THREE.Vector3(1, 1, 1),
+      boxRotation: new THREE.Quaternion(0, 0, 0, 0),
+    })).toThrow(RangeError);
     boxProbe.dispose();
   });
 
@@ -42,6 +56,7 @@ describe('ReflectionProbeComponent', () => {
       resolution: 64,
       influenceRadius: 18,
       boxHalfExtents: new THREE.Vector3(3, 2, 4),
+      boxRotation: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.4),
     });
 
     probe.setBackend('webgpu');
@@ -55,6 +70,7 @@ describe('ReflectionProbeComponent', () => {
     expect(probe.renderTarget).toBeInstanceOf(THREE.WebGLCubeRenderTarget);
     expect(probe.influenceRadius).toBe(18);
     expect(probe.boxHalfExtents?.toArray()).toEqual([3, 2, 4]);
+    expect(probe.boxRotation.angleTo(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.4))).toBeLessThan(1e-6);
     probe.dispose();
   });
 
@@ -70,9 +86,23 @@ describe('ReflectionProbeComponent', () => {
     probe.dispose();
   });
 
-  it('does not attempt to capture after disposal', () => {
+  it('recreates backend targets after a device loss', () => {
+    const probe = new ReflectionProbeComponent({ backend: 'webgpu', resolution: 32 });
+    const previousTarget = probe.renderTarget;
+    probe.markCaptured();
+
+    probe.recreateBackendResources('webgpu');
+
+    expect(probe.renderTarget).not.toBe(previousTarget);
+    expect(probe.backend).toBe('webgpu');
+    expect(probe.needsUpdate).toBe(true);
+    probe.dispose();
+  });
+
+  it('keeps disposal idempotent and blocks capture after disposal', () => {
     const probe = new ReflectionProbeComponent();
     probe.dispose();
+    expect(() => probe.dispose()).not.toThrow();
     expect(probe.update({} as THREE.WebGLRenderer, new THREE.Scene())).toBe(false);
   });
 });
