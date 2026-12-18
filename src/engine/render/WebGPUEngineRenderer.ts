@@ -701,7 +701,8 @@ export class WebGPUEngineRenderer {
     }, { p: 'vec2', return: 'float' });
 
     const sun = normalize(this.sunDirection);
-    const cloudHeight = mix(1800, 5200, this.sky.cloudElevation);
+    const cloudElevation = mix(1, 0.1, this.sky.cloudElevation);
+    const cloudHeight = cameraPosition.y.add(float(1).div(cloudElevation));
     const rayDistance = cloudHeight.sub(worldPosition.y)
       .div(max(sun.y, 0.05)).max(0);
     const cloudPosition = worldPosition.add(vec3(sun.x.mul(rayDistance), 0, sun.z.mul(rayDistance)));
