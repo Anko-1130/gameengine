@@ -1211,6 +1211,7 @@ export class WebGPUEngineRenderer {
           distance: uniform(light.distance),
           decay: uniform(light.decay),
           isSpot: light.isSpotLight,
+          hasRange: light.distance > 0,
           cosOuter: Math.cos(light.isSpotLight ? (light as THREE.SpotLight).angle : 0),
           cosInner: Math.cos(light.isSpotLight
             ? (light as THREE.SpotLight).angle * (1 - (light as THREE.SpotLight).penumbra)
@@ -1237,7 +1238,7 @@ export class WebGPUEngineRenderer {
             let attenuation = float(1).div(
               pow(max(lightDistance, float(0.01)), binding.decay),
             );
-            const rangeFade = binding.distance.greaterThan(0)
+            const rangeFade = binding.hasRange
               ? float(1).sub(lightDistance.div(binding.distance)).clamp(0, 1).pow(2)
               : float(1);
             attenuation = attenuation.mul(rangeFade);
