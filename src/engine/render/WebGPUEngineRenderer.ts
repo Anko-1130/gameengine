@@ -1337,6 +1337,8 @@ export class WebGPUEngineRenderer {
       material = node;
       this.initializeNodeMaterial(node, source);
     } else {
+      this.unsupported.set(source.uuid,
+        'This material type has no native TSL equivalent; the scene must use the WebGL2 compatibility renderer.');
       material = source.clone();
     }
     if (hasCustomShader) {
