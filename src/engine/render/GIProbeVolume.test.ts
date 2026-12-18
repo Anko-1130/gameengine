@@ -166,6 +166,17 @@ describe('GIProbeVolume', () => {
     expect(() => ultra.dispose()).not.toThrow();
   });
 
+  it('validates and exposes the iterative world-space bounce budget', () => {
+    const standard = new GIProbeVolume({ bounds, spacing: 4 });
+    const highQuality = new GIProbeVolume({ bounds, spacing: 4, worldSpaceBounceCount: 4 });
+    expect(standard.worldSpaceBounceCount).toBe(3);
+    expect(highQuality.worldSpaceBounceCount).toBe(4);
+    expect(() => new GIProbeVolume({ bounds, spacing: 4, worldSpaceBounceCount: 0 })).toThrow(RangeError);
+    expect(() => new GIProbeVolume({ bounds, spacing: 4, worldSpaceBounceCount: 5 })).toThrow(RangeError);
+    standard.dispose();
+    highQuality.dispose();
+  });
+
   it('rejects volumes which exceed the explicit allocation budget', () => {
     expect(() => new GIProbeVolume({
       bounds: new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(100, 100, 100)),
