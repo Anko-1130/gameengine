@@ -33,7 +33,7 @@ Implemented in this path:
 
 | Area | WebGPU status | Remaining work |
 | --- | --- | --- |
-| GI | Two-bounce SSGI with depth/normal/luma-guided denoising, diffuse temporal reprojection with depth/normal rejection and YCoCg variance clipping, final TRAA, runtime SH probe volume, shared bake import/export and scheduled dynamic recapture | World-space higher-order transport |
+| GI | Two-bounce SSGI with depth/normal/luma-guided denoising, diffuse temporal reprojection with depth/normal rejection and YCoCg variance clipping, final TRAA, runtime SH probe volume, shared bake import/export and scheduled dynamic recapture | Two-pass world-space SH probe bounce; higher orders beyond the second bounce remain |
 | Volumetrics | Depth-clipped height-density VolumeNodeMaterial ray march with phase-weighted directional scattering, per-ray CSM PCSS visibility, native local-light shadow injection, separate temporal history with depth/normal/velocity rejection and variance clipping, dithering and downsampled blur | World-space volume reprojection and volumetric cloud/lighting coupling |
 | Reflections | SSR/global HDR and local probes with GGX PMREM blending, box projection, specular temporal reprojection with hit-point parallax and final TRAA are integrated | Oriented box projection uses the probe quaternion to transform the ray into local box space |
 | Atmosphere | SkyMesh Rayleigh/Mie sky and procedural clouds blend the calibrated transmittance/scattering LUT correction | Full LUT replacement, volumetric cloud-shadow coupling and matching horizon/sun transitions |
@@ -41,7 +41,7 @@ Implemented in this path:
 | Shadows | Four practical CSM cascades with cross-fade, shared PCSS filtering for CSM/SpotLight shadow nodes, volumetric shadow injection and deterministic split/bias/filter tests | No remaining implementation blocker in the A shadow scope; visual parity is intentionally not claimed |
 | Terrain | Mesh/instanced terrain ECS bridge and normal renderer support | Streaming, crack-free clipmap/quadtree LOD, virtual texturing and large-world validation |
 | GPU architecture | Standalone native WebGPU path, Three.js r187 MeshletDrawingPipeline on supported opaque scene/instanced batches, WebGPU device-loss recovery with probe/HDR recreation plus WebGL2 fallback, and WebGL context restoration | Double-sided foliage meshlet compatibility, broader fallback coverage and cross-backend teardown parity |
-| Materials | PBR material cloning and TSL vegetation path | General custom-GLSL-to-TSL migration, layered/physical material feature parity, texture streaming and unsupported-effect fallback coverage |
+| Materials | PBR material cloning and TSL vegetation path | Custom-GLSL-to-TSL migration, layered/physical material feature parity and texture streaming; unsupported materials use scene-wide WebGL2 fallback |
 
 ## Compatibility and preservation rules
 
