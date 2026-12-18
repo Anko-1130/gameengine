@@ -1437,6 +1437,7 @@ export class WebGPUEngineRenderer {
   setGIProbeVolume(volume: GIProbeVolume | null, captureMissing = true): void {
     this.assertLive();
     this.giProbeVolume = volume;
+    const generation = ++this.giProbeCaptureGeneration;
     this.probeVolumeLightingNode = volume && !volume.isDisposed
       ? this.buildGIProbeIrradianceNode(volume)
       : null;
@@ -1459,7 +1460,6 @@ export class WebGPUEngineRenderer {
       helper.visible = previousVisible;
     }
 
-    const generation = ++this.giProbeCaptureGeneration;
     const initialCaptures: Promise<void>[] = [];
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
