@@ -30,6 +30,11 @@ describe('ReflectionProbeComponent', () => {
     });
     expect(boxProbe.boxHalfExtents?.toArray()).toEqual([4, 2, 3]);
     expect(boxProbe.boxRotation.angleTo(boxRotation)).toBeLessThan(1e-6);
+    boxProbe.markCaptured();
+    const rotated = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.7);
+    boxProbe.setBoxRotation(rotated);
+    expect(boxProbe.boxRotation.angleTo(rotated)).toBeLessThan(1e-6);
+    expect(boxProbe.needsUpdate).toBe(true);
     expect(() => new ReflectionProbeComponent({
       boxHalfExtents: new THREE.Vector3(1, 1, 1),
       boxRotation: new THREE.Quaternion(0, 0, 0, 0),
