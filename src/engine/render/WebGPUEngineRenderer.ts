@@ -1633,9 +1633,12 @@ export class WebGPUEngineRenderer {
       if (generation !== this.giProbeCaptureGeneration ||
           this.giProbeVolume !== volume || volume.isDisposed ||
           this.disposed || !volume.isComplete) return;
-      await this.captureProbeVolumeBounce(volume, occluders, () =>
+      const isCurrent = () =>
         generation === this.giProbeCaptureGeneration &&
-        this.giProbeVolume === volume && !volume.isDisposed && !this.disposed);
+        this.giProbeVolume === volume && !volume.isDisposed && !this.disposed;
+      for (let bounce = 1; bounce < volume.worldSpaceBounceCount && isCurrent(); bounce++) {
+        await this.captureProbeVolumeBounce(volume, occluders, isCurrent);
+      }
     });
   }
 
@@ -1721,9 +1724,12 @@ export class WebGPUEngineRenderer {
       if (generation === this.dynamicProbeCaptureGeneration &&
           this.giProbeVolume === volume && !volume.isDisposed && !this.disposed &&
           volume.isComplete) {
-        await this.captureProbeVolumeBounce(volume, occluders, () =>
+        const isCurrent = () =>
           generation === this.dynamicProbeCaptureGeneration &&
-          this.giProbeVolume === volume && !volume.isDisposed && !this.disposed);
+          this.giProbeVolume === volume && !volume.isDisposed && !this.disposed;
+        for (let bounce = 1; bounce < volume.worldSpaceBounceCount && isCurrent(); bounce++) {
+          await this.captureProbeVolumeBounce(volume, occluders, isCurrent);
+        }
       }
     }).finally(() => {
       this.dynamicProbeRefreshInFlight = false;
