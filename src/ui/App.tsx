@@ -184,6 +184,16 @@ export default function App() {
       renderer.world.add(grid);
 
       renderer.sync(engine.scene);
+      if (renderer instanceof WebGPUEngineRenderer && renderer.unsupportedReasons.size > 0) {
+        const unsupportedSummary = [...renderer.unsupportedReasons.values()].slice(0, 3).join('; ');
+        renderer.dispose(true);
+        renderer = new EngineRenderer(canvas, RENDER_PROFILES.high);
+        rendererForCleanup = renderer;
+        rendererRef.current = renderer;
+        renderer.world.add(grid);
+        renderer.sync(engine.scene);
+        notify('WebGL2 compatibility renderer retained unsupported scene materials: ' + unsupportedSummary);
+      }
       const supportsSpatialProbes = !('supportsSpatialGIProbes' in renderer.capabilities) ||
         renderer.capabilities.supportsSpatialGIProbes;
       if (renderer.capabilities.supportsDeferredGBuffer && supportsSpatialProbes) {
