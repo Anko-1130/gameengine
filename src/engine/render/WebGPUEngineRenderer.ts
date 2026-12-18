@@ -28,6 +28,7 @@ import {
   normalize,
   pow,
   sqrt,
+  smoothstep,
   fract,
   step,
   floor,
@@ -59,6 +60,7 @@ import { bayer16 } from 'three/addons/tsl/math/Bayer.js';
 import {
   screenCoordinate,
   cameraPosition,
+  time,
   Fn,
 } from 'three/tsl';
 import type { VolumetricFogSettings } from './VolumetricFogPass';
@@ -383,7 +385,9 @@ export class WebGPUEngineRenderer {
       const phase = directionalCosine.mul(0.85).add(0.15).mul(this.fogPhaseIntensity);
       // VolumetricLightingModel updates shadowPositionWorld for each ray sample;
       // reusing the CSM node applies the same PCSS visibility to in-scattering.
-      const directional = this.fogLightColor.mul(phase).mul(0.75).mul(this.csm as any);
+      const cloudVisibility = this.cloudShadowAt(positionRay);
+      const directional = this.fogLightColor.mul(phase).mul(0.75)
+        .mul(this.csm as any).mul(cloudVisibility);
       return this.fogAmbientColor.mul(0.12).add(directional);
     });
     this.volumeMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.volumeMaterial);
@@ -664,6 +668,50 @@ export class WebGPUEngineRenderer {
    * retaining its procedural cloud and sun-disc layers. The blend is deliberately
    * conservative until the full cloud-shadow/horizon model is ported.
    */
+  /**
+   * Samples the same deterministic gradient-noise cloud field as SkyMesh and
+   * projects it onto a cloud plane along the sun ray. The result attenuates
+   * direct in-scattering in fog and foliage, coupling visible clouds to lighting.
+   */
+  private cloudShadowAt(worldPosition: any): any {
+    const gradient = Fn(([i]: [any]) => {
+      const p = fract(i.xyx.mul(vec3(0.1031, 0.1030, 0.0973))).toVar();
+      p.addAssign(dot(p, p.yzx.add(33.33)));
+      return fract(p.xx.add(p.yz).mul(p.zy)).mul(2).sub(1);
+    }, { i: 'vec2', return: 'vec2' });
+    const noise = Fn(([p]: [any]) => {
+      const cell = floor(p);
+      const local = fract(p);
+      const fade = local.mul(local).mul(local)
+        .mul(local.mul(local.mul(6).sub(15)).add(10));
+      const a = dot(gradient(cell), local);
+      const b = dot(gradient(cell.add(vec2(1, 0))), local.sub(vec2(1, 0)));
+      const c = dot(gradient(cell.add(vec2(0, 1))), local.sub(vec2(0, 1)));
+      const d = dot(gradient(cell.add(vec2(1, 1))), local.sub(vec2(1, 1)));
+      return mix(mix(a, b, fade.x), mix(c, d, fade.x), fade.y).mul(1.6);
+    }, { p: 'vec2', return: 'float' });
+
+    const sun = normalize(this.sunDirection);
+    const cloudHeight = mix(1800, 5200, this.sky.cloudElevation);
+    const rayDistance = cloudHeight.sub(worldPosition.y)
+      .div(max(sun.y, 0.05)).max(0);
+    const cloudPosition = worldPosition.add(vec3(sun.x.mul(rayDistance), 0, sun.z.mul(rayDistance)));
+    const cloudUV = cloudPosition.xz.mul(this.sky.cloudScale)
+      .add(time.mul(this.sky.cloudSpeed));
+    const drift = time.mul(this.sky.cloudSpeed).mul(300);
+    const p = cloudUV.mul(1000);
+    const cloudNoise = noise(p)
+      .add(noise(p.mul(2).add(drift)).mul(0.5))
+      .add(noise(p.mul(4).add(drift.mul(3))).mul(0.25))
+      .add(noise(p.mul(8).add(drift.mul(7))).mul(0.125))
+      .div(1.875).mul(0.7).add(0.5).clamp(0, 1);
+    const region = noise(cloudUV.mul(300)).mul(0.37).add(0.5);
+    const coverage = clamp(this.sky.cloudCoverage.add(region.sub(0.5).mul(0.6)), 0, 1);
+    const threshold = float(1).sub(coverage);
+    const cloudMask = smoothstep(threshold, threshold.add(0.3), cloudNoise);
+    return float(1).sub(cloudMask.mul(this.sky.cloudDensity).mul(0.65)).clamp(0.25, 1);
+  }
+
   private installAtmosphereLutCorrection(): void {
     const scatteringTexture = texture(this.atmosphereScatteringLut.texture);
     const transmittanceTexture = texture(this.atmosphereLut.texture);
@@ -1152,7 +1200,9 @@ export class WebGPUEngineRenderer {
       const wrapped = backLighting.add(foliage.transmissionWrap)
         .div(1 + foliage.transmissionWrap).clamp(0, 1);
       const directionalLobe = backLighting.pow(foliage.scatteringPower);
+      const cloudVisibility = this.cloudShadowAt(positionWorld);
       const attenuation = directionalLobe.add(wrapped.mul(0.25))
+        .mul(cloudVisibility)
         .mul(foliage.transmissionStrength)
         .mul(absorption)
         .mul(surfaceThickness.mul(-2).exp());
