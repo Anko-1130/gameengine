@@ -94,9 +94,10 @@ describe('ReflectionProbeComponent', () => {
     probe.dispose();
   });
 
-  it('does not attempt to capture after disposal', () => {
+  it('keeps disposal idempotent and blocks capture after disposal', () => {
     const probe = new ReflectionProbeComponent();
     probe.dispose();
+    expect(() => probe.dispose()).not.toThrow();
     expect(probe.update({} as THREE.WebGLRenderer, new THREE.Scene())).toBe(false);
   });
 });
