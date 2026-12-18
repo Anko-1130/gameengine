@@ -241,6 +241,7 @@ export class WebGPUEngineRenderer {
   private readonly environmentIrradiance: EnvironmentIrradiance;
   private giProbeVolume: GIProbeVolume | null = null;
   private dynamicProbeCaptureGeneration = 0;
+  private giProbeCaptureGeneration = 0;
   private dynamicProbeRefreshInFlight = false;
   private dynamicProbeRefreshPending = false;
   private deviceLostHandler: ((info: { api: string; message: string; reason?: string | null }) => void) | null = null;
@@ -1458,24 +1459,59 @@ export class WebGPUEngineRenderer {
       helper.visible = previousVisible;
     }
 
+    const generation = ++this.giProbeCaptureGeneration;
+    const initialCaptures: Promise<void>[] = [];
     for (let index = 0; index < volume.probeCount; index++) {
       if (volume.hasProbe(index)) continue;
       const position = volume.getProbePosition(index);
-      void this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+      initialCaptures.push(this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
         .then(probe => {
           if (!probe) return;
-          if (this.giProbeVolume !== volume || volume.isDisposed) {
-            this.world.remove(probe);
-            return;
-          }
           this.world.remove(probe);
+          if (generation !== this.giProbeCaptureGeneration ||
+              this.giProbeVolume !== volume || volume.isDisposed || this.disposed) return;
           this.world.updateMatrixWorld(true);
           volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
         })
         .catch(() => {
           // Keep missing probes transparent; the shader blends only valid neighbors.
-        });
+        }));
     }
+
+    // Capture a second world-space bounce only after the first SH field is
+    // complete. The second pass renders against the now-populated probe field,
+    // so surfaces feed indirect irradiance back into neighboring probes.
+    void Promise.all(initialCaptures).then(async () => {
+      if (generation !== this.giProbeCaptureGeneration ||
+          this.giProbeVolume !== volume || volume.isDisposed ||
+          this.disposed || !volume.isComplete) return;
+      await this.captureProbeVolumeBounce(volume, occluders, () =>
+        generation === this.giProbeCaptureGeneration &&
+        this.giProbeVolume === volume && !volume.isDisposed && !this.disposed);
+    });
+  }
+
+  private async captureProbeVolumeBounce(
+    volume: GIProbeVolume,
+    occluders: THREE.Object3D[],
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const captures: Promise<void>[] = [];
+    for (let index = 0; index < volume.probeCount; index++) {
+      const position = volume.getProbePosition(index);
+      captures.push(this.requestLocalGICapture(position, volume.captureRadius, volume.captureResolution)
+        .then(probe => {
+          if (!probe) return;
+          this.world.remove(probe);
+          if (!isCurrent()) return;
+          this.world.updateMatrixWorld(true);
+          volume.setProbe(index, probe, volume.estimateOcclusion(position, occluders));
+        })
+        .catch(() => {
+          // Preserve the last valid first/second-bounce probe if a recapture fails.
+        }));
+    }
+    await Promise.all(captures);
   }
 
   setDeferredSSGIEnabled(enabled: boolean): void {
@@ -1533,7 +1569,15 @@ export class WebGPUEngineRenderer {
       );
     }
 
-    void Promise.all(captures).finally(() => {
+    void Promise.all(captures).then(async () => {
+      if (generation === this.dynamicProbeCaptureGeneration &&
+          this.giProbeVolume === volume && !volume.isDisposed && !this.disposed &&
+          volume.isComplete) {
+        await this.captureProbeVolumeBounce(volume, occluders, () =>
+          generation === this.dynamicProbeCaptureGeneration &&
+          this.giProbeVolume === volume && !volume.isDisposed && !this.disposed);
+      }
+    }).finally(() => {
       this.dynamicProbeRefreshInFlight = false;
       if (this.dynamicProbeRefreshPending && !this.disposed &&
           this.giProbeVolume && !this.giProbeVolume.isDisposed) {
@@ -1620,6 +1664,7 @@ export class WebGPUEngineRenderer {
     this.disposed = true;
     this.deviceLostHandler = null;
     this.dynamicProbeCaptureGeneration++;
+    this.giProbeCaptureGeneration++;
     this.dynamicProbeRefreshPending = false;
     this.transformControls.detach();
     this.transformControls.dispose();
