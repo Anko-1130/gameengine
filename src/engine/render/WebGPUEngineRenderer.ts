@@ -675,12 +675,12 @@ export class WebGPUEngineRenderer {
    * direct in-scattering in fog and foliage, coupling visible clouds to lighting.
    */
   private cloudShadowAt(worldPosition: any): any {
-    const gradient = Fn(({ i }: { i: any }) => {
+    const gradient = Fn((([i]: any[]) => {
       const p = fract(i.xyx.mul(vec3(0.1031, 0.1030, 0.0973))).toVar();
       p.addAssign(dot(p, p.yzx.add(33.33)));
       return fract(p.xx.add(p.yz).mul(p.zy)).mul(2).sub(1);
-    }, { i: 'vec2', return: 'vec2' });
-    const noise = Fn(({ p }: { p: any }) => {
+    }) as any, { i: 'vec2', return: 'vec2' });
+    const noise = Fn((([p]: any[]) => {
       const cell = floor(p);
       const local = fract(p);
       const fade = local.mul(local).mul(local)
@@ -690,7 +690,7 @@ export class WebGPUEngineRenderer {
       const c = dot(gradient(cell.add(vec2(0, 1))), local.sub(vec2(0, 1)));
       const d = dot(gradient(cell.add(vec2(1, 1))), local.sub(vec2(1, 1)));
       return mix(mix(a, b, fade.x), mix(c, d, fade.x), fade.y).mul(1.6);
-    }, { p: 'vec2', return: 'float' });
+    }) as any, { p: 'vec2', return: 'float' });
 
     const sun = normalize(this.sunDirection);
     const cloudHeight = mix(1800, 5200, this.sky.cloudElevation);
@@ -1326,7 +1326,7 @@ export class WebGPUEngineRenderer {
               .mul(binding.intensity)
               .mul(attenuation)
               .mul(cone)
-              .mul(binding.light.castShadow ? shadow(binding.light) : float(1));
+              .mul(binding.light.castShadow ? shadow(binding.light as any) : float(1));
             localScattering = localScattering.add(contribution);
           }
         }
