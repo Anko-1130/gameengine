@@ -272,6 +272,9 @@ export default function App() {
               rendererForCleanup = recovered;
               recovered.world.add(grid);
               recovered.sync(engine.scene);
+              if (recovered.unsupportedReasons.size > 0) {
+                throw new Error('The recovered scene contains materials without a native WebGPU implementation.');
+              }
               if (giVolume && !giVolume.isDisposed) recovered.setGIProbeVolume(giVolume, false);
               configureRenderer(recovered);
               if (environmentSnapshot) {
